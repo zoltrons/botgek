@@ -2823,9 +2823,18 @@ mod tests {
     #[test]
     fn strip_trailing_link_only_cuts_the_whole_trailing_address() {
         let url = "https://a.com/x";
-        assert_eq!(strip_trailing_link("haber https://a.com/x", url).as_deref(), Some("haber"));
-        assert_eq!(strip_trailing_link("haber https://a.com/x. ", url).as_deref(), Some("haber"));
-        assert_eq!(strip_trailing_link("https://a.com/x", url).as_deref(), Some(""));
+        assert_eq!(
+            strip_trailing_link("haber https://a.com/x", url).as_deref(),
+            Some("haber")
+        );
+        assert_eq!(
+            strip_trailing_link("haber https://a.com/x. ", url).as_deref(),
+            Some("haber")
+        );
+        assert_eq!(
+            strip_trailing_link("https://a.com/x", url).as_deref(),
+            Some("")
+        );
         assert!(strip_trailing_link("bak https://a.com/x sonra", url).is_none());
         assert!(strip_trailing_link("bak https://b.com/r?u=https://a.com/x", url).is_none());
     }
