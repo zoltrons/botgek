@@ -1543,6 +1543,53 @@ struct FxTweet {
     /// Yanıtlanan hesabın kullanıcı adı ve gönderi kimliği (iplik bağlamı).
     replying_to: Option<String>,
     replying_to_status: Option<String>,
+    /// X Makalesi: gönderi metni yalnızca makale adresidir, içerik bu alandadır.
+    article: Option<FxArticle>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FxArticle {
+    id: Option<String>,
+    title: Option<String>,
+    preview_text: Option<String>,
+    cover_media: Option<FxArticleCover>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FxArticleCover {
+    media_info: Option<FxArticleCoverInfo>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FxArticleCoverInfo {
+    original_img_url: Option<String>,
+}
+
+/// X Makalesini, X arayüzündeki gibi başlık, özet ve kapak görselli link kartına çevirir.
+fn fx_article_preview(article: &FxArticle) -> Option<LinkPreview> {
+    let page = url::Url::parse(&format!(
+        "https://x.com/i/article/{}",
+        article.id.as_deref()?
+    ))
+    .ok()?;
+    let preview = LinkPreview {
+        site_name: Some("X Makalesi".to_string()),
+        title: meta_value(article.title.clone(), LINK_PREVIEW_TITLE_LIMIT)
+            .map(|title| super::preview::plain_text(&title)),
+        description: meta_value(article.preview_text.clone(), LINK_PREVIEW_DESCRIPTION_LIMIT)
+            .map(|text| super::preview::escape_preview_markdown(&text)),
+        image: article
+            .cover_media
+            .as_ref()
+            .and_then(|cover| cover.media_info.as_ref())
+            .and_then(|info| info.original_img_url.as_deref())
+            .and_then(|raw| link_preview_image(&page, raw)),
+        url: super::preview::link_url(&page),
+    };
+    (!preview.is_empty()).then_some(preview)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1690,6 +1737,7 @@ fn fx_to_post_with_target(
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
     post.media = fx_media(tweet.media.as_ref(), max_video_bytes);
+    post.link_preview = tweet.article.as_ref().and_then(fx_article_preview);
     post.reply_to = reply_parent(
         tweet.replying_to.as_deref(),
         tweet.replying_to_status.as_deref(),
@@ -1905,6 +1953,35 @@ mod tests {
             false,
         )
         .expect("gönderi üretilmeli")
+    }
+
+    #[test]
+    fn fx_article_becomes_link_card() {
+        // Canlı FxTwitter yanıtından (MarathonTheGame, X Makalesi), kısaltılmış.
+        let post = post_from(&serde_json::json!({
+            "text": "https://x.com/i/article/2128151888860446720",
+            "article": {
+                "id": "2128151888860446720",
+                "title": "Marathon: Symbiosis Update Preview ",
+                "preview_text": "Buffs, nerfs, QoL updates, and more\nMarathon’s newest update",
+                "cover_media": {"media_info": {"original_img_url": "https://pbs.twimg.com/media/HYi3Lcda4AERQaW.jpg"}}
+            }
+        }));
+        assert!(post.text.is_empty());
+        let card = post.link_preview.expect("makale link kartı olmalı");
+        assert_eq!(card.url, "https://x.com/i/article/2128151888860446720");
+        assert_eq!(
+            card.title.as_deref(),
+            Some("Marathon: Symbiosis Update Preview")
+        );
+        assert_eq!(
+            card.description.as_deref(),
+            Some("Buffs, nerfs, QoL updates, and more Marathon’s newest update")
+        );
+        assert_eq!(
+            card.image.as_deref(),
+            Some("https://pbs.twimg.com/media/HYi3Lcda4AERQaW.jpg")
+        );
     }
 
     /// vxtwitter API yanıtının alan yapısı (canlı yanıttan; görsel içerikli gönderi).
