@@ -399,8 +399,8 @@ async fn attach_link_preview(post: &mut BuiltinPost) {
         preview.site_name.as_deref().unwrap_or("-")
     );
     // Kartın başlığı zaten bu adrese bağlı: metnin sonundaki çıplak adres tekrar olur.
-    if let Some(rest) = post.text.trim_end().strip_suffix(url.as_str()) {
-        post.text = rest.trim_end().to_string();
+    if let Some(rest) = strip_trailing_link(&post.text, &url) {
+        post.text = rest;
     }
     post.link_preview = Some(preview);
 }
@@ -589,6 +589,16 @@ fn link_preview_image(page: &url::Url, raw: &str) -> Option<String> {
         && image.host_str().is_some()
         && image.as_str().len() <= MAX_IMAGE_URL_LEN)
         .then(|| image.to_string())
+}
+
+/// Metin `url` ile (ardından gelebilecek noktalamayla) bitiyorsa adres atılmış metni döndürür.
+/// Eşleşme tam sözcük olmalı: başka bir adresin sonu (`?u=https://a.com`) kesilmez.
+fn strip_trailing_link(text: &str, url: &str) -> Option<String> {
+    let rest = text
+        .trim_end()
+        .trim_end_matches(['.', ',', ';', ':', '!', '?'])
+        .strip_suffix(url)?;
+    (rest.is_empty() || rest.ends_with(char::is_whitespace)).then(|| rest.trim_end().to_string())
 }
 
 /// Metindeki ilk **harici** bağlantıyı döndürür (X/Twitter adresleri atlanır).
@@ -2809,6 +2819,16 @@ mod tests {
     // =================================================================================
     // LİNK KARTI (harici bağlantı önizlemesi)
     // =================================================================================
+
+    #[test]
+    fn strip_trailing_link_only_cuts_the_whole_trailing_address() {
+        let url = "https://a.com/x";
+        assert_eq!(strip_trailing_link("haber https://a.com/x", url).as_deref(), Some("haber"));
+        assert_eq!(strip_trailing_link("haber https://a.com/x. ", url).as_deref(), Some("haber"));
+        assert_eq!(strip_trailing_link("https://a.com/x", url).as_deref(), Some(""));
+        assert!(strip_trailing_link("bak https://a.com/x sonra", url).is_none());
+        assert!(strip_trailing_link("bak https://b.com/r?u=https://a.com/x", url).is_none());
+    }
 
     #[test]
     fn link_preview_skips_x_addresses_and_picks_the_external_one() {
