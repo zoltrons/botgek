@@ -641,7 +641,9 @@ mod tests {
             Impersonation::from_message(&message(serde_json::Value::Null))
                 .avatar_url
                 .as_deref(),
-            Some("https://cdn.discordapp.com/avatars/40/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png?size=1024")
+            Some(
+                "https://cdn.discordapp.com/avatars/40/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png?size=1024"
+            )
         );
     }
 
