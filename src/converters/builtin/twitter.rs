@@ -398,6 +398,10 @@ async fn attach_link_preview(post: &mut BuiltinPost) {
         preview.url,
         preview.site_name.as_deref().unwrap_or("-")
     );
+    // Kartın başlığı zaten bu adrese bağlı: metnin sonundaki çıplak adres tekrar olur.
+    if let Some(rest) = post.text.trim_end().strip_suffix(url.as_str()) {
+        post.text = rest.trim_end().to_string();
+    }
     post.link_preview = Some(preview);
 }
 
