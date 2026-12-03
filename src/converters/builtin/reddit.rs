@@ -67,11 +67,17 @@ static INLINE_MEDIA_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!\[(?:img|video|gif)\]\([^)\s/:]+\)").expect("geçerli gömülü medya regex")
 });
 
+/// Etiketi de adres olan markdown bağlantısı: `[https://a.com/x\_y](https://a.com/x_y)`.
+/// Discord etiketi adres olan maskeli bağlantıyı çizmez, kaçışlı hâliyle ham gösterir.
+static URL_LABEL_LINK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[https?://[^\]\s]*\]\((https?://[^)\s]+)\)")
+        .expect("geçerli adres bağlantı regex")
+});
+
 /// Gönderi/yorum metnini Discord'da Reddit'teki gibi görünecek hâle getirir.
 fn reddit_text(text: &str) -> String {
-    BLANK_LINES_REGEX
-        .replace_all(text.trim(), "\n\n")
-        .into_owned()
+    let text = BLANK_LINES_REGEX.replace_all(text.trim(), "\n\n");
+    URL_LABEL_LINK_REGEX.replace_all(&text, "$1").into_owned()
 }
 
 /// Harici bağlantı önizlemesi için toplam süre.
@@ -1727,6 +1733,10 @@ mod tests {
 
     #[test]
     fn blank_line_runs_collapse_to_one_paragraph_break() {
+        assert_eq!(
+            reddit_text("[https://a.com/x\\_y](https://a.com/x_y) ve [ad](https://b.com)"),
+            "https://a.com/x_y ve [ad](https://b.com)"
+        );
         assert_eq!(
             reddit_text("bir\n\n\n\niki\n\n- a\n\n- b\n \n\t\n\nüç\nsatır"),
             "bir\n\niki\n\n- a\n\n- b\n\nüç\nsatır"
