@@ -474,8 +474,13 @@ impl Markdown {
             }
             ("a", false) => {
                 if let Some((start, Some(href))) = self.links.pop() {
-                    if self.out[start + 1..].trim().is_empty() {
+                    let label = self.out[start + 1..].trim();
+                    if label.is_empty() {
                         self.out.truncate(start);
+                    } else if label.starts_with("http") {
+                        // Discord etiketi adres olan maskeli bağlantıyı kaçışlı ham metin gösterir.
+                        self.out.truncate(start);
+                        self.out.push_str(&href);
                     } else {
                         self.out.push_str(&format!("]({href})"));
                     }
@@ -829,6 +834,14 @@ c</pre><script>x()</script><p><a href="javascript:x()">tehlikeli</a></p>"#,
             "**Başlık**\n\nBir [bağlantı](https://e.com/a%281%29), *italik* ve `kod`.\n\n\
 > Alıntı satırı\n> \u{200b}\n> İkinci **satır**\n\n> [www.youtube.com](https://www.youtube.com/embed/x)\n\n\
 1. bir\n2. iki\n\n```\na  b\nc\n```\n\ntehlikeli"
+        );
+    }
+
+    #[test]
+    fn url_label_link_becomes_bare_url() {
+        assert_eq!(
+            html_to_text(r#"<p>Kaynak: <a href="https://a.com/x_y">https://a.com/x_y</a></p>"#),
+            "Kaynak: https://a.com/x_y"
         );
     }
 
