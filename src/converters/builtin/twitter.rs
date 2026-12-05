@@ -3249,7 +3249,10 @@ mod tests {
 
         assert_eq!(result.text, "Merhaba");
         assert_eq!(
-            result.translation.as_ref().and_then(|t| t.source.as_deref()),
+            result
+                .translation
+                .as_ref()
+                .and_then(|t| t.source.as_deref()),
             Some("ja")
         );
         // Ana kaynağın (FxTwitter) görüntülenme gibi verileri korunmalı.
