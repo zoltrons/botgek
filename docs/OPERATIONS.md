@@ -72,12 +72,14 @@ Geri yüklemede güncel ayar dosyasını `BOTGEK_SETTINGS_PATH` ile gösterilen 
 | Uç | Kimlik doğrulama | Anlamı |
 | --- | --- | --- |
 | `GET /api/health` | Yok | Public liveness; yalnızca HTTP sunucusunun ayakta olduğunu söyler. `OK` döner. |
-| `GET /api/ready` | Gerekir | Discord bağlantısını ve kalıcı SQLite erişimini kontrol eder; bozuk durumda `503`. |
+| `GET /api/ready` | Yok | Discord bağlantısını ve kalıcı SQLite erişimini kontrol eder; bozuk durumda `503`. Gövde yalnızca iki boolean içerir. |
 | `GET /api/metrics` | Gerekir | Platform bazlı native başarı/hata, kümülatif gecikme histogramı, cache-hit ve kapasite aşımı; ayrıca Discord REST rota/status/429/retry, dönüşüm fazları, upstream hostları, önbellek, SQLite, gateway ve süreç/kaynak metrikleri. MCP `bot_diagnostics` bölüm bazında okur. Süreç yeniden başlayınca sıfırlanır; kullanıcı/veri/token içermez. |
 | `POST /mcp` | `MCP_TOKEN` (Bearer) | Geliştirme/teşhis MCP endpoint'i; token boşsa `503`. Ayrıntılar: [MCP.md](MCP.md). |
 
 `/api/health` tek başına botun Discord'a bağlı olduğunu kanıtlamaz; orkestrasyon readiness için
-`/api/ready` kullanmalıdır.
+`/api/ready` kullanmalıdır. İmajdaki `HEALTHCHECK` bunu `botgek --healthcheck` ile yapar: WebUI açıksa
+`127.0.0.1:WEB_PORT/api/ready` yoklanır, kapalıysa (`ADMIN_TOKEN` boş) container sağlıklı sayılır.
+Durum `docker ps`'te görünür; `restart: unless-stopped` sağlıksız container'ı kendiliğinden yeniden başlatmaz.
 
 ### Loglama
 

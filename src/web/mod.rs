@@ -236,7 +236,6 @@ fn build_router(state: WebState) -> Router {
         .route("/api/discord/roles", get(get_discord_roles))
         .route("/api/discord/channels", get(get_discord_channels))
         .route("/api/auth/logout", post(auth::logout))
-        .route("/api/ready", get(readiness))
         .route("/api/metrics", get(metrics))
         .route_layer(from_fn_with_state(state.auth.clone(), auth::require_login))
         .route("/login", get(auth::page))
@@ -244,6 +243,8 @@ fn build_router(state: WebState) -> Router {
         .route("/app.css", get(app_css_handler))
         .route("/api/auth/login", post(auth::login))
         .route("/api/health", get(health_check))
+        // Yalnızca iki boolean döner; container HEALTHCHECK'i (`botgek --healthcheck`) girişsiz okur.
+        .route("/api/ready", get(readiness))
         .layer(from_fn(auth::csrf))
         .with_state(state.clone());
 
@@ -1162,6 +1163,13 @@ mod tests {
             .expect("sağlık isteği");
         assert_eq!(health.status(), reqwest::StatusCode::OK);
         assert_eq!(health.text().await.expect("sağlık gövdesi"), "OK");
+        // Readiness girişsiz okunur (HEALTHCHECK); test ortamında Discord bağlı değildir.
+        let ready = reqwest::Client::new()
+            .get(format!("{base}/api/ready"))
+            .send()
+            .await
+            .expect("readiness isteği");
+        assert_eq!(ready.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
 
         for (path, content_type) in [
             ("/", "text/html"),

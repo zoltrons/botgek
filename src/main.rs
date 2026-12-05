@@ -35,6 +35,7 @@ botgek — Discord link dönüştürücü + AI bot
 Kullanım:
   botgek            botu başlatır (.env + settings.json)
   botgek --version  sürüm künyesini basar (sürüm, sha, tarih, hedef, etiket)
+  botgek --healthcheck  çalışan botun /api/ready ucunu yoklar (Docker HEALTHCHECK)
   botgek --help     bu metni basar
 
 Yapılandırma: .env (bkz. .env.example) ve settings.json (WebUI /api/settings).";
@@ -48,6 +49,8 @@ enum CliAction {
     Version,
     /// `--help` / `-h`: kullanımı bas.
     Help,
+    /// `--healthcheck`: çalışan botun readiness ucunu yokla (0 = sağlıklı).
+    Healthcheck,
     /// Tanınmayan bayrak (kullanım hatası → çıkış kodu 2).
     Unknown(String),
 }
@@ -58,6 +61,7 @@ fn parse_cli_arg(arg: Option<&str>) -> CliAction {
         None => CliAction::Run,
         Some("--version") | Some("-V") => CliAction::Version,
         Some("--help") | Some("-h") => CliAction::Help,
+        Some("--healthcheck") => CliAction::Healthcheck,
         Some(other) => CliAction::Unknown(other.to_string()),
     }
 }
@@ -177,6 +181,43 @@ fn prewarm_connections(client: &reqwest::Client, reddit_client_id: String) {
     });
 }
 
+/// Aynı container'daki botun `/api/ready` ucunu yoklar; Discord ve SQLite sağlamsa 0 döner.
+///
+/// WebUI kapalıysa (`ADMIN_TOKEN` yok) yoklanacak uç yoktur; container sağlıklı sayılır.
+async fn healthcheck() -> i32 {
+    dotenvy::dotenv().ok();
+    if std::env::var("ADMIN_TOKEN").unwrap_or_default().is_empty() {
+        return 0;
+    }
+    let port = std::env::var("WEB_PORT")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u16>().ok())
+        .unwrap_or(3000);
+    let ready = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+        .ok()
+        .map(|client| {
+            client
+                .get(format!("http://127.0.0.1:{port}/api/ready"))
+                .send()
+        });
+    match ready {
+        Some(request) => match request.await {
+            Ok(response) if response.status().is_success() => 0,
+            Ok(response) => {
+                eprintln!("hazır değil: {}", response.status());
+                1
+            }
+            Err(err) => {
+                eprintln!("yoklama başarısız: {err}");
+                1
+            }
+        },
+        None => 1,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     // CLI: sürüm/kullanım bayrakları bot yapılandırmasından **önce** işlenir; böylece
@@ -191,6 +232,7 @@ async fn main() {
             println!("{USAGE}");
             return;
         }
+        CliAction::Healthcheck => std::process::exit(healthcheck().await),
         CliAction::Unknown(flag) => {
             eprintln!("bilinmeyen argüman: {flag}\n");
             eprintln!("{USAGE}");
@@ -392,6 +434,7 @@ mod tests {
         assert_eq!(parse_cli_arg(Some("-V")), CliAction::Version);
         assert_eq!(parse_cli_arg(Some("--help")), CliAction::Help);
         assert_eq!(parse_cli_arg(Some("-h")), CliAction::Help);
+        assert_eq!(parse_cli_arg(Some("--healthcheck")), CliAction::Healthcheck);
         assert_eq!(
             parse_cli_arg(Some("--yanlis")),
             CliAction::Unknown("--yanlis".to_string())

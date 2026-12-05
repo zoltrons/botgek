@@ -19,7 +19,7 @@ aynı sunucuda çalışır (bkz. [mcp.md](mcp.md)).
 
 ## Uç noktalar
 
-Korumasız: `GET /login`, `/login.js`, `/app.css`, `POST /api/auth/login`, `GET /api/health`.
+Korumasız: `GET /login`, `/login.js`, `/app.css`, `POST /api/auth/login`, `GET /api/health`, `GET /api/ready` (yalnızca iki boolean; Docker `HEALTHCHECK` okur).
 Oturum gerektirir:
 
 | Uç | Ne yapar |
@@ -29,7 +29,7 @@ Oturum gerektirir:
 | `POST /api/settings` | Ayarları kaydeder. `If-Match` revizyonu uyuşmazsa 412 ve `conflict: true`. |
 | `GET /api/info` | Sürüm ve port bilgisi. |
 | `GET /api/discord/roles`, `/api/discord/channels` | Sunucu rolleri ve kanalları (Discord önbelleğinden). |
-| `GET /api/ready`, `/api/metrics` | Readiness ve telemetri anlık görüntüsü. |
+| `GET /api/metrics` | Telemetri anlık görüntüsü. |
 | `POST /api/auth/logout` | Oturumu kapatır. |
 
 `/mcp` aynı router içinde, kendi Bearer kimlik doğrulamasıyla gelir.

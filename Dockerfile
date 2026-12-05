@@ -68,5 +68,10 @@ ENV BOTGEK_SETTINGS_PATH=/app/data/settings.json
 # Derlenen ikili dosyayı kopyala
 COPY --chmod=755 --from=builder --chown=botgek:botgek /usr/local/bin/botgek /app/botgek
 
+# WebUI açıksa `/api/ready` (Discord + SQLite) yoklanır; kapalıysa yoklama hep sağlıklı döner.
+# `restart: unless-stopped` sağlıksız container'ı yeniden başlatmaz; durum `docker ps`'te görünür.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=90s --retries=3 \
+    CMD ["/app/botgek", "--healthcheck"]
+
 # Botu çalıştır
 CMD ["/app/botgek"]
