@@ -263,7 +263,7 @@ pub async fn convert_now(
     config: &Config,
     settings: &GuildSettings,
     delivery: Option<&builtin::InteractionDelivery>,
-) -> Result<parser::Platform, ConvertError> {
+) -> Result<(parser::Platform, bool), ConvertError> {
     let Some(parsed) = parser::parse_message(content) else {
         return Err(ConvertError::Unsupported);
     };
@@ -321,11 +321,10 @@ pub async fn convert_now(
         delivery,
     )
     .await;
-    if delivered {
-        Ok(parsed.platform)
-    } else {
-        Err(ConvertError::Failed)
-    }
+    // `bool`: kart etkileşim yanıtının kendisi (onay mesajıyla üzerine yazılmamalı).
+    delivered
+        .map(|in_interaction| (parsed.platform, in_interaction))
+        .ok_or(ConvertError::Failed)
 }
 
 /// Etkileşim için üretilen yapay mesajın kimliği.
@@ -382,7 +381,8 @@ async fn prepare_job(
 }
 
 /// Dönüşümü uçtan uca yürütür. Kart gerçekten gönderildiyse `true` döner; kaynak
-/// çözümlenemediğinde, kapasite dolduğunda veya Discord gönderimi reddettiğinde `false`.
+/// çözümlenemediğinde, kapasite dolduğunda veya Discord gönderimi reddettiğinde `None`;
+/// gönderildiyse kartın etkileşim yanıtı olup olmadığı.
 /// Bütün platformlar native karttır: başarısız dönüşümde özgün mesaj olduğu gibi kalır.
 async fn process_message(
     ctx: &Context,
@@ -392,16 +392,16 @@ async fn process_message(
     settings: &GuildSettings,
     parsed: &parser::ParsedPost,
     delivery: Option<&builtin::InteractionDelivery>,
-) -> bool {
+) -> Option<bool> {
     match builtin::handle(ctx, msg, client, parsed, config, &settings.engine, delivery).await {
-        builtin::HandleResult::Sent => true,
-        builtin::HandleResult::Busy | builtin::HandleResult::Ambiguous => false,
+        builtin::HandleResult::Sent { in_interaction } => Some(in_interaction),
+        builtin::HandleResult::Busy | builtin::HandleResult::Ambiguous => None,
         builtin::HandleResult::Failed => {
             warn!(
                 "Native kart üretilemedi, dönüştürme atlandı: {}",
                 parsed.original_url
             );
-            false
+            None
         }
     }
 }

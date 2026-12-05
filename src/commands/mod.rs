@@ -26,11 +26,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serenity::all::{
-    AuthorizingIntegrationOwner, Command, CommandData, CommandDataOptionValue, CommandInteraction,
-    CommandOptionType, CommandType, ComponentInteraction, Context, CreateCommand,
-    CreateCommandOption, CreateInteractionResponse, CreateInteractionResponseMessage,
-    EditInteractionResponse, GuildId, Http, InstallationContext, Interaction, InteractionContext,
-    MessageFlags, MessageId,
+    AuthorizingIntegrationOwner, ChannelType, Command, CommandData, CommandDataOptionValue,
+    CommandInteraction, CommandOptionType, CommandType, ComponentInteraction, Context,
+    CreateCommand, CreateCommandOption, CreateInteractionResponse,
+    CreateInteractionResponseMessage, EditInteractionResponse, GuildId, Http, InstallationContext,
+    Interaction, InteractionContext, MessageFlags, MessageId, Permissions,
 };
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
@@ -296,7 +296,7 @@ async fn dispatch(
     //    Bot kanalda yoksa (DM/grup DM veya botun üye olmadığı sunucuda user install) kart
     //    etkileşim yanıtının kendisi olacağı için yanıt herkese görünür (non-ephemeral)
     //    ertelenir; botun üye olduğu sunucu kanalında kart ayrı mesaj olarak gider.
-    let private = !bot_is_in_channel(command);
+    let private = !bot_can_post_here(ctx, command);
     let deferred = if private {
         command.defer(&ctx.http).await
     } else {
@@ -319,11 +319,13 @@ async fn dispatch(
 
     // Bot kanal üyesi değilse (DM/grup DM, botsuz sunucuda user install) kart normal kanal
     // mesajı olarak gönderilemez, etkileşim yanıtı düzenlenerek teslim edilir.
-    let delivery = private.then(|| converters::builtin::InteractionDelivery {
+    // Sunucu kanalında da verilir: kanal kartı 403 ile reddederse kart yanıt olarak gider.
+    let delivery = converters::builtin::InteractionDelivery {
         application_id: command.application_id.get(),
         token: command.token.clone(),
         file_limit: u64::from(command.attachment_size_limit),
-    });
+        fallback_only: !private,
+    };
 
     // Kart her iki akışta da komutu kullanan kişiyi gönderen gösterir; silme yetkisi de ona
     // kaydedilir (mesaj komutunda hedef mesajın yazarına değil).
@@ -338,18 +340,18 @@ async fn dispatch(
         http_client,
         config,
         &settings,
-        delivery.as_ref(),
+        Some(&delivery),
     )
     .await;
 
     // Özel kanalda kart, ertelenen etkileşim yanıtının kendisine yazıldı; ayrıca onay
     // mesajı göndermek kartı ikinci kez göndermek olurdu.
-    if private && result.is_ok() {
+    if matches!(result, Ok((_, true))) {
         return;
     }
 
     let content = match result {
-        Ok(platform) => format!(
+        Ok((platform, _)) => format!(
             "✅ {} bağlantısı karta dönüştürüldü.",
             platform.display_name()
         ),
@@ -376,6 +378,47 @@ fn bot_is_in_channel(command: &CommandInteraction) -> bool {
             .0
             .iter()
             .any(|owner| matches!(owner, AuthorizingIntegrationOwner::GuildInstall(Some(_))))
+}
+
+/// Kart kanala normal mesaj olarak gidebilir mi? Bot sunucuda olsa da kanalı göremiyor ya da
+/// oraya yazamıyorsa kart etkileşim yanıtıyla teslim edilir (Discord `app_permissions`'ı
+/// botun o kanaldaki izinleriyle doldurur).
+fn bot_can_post_here(ctx: &Context, command: &CommandInteraction) -> bool {
+    let kind = command.channel.as_ref().map(|channel| channel.kind);
+    // Discord özel alt başlığı yalnız üyesine ya da MANAGE_THREADS sahibine eşitler: önbellekte
+    // varsa bot onu görüyordur.
+    let thread_synced = command
+        .guild_id
+        .and_then(|guild_id| ctx.cache.guild(guild_id))
+        .is_some_and(|guild| {
+            guild
+                .threads
+                .iter()
+                .any(|thread| thread.id == command.channel_id)
+        });
+    bot_is_in_channel(command) && can_send(command.app_permissions, kind, thread_synced)
+}
+
+fn can_send(perms: Option<Permissions>, kind: Option<ChannelType>, thread_synced: bool) -> bool {
+    let Some(perms) = perms else {
+        return true;
+    };
+    if perms.contains(Permissions::ADMINISTRATOR) {
+        return true;
+    }
+    let mut needed = Permissions::VIEW_CHANNEL;
+    match kind {
+        // Özel alt başlığı yalnız üyeler ve MANAGE_THREADS sahipleri görür; üyelik
+        // `app_permissions`'ta görünmez, önbellekte de yoksa kart etkileşim yanıtıyla gider.
+        Some(ChannelType::PrivateThread) if !thread_synced => {
+            needed |= Permissions::SEND_MESSAGES_IN_THREADS | Permissions::MANAGE_THREADS;
+        }
+        Some(kind) if converters::builtin::is_thread_kind(kind) => {
+            needed |= Permissions::SEND_MESSAGES_IN_THREADS;
+        }
+        _ => needed |= Permissions::SEND_MESSAGES,
+    }
+    perms.contains(needed)
 }
 
 /// Bu etkileşim bizim dönüştürme komutlarımızdan biri mi?
@@ -709,6 +752,39 @@ async fn reply_ephemeral(ctx: &Context, command: &CommandInteraction, content: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn can_send_needs_view_and_the_right_send_permission() {
+        let view = Permissions::VIEW_CHANNEL;
+        let send = view | Permissions::SEND_MESSAGES;
+        let thread_send = view | Permissions::SEND_MESSAGES_IN_THREADS;
+        let text = Some(ChannelType::Text);
+        let thread = Some(ChannelType::PublicThread);
+        let private = Some(ChannelType::PrivateThread);
+
+        assert!(
+            can_send(None, text, false),
+            "izin bilgisi yoksa eski davranış"
+        );
+        assert!(can_send(Some(send), text, false));
+        assert!(!can_send(Some(Permissions::SEND_MESSAGES), text, false));
+        assert!(!can_send(Some(send), thread, false));
+        assert!(can_send(Some(thread_send), thread, false));
+        assert!(
+            !can_send(Some(thread_send), private, false),
+            "üyelik bilinmiyor"
+        );
+        assert!(can_send(
+            Some(thread_send | Permissions::MANAGE_THREADS),
+            private,
+            false
+        ));
+        assert!(can_send(Some(Permissions::ADMINISTRATOR), private, false));
+        assert!(
+            can_send(Some(thread_send), private, true),
+            "önbellekte: bot üye"
+        );
+    }
 
     #[test]
     fn command_names_are_discord_compatible() {

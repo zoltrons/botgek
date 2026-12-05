@@ -495,26 +495,16 @@ async fn get_discord_roles(State(state): State<WebState>) -> impl IntoResponse {
     Json(result)
 }
 
-fn supported_channel_kind(kind: serenity::all::ChannelType) -> bool {
-    matches!(
-        kind,
-        serenity::all::ChannelType::Text
-            | serenity::all::ChannelType::News
-            | serenity::all::ChannelType::Forum
-            | serenity::all::ChannelType::NewsThread
-            | serenity::all::ChannelType::PublicThread
-            | serenity::all::ChannelType::PrivateThread
-    )
-}
-
 fn channel_dto(channel: &serenity::all::GuildChannel) -> Option<DiscordChannelDto> {
-    if !supported_channel_kind(channel.kind) {
-        return None;
-    }
+    // Mesaj alan her kanal türü: ses/sahne kanallarının metin sohbeti ve medya kanalı dahil.
     let kind = match channel.kind {
         serenity::all::ChannelType::Text => "text",
         serenity::all::ChannelType::News => "news",
         serenity::all::ChannelType::Forum => "forum",
+        serenity::all::ChannelType::Voice => "voice",
+        serenity::all::ChannelType::Stage => "stage",
+        // serenity 0.12 medya kanalını (16) tanımıyor.
+        serenity::all::ChannelType::Unknown(16) => "media",
         serenity::all::ChannelType::NewsThread => "news_thread",
         serenity::all::ChannelType::PublicThread => "public_thread",
         serenity::all::ChannelType::PrivateThread => "private_thread",

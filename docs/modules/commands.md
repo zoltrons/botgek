@@ -47,6 +47,8 @@ Bileşen/modal etiketleri `custom_id`nin ilk parçasıdır (oyun durumu loga sı
 - Sonuç `ConvertError` ile döner: `Unsupported`, `RoleDenied`, `Busy`, `Failed`. Kullanıcıya sabit,
   sır içermeyen kısa metin gösterilir. Hata metinleri gizli (ephemeral) gider. Yanıt önce ertelenir (defer):
   sunucu kanalında gizli ertelenir ve kart ayrı mesaj olarak gönderilir, DM'de kart etkileşim yanıtı olur.
+  Bot kanalı göremiyor ya da yazamıyorsa (`app_permissions`, özel alt başlıkta önbellek üyeliği) kart DM'deki
+  gibi yanıt olur. Kanal kartı yine de 403 ile reddederse kart gizli yanıta yazılır (`fallback_only`).
 - Etkileşim dönüşümleri 4 eşzamanlı işle sınırlıdır; dolunca anında "meşgul" döner.
 
 ### Apps → Sil

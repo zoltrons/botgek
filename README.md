@@ -60,7 +60,7 @@ Panel `http://127.0.0.1:3000` adresinde açılır. Token üretmek için `openssl
 
 1. [Discord Developer Portal](https://discord.com/developers/applications)'da bir uygulama ve bot oluşturun.
 2. Bot sayfasında Message Content Intent'i açın.
-3. Botu şu izinlerle davet edin: Send Messages, Embed Links, Read Message History, Add Reactions.
+3. Botu şu izinlerle davet edin: Send Messages, Send Messages in Threads, Embed Links, Attach Files, Read Message History, Add Reactions.
    Orijinal mesajları silecekse Manage Messages, webhook ile gönderecekse Manage Webhooks da ekleyin.
 4. Davet bağlantısında `applications.commands` kapsamı olmalı.
 

@@ -58,7 +58,8 @@ Sıra, gerçek kodda ayrıntılı yorumlanmıştır. Özet:
 2. Veri gelir. Medya planı (`render::plan_media`) ve indirmeler bütçeyle yürür (`render::resolve_media`).
 3. `v2::build_payload` Components V2 gövdesini kurar.
 4. Gönderim: taklit açıksa kullanıcının adı ve avatarıyla webhook (`execute_webhook`), değilse kanal mesajı
-   (`send_channel_message`), etkileşimde etkileşim yanıtı (`InteractionDelivery`). Webhook belirsizse ya da
+   (`send_channel_message`), etkileşimde etkileşim yanıtı (`InteractionDelivery`). `fallback_only` ise
+   kanal mesajı 403 dönünce kart etkileşim yanıtına yazılır. Webhook belirsizse ya da
    token eskiyse bir kez yenilenir.
 5. Başarıdan sonra `finish()`: `DELETE_ORIGINAL` ve etkin `engine.delete_original` açıksa ve mesajda ek/çıkartma yoksa orijinal mesaj silinir, `store` kaydı yazılır,
    telemetri güncellenir.

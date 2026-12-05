@@ -1399,6 +1399,10 @@ pub struct InteractionDelivery {
     pub token: String,
     /// Discord'un bu etkileşim için bildirdiği dosya sınırı (`attachment_size_limit`).
     pub file_limit: u64,
+    /// Kart önce kanala gönderilir; yanıt yalnız kanal 403 dönerse kullanılır (bot kanalı
+    /// göremiyor, ör. çıkarıldığı özel alt başlık). Yanıt ertelenirken ephemeral seçildiği için
+    /// bu yoldan giden kartı yalnız komutu kullanan görür.
+    pub fallback_only: bool,
 }
 
 /// Kartın dosya başına sınırı. Sunucu önbellekte yoksa varsayılan kullanılır: fazla iyimser
@@ -1417,8 +1421,8 @@ fn upload_limit(ctx: &Context, msg: &Message, delivery: Option<&InteractionDeliv
 /// Native dönüşümün sonucu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandleResult {
-    /// Kart gönderildi.
-    Sent,
+    /// Kart gönderildi; `in_interaction`: kart etkileşim yanıtının kendisi.
+    Sent { in_interaction: bool },
     /// Kaynak çözümlenemedi veya Discord isteği kesin olarak reddedildi; özgün mesaj kalır.
     Failed,
     /// Native iş kapasitesi dolu; bu istek için kart üretilmedi.
@@ -1550,7 +1554,9 @@ pub async fn handle(
     )
     .await
     {
-        Ok((message_id, impersonated)) => {
+        Ok((message_id, via)) => {
+            let in_interaction = matches!(via, SentVia::Interaction { .. });
+            let impersonated = matches!(via, SentVia::Webhook);
             // Ek veri (iplik konumu, yanıtlanan gönderi) kartı geciktirmeden sonradan eklenir. Dosya
             // ekli kartlar düzenlenmez: düzenleme ekleri yeniden yüklemek zorunda kalırdı.
             if wants_enrichment(&source) && resolved.attachments.is_empty() {
@@ -1568,14 +1574,7 @@ pub async fn handle(
                     resolved: resolved.clone(),
                     emojis: engine.emojis.clone(),
                     message_id,
-                    via: match (delivery, impersonated) {
-                        (Some(delivery), _) => SentVia::Interaction {
-                            application_id: delivery.application_id,
-                            token: delivery.token.clone(),
-                        },
-                        (None, true) => SentVia::Webhook,
-                        (None, false) => SentVia::Channel,
-                    },
+                    via,
                 });
             }
             let total = started.elapsed();
@@ -1595,7 +1594,7 @@ pub async fn handle(
                 },
                 parsed.original_url
             );
-            if delivery.is_some() {
+            if in_interaction {
                 // Etkileşim yanıtı kartın kendisidir: kanal üyeliği olmadığı için reaksiyon
                 // eklenemez, ama kart sonraki mesajlarda tanınabilsin diye kaydedilir.
                 remember_author(
@@ -1608,7 +1607,7 @@ pub async fn handle(
             } else {
                 finish(ctx, msg, config, engine, message_id, &parsed.original_url).await;
             }
-            HandleResult::Sent
+            HandleResult::Sent { in_interaction }
         }
         Err(err) => {
             error!("Components V2 kartı gönderilemedi: {err}");
@@ -1728,6 +1727,15 @@ enum SentVia {
     Webhook,
     /// Bot adına kanal mesajı.
     Channel,
+}
+
+impl SentVia {
+    fn interaction(delivery: &InteractionDelivery) -> Self {
+        Self::Interaction {
+            application_id: delivery.application_id,
+            token: delivery.token.clone(),
+        }
+    }
 }
 
 /// Kart gönderildikten sonra çalışan zenginleştirmenin girdileri (gönderimdeki kararların aynısı).
@@ -2141,11 +2149,11 @@ async fn send_components_v2(
     warmup: Option<WebhookWarmup>,
     webhook_wait: Duration,
     delivery: Option<&InteractionDelivery>,
-) -> Result<(MessageId, bool), raw::DiscordError> {
+) -> Result<(MessageId, SentVia), raw::DiscordError> {
     let _send = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::Send);
     // DM/grup DM: bot kanal üyesi olmadığı için kart yalnızca etkileşim yanıtı olarak
     // düzenlenebilir; taklit/webhook yolu kullanılmaz.
-    if let Some(delivery) = delivery {
+    if let Some(delivery) = delivery.filter(|delivery| !delivery.fallback_only) {
         let payload = v2_payload(
             msg,
             parsed,
@@ -2164,7 +2172,7 @@ async fn send_components_v2(
             &resolved.attachments,
         )
         .await?;
-        return Ok((message_id, false));
+        return Ok((message_id, SentVia::interaction(delivery)));
     }
 
     if let Some(identity) = identity {
@@ -2192,7 +2200,7 @@ async fn send_components_v2(
         )
         .await
         {
-            Ok(message_id) => return Ok((message_id, true)),
+            Ok(message_id) => return Ok((message_id, SentVia::Webhook)),
             Err(err) if err.safe_fallback() => warn!(
                 "Components V2 taklit gönderimi başarısız ({}): {}",
                 msg.id, err
@@ -2213,15 +2221,35 @@ async fn send_components_v2(
         None,
         Some(msg.author.id),
     );
-    let message_id = raw::send_channel_message(
+    let sent = raw::send_channel_message(
         client,
         &config.discord_token,
         msg.channel_id,
         &payload,
         &resolved.attachments,
     )
-    .await?;
-    Ok((message_id, false))
+    .await;
+    match (sent, delivery) {
+        (Ok(message_id), _) => Ok((message_id, SentVia::Channel)),
+        // Bot kanalı göremiyor (önbellekteki bayat alt başlık üyeliği vb.): kart etkileşim
+        // yanıtı olarak teslim edilir.
+        (Err(raw::DiscordError::Rejected(403)), Some(delivery)) => {
+            warn!(
+                "Kanal kartı reddetti (403), etkileşim yanıtına geçiliyor: {}",
+                msg.channel_id
+            );
+            let message_id = raw::edit_interaction_response(
+                client,
+                delivery.application_id,
+                &delivery.token,
+                &payload,
+                &resolved.attachments,
+            )
+            .await?;
+            Ok((message_id, SentVia::interaction(delivery)))
+        }
+        (Err(err), _) => Err(err),
+    }
 }
 /// `DELETE_ORIGINAL` bot genelinde üst anahtardır; sunucu/kanal ayarı yalnızca silmeyi kapatabilir.
 fn should_delete_original(config: &Config, engine: &EngineSettings, msg: &Message) -> bool {

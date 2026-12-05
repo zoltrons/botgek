@@ -46,7 +46,8 @@ Gerçek `.env` dosyasını ve gizli değerleri asla Git'e eklemeyin. Depodaki `.
 ### Discord Developer Portal
 
 - **Bot → Privileged Gateway Intents → Message Content Intent** açık olmalıdır.
-- Gerekli izinler: **Send Messages**, **Embed Links**, **Read Message History**, **Add Reactions**.
+- Gerekli izinler: **Send Messages**, **Send Messages in Threads**, **Embed Links**, **Attach Files**,
+  **Read Message History**, **Add Reactions**.
 - Orijinal mesaj silinecekse **Manage Messages**; kullanıcı adına gönderim (impersonation) kullanılacaksa
   **Manage Webhooks**.
 - Slash ve mesaj komutları için davet bağlantısında `applications.commands` kapsamı bulunmalıdır.
