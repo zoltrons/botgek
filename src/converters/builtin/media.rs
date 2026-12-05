@@ -141,18 +141,20 @@ pub fn known_extension(name: &str) -> Option<&'static str> {
     }
 }
 
-/// MIME türünden dosya uzantısı üretir.
+/// MIME türünden dosya uzantısı üretir (`mime_guess` + kanonik uzantı).
 pub fn extension_from_mime(mime: &str) -> Option<&'static str> {
-    match mime {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/webp" => Some("webp"),
-        "image/gif" => Some("gif"),
-        "video/mp4" => Some("mp4"),
-        "video/webm" => Some("webm"),
-        "video/quicktime" => Some("mov"),
-        _ => None,
+    if mime == "image/jpeg" {
+        return Some("jpg");
     }
+    mime_guess::get_mime_extensions_str(mime)?
+        .iter()
+        .copied()
+        .find(|ext| {
+            matches!(
+                *ext,
+                "jpg" | "png" | "webp" | "gif" | "mp4" | "webm" | "mov"
+            )
+        })
 }
 
 /// X'in animasyonlu GIF'leri için vxTwitter'ın GIF dönüştürme servisi.

@@ -376,19 +376,8 @@ fn classify_session_response(status: reqwest::StatusCode, body: Option<&str>) ->
 }
 
 /// Yanıt gövdesini sınırlı okuyup UTF-8 metne çevirir (`None` = boş/çok büyük/geçersiz gövde).
-async fn read_body_limited(mut response: reqwest::Response, max: usize) -> Option<String> {
-    if let Some(length) = response.content_length()
-        && length > max as u64
-    {
-        return None;
-    }
-    let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > max {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
+async fn read_body_limited(response: reqwest::Response, max: usize) -> Option<String> {
+    let body = crate::utils::read_limited_bytes(response, max).await.ok()?;
     String::from_utf8(body).ok()
 }
 

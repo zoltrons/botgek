@@ -6,12 +6,17 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Discord {0} rejected the request")]
     Rejected(u16),
+    #[error("Discord rate limited; retry after {0:?}")]
     RateLimited(Duration),
+    #[error("Discord outcome unknown; automatic resend suppressed")]
     Ambiguous,
+    #[error("Invalid Discord payload")]
     InvalidPayload,
+    #[error("Webhook unavailable")]
     Unavailable,
 }
 
@@ -26,18 +31,6 @@ impl Error {
         matches!(self, Self::Rejected(401 | 404))
     }
 }
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Rejected(status) => write!(f, "Discord {status} rejected the request"),
-            Self::RateLimited(wait) => write!(f, "Discord rate limited; retry after {wait:?}"),
-            Self::Ambiguous => f.write_str("Discord outcome unknown; automatic resend suppressed"),
-            Self::InvalidPayload => f.write_str("Invalid Discord payload"),
-            Self::Unavailable => f.write_str("Webhook unavailable"),
-        }
-    }
-}
-impl std::error::Error for Error {}
 
 pub fn retry_after(headers: &reqwest::header::HeaderMap, body: &str) -> Duration {
     fn duration(value: f64) -> Option<Duration> {

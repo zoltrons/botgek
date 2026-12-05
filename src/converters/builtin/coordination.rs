@@ -1,17 +1,19 @@
 //! Keyed single-flight locks. Idle keys hold no payload or secret and are reclaimed.
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Weak},
+    sync::{Arc, LazyLock, Mutex as StdMutex, Weak},
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-type Locks = Mutex<HashMap<String, Weak<Mutex<()>>>>;
-static LOCKS: LazyLock<Locks> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type Locks = StdMutex<HashMap<String, Weak<Mutex<()>>>>;
+static LOCKS: LazyLock<Locks> = LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 pub async fn lock(key: String) -> OwnedMutexGuard<()> {
     let lock = {
-        let mut locks = LOCKS.lock().await;
-        locks.retain(|_, value| value.strong_count() > 0);
+        let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        if locks.len() >= 64 {
+            locks.retain(|_, value| value.strong_count() > 0);
+        }
         match locks.get(&key).and_then(Weak::upgrade) {
             Some(lock) => lock,
             None => {

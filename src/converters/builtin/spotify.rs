@@ -216,25 +216,9 @@ async fn get_html(client: &reqwest::Client, url: &str) -> Result<String, String>
             response.status()
         ));
     }
-    if let Some(len) = response.content_length()
-        && len > MAX_BODY_BYTES as u64
-    {
-        return Err(format!("Spotify yanıtı çok büyük ({url}): {len} bayt"));
-    }
-
-    let mut response = response;
-    let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
+    let body = crate::utils::read_limited_bytes(response, MAX_BODY_BYTES)
         .await
-        .map_err(|e| format!("Spotify gövdesi okunamadı ({url}): {e}"))?
-    {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(format!("Spotify gövdesi sınırı aşıldı ({url})"));
-        }
-        body.extend_from_slice(&chunk);
-    }
-
+        .map_err(|e| format!("Spotify gövdesi okunamadı ({url}): {e}"))?;
     String::from_utf8(body).map_err(|_| format!("Spotify yanıtı UTF-8 değil ({url})"))
 }
 

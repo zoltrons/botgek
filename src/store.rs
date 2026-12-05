@@ -254,7 +254,11 @@ impl Db {
                  source     TEXT    PRIMARY KEY,
                  url        TEXT    NOT NULL,
                  created_at INTEGER NOT NULL
-             );",
+             );
+             CREATE INDEX IF NOT EXISTS idx_letterboxd_follows_guild
+                 ON letterboxd_follows(guild_id);
+             CREATE INDEX IF NOT EXISTS idx_hosted_videos_created
+                 ON hosted_videos(created_at);",
         )?;
         Self::migrate_source_columns(&connection)?;
         Ok(connection)
@@ -463,11 +467,19 @@ impl Db {
     /// hiçbir şey silinmez. Silinen kayıt sayısını döner.
     pub fn prune(&self, keep: i64) -> usize {
         self.with_connection(crate::telemetry::DbOp::Prune, |connection| {
-            connection.execute(
-                "DELETE FROM cards
-                  WHERE message_id < (SELECT message_id FROM cards ORDER BY message_id DESC LIMIT 1 OFFSET ?1)",
-                params![keep - 1],
-            )
+            let total: i64 = connection
+                .prepare_cached("SELECT COUNT(*) FROM cards")?
+                .query_row([], |row| row.get(0))?;
+            let excess = total - keep.max(0);
+            if excess <= 0 {
+                return Ok(0);
+            }
+            connection
+                .prepare_cached(
+                    "DELETE FROM cards
+                      WHERE message_id IN (SELECT message_id FROM cards ORDER BY message_id ASC LIMIT ?1)",
+                )?
+                .execute(params![excess])
         })
         .unwrap_or(0)
     }
@@ -480,9 +492,8 @@ impl Db {
     ) -> Option<i64> {
         let result = self.with_connection(op, |connection| {
             connection
-                .query_row(sql, params![message_id.get() as i64], |row| {
-                    row.get::<_, i64>(0)
-                })
+                .prepare_cached(sql)?
+                .query_row(params![message_id.get() as i64], |row| row.get::<_, i64>(0))
                 .optional()
         });
 

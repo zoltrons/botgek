@@ -74,8 +74,11 @@ pub(super) fn value(amount: &str) -> f64 {
 /// İki fiyat da sayfada göründüğünde indirim oranı ("−%2"); mağaza oranı ayrıca yazmayabilir.
 pub(super) fn savings(now: Option<&str>, was: Option<&str>) -> Option<String> {
     let (now, was) = (value(now?), value(was?));
-    let pct = ((was - now) / was * 100.0).round();
-    (was > 0.0 && pct >= 1.0).then(|| format!("−%{pct}"))
+    if !now.is_finite() || !was.is_finite() || now <= 0.0 || now >= was {
+        return None;
+    }
+    let pct = ((was - now) / was * 100.0).round() as u32;
+    (1..=99).contains(&pct).then(|| format!("−%{pct}"))
 }
 
 /// Ürün kartlı gönderi.

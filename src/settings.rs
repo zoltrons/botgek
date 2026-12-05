@@ -77,13 +77,17 @@ impl RoleFilterSettings {
             .filter_map(|r| r.trim().parse::<u64>().ok())
             .filter(|id| *id > 0)
             .map(|id| id.to_string())
-            .take(200)
             .collect();
         self.roles.sort_unstable();
         self.roles.dedup();
+        self.roles.truncate(200);
     }
 
+    #[cfg(test)]
     pub fn allows_roles<'a>(&self, roles: impl IntoIterator<Item = &'a str>) -> bool {
+        if self.mode == FilterMode::Disabled {
+            return true;
+        }
         let matched = roles
             .into_iter()
             .any(|role| self.roles.iter().any(|allowed| allowed == role));
@@ -93,6 +97,39 @@ impl RoleFilterSettings {
             FilterMode::Allowlist => matched,
         }
     }
+
+    /// `RoleId` dilimini sıfır bellek ayırmayla kontrol eder.
+    pub fn allows_role_ids(&self, roles: &[serenity::all::RoleId]) -> bool {
+        if self.mode == FilterMode::Disabled {
+            return true;
+        }
+        let matched = roles.iter().any(|role| {
+            let mut buf = [0u8; 20];
+            let s = fmt_u64_stack(role.get(), &mut buf);
+            self.roles.iter().any(|allowed| allowed == s)
+        });
+        match self.mode {
+            FilterMode::Disabled => true,
+            FilterMode::Blacklist => !matched,
+            FilterMode::Allowlist => matched,
+        }
+    }
+}
+
+/// `u64` değerini yığın tamponuna ondalık ASCII olarak yazar (sıfır heap ayırma).
+#[inline]
+fn fmt_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    if n == 0 {
+        buf[19] = b'0';
+        return std::str::from_utf8(&buf[19..]).unwrap_or("0");
+    }
+    let mut i = 20;
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 // =====================================================================================
 // LINK DÖNÜŞTÜRME MOTORU (NATIVE)
@@ -266,15 +303,15 @@ fn resolve_emoji<'a>(
     }
 
     let colonized = trimmed.starts_with(':') && trimmed.ends_with(':');
-    if !colonized && valid_emoji(trimmed) {
-        return trimmed;
-    }
     if let Some(name) = emoji_name(trimmed)
         && names
             .iter()
             .any(|candidate| candidate.eq_ignore_ascii_case(name))
     {
         return default_custom;
+    }
+    if !colonized && valid_emoji(trimmed) {
+        return trimmed;
     }
     // `:foo:` gibi tanınmayan kısa girdiler metne dökülmesin.
     if colonized {
@@ -297,15 +334,15 @@ fn normalize_emoji(value: &str, default_custom: &str, names: &[&str]) -> String 
     }
 
     let colonized = trimmed.starts_with(':') && trimmed.ends_with(':');
-    if !colonized && valid_emoji(trimmed) {
-        return trimmed.to_string();
-    }
     if let Some(name) = emoji_name(trimmed)
         && names
             .iter()
             .any(|candidate| candidate.eq_ignore_ascii_case(name))
     {
         return default_custom.to_string();
+    }
+    if !colonized && valid_emoji(trimmed) {
+        return trimmed.to_string();
     }
 
     String::new()
@@ -743,18 +780,6 @@ pub fn resolve_settings(global: &AppSettings, guild: Option<&GuildOverride>) -> 
     }
 }
 
-fn resolve_channel_layer(base: &GuildSettings, layer: Option<&ChannelOverride>) -> GuildSettings {
-    let Some(layer) = layer else {
-        return base.clone();
-    };
-    GuildSettings {
-        modules: pick(&base.modules, layer.modules.as_ref()),
-        role_filters: pick(&base.role_filters, layer.role_filters.as_ref()),
-        ai: merge_ai(&base.ai, layer.ai.as_ref()),
-        engine: pick(&base.engine, layer.engine.as_ref()),
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     /// Ayar dosyası şema sürümü (bkz. [`SETTINGS_SCHEMA_VERSION`]); taze dosya güncel sürümle
@@ -802,7 +827,8 @@ impl AppSettings {
     /// Tek çözümleme noktasıdır (bkz. [`resolve_settings`]); bot çalışma zamanındaki tüm
     /// ayar okumaları buradan geçer.
     pub fn get_guild_settings(&self, guild_id: Option<serenity::all::GuildId>) -> GuildSettings {
-        let over = guild_id.and_then(|gid| self.guilds.get(&gid.to_string()));
+        let mut buf = [0u8; 20];
+        let over = guild_id.and_then(|gid| self.guilds.get(fmt_u64_stack(gid.get(), &mut buf)));
         resolve_settings(self, over)
     }
 
@@ -815,17 +841,52 @@ impl AppSettings {
         parent_id: Option<serenity::all::ChannelId>,
     ) -> GuildSettings {
         let Some(guild_id) = guild_id else {
-            return self.get_guild_settings(None);
+            return resolve_settings(self, None);
         };
-        let Some(guild) = self.guilds.get(&guild_id.to_string()) else {
-            return self.get_guild_settings(Some(guild_id));
+        let mut gbuf = [0u8; 20];
+        let Some(guild) = self.guilds.get(fmt_u64_stack(guild_id.get(), &mut gbuf)) else {
+            return resolve_settings(self, None);
         };
-        let mut resolved = resolve_settings(self, Some(guild));
-        resolved = resolve_channel_layer(
-            &resolved,
-            parent_id.and_then(|id| guild.channels.get(&id.to_string())),
-        );
-        resolve_channel_layer(&resolved, guild.channels.get(&channel_id.to_string()))
+        let mut pbuf = [0u8; 20];
+        let parent =
+            parent_id.and_then(|id| guild.channels.get(fmt_u64_stack(id.get(), &mut pbuf)));
+        let mut cbuf = [0u8; 20];
+        let channel = guild
+            .channels
+            .get(fmt_u64_stack(channel_id.get(), &mut cbuf));
+
+        // Tek kopya: her alan en dar kapsamdan referansla seçilir (3× derin kopyalama yok).
+        let modules = channel
+            .and_then(|l| l.modules.as_ref())
+            .or_else(|| parent.and_then(|l| l.modules.as_ref()))
+            .or(guild.modules.as_ref())
+            .unwrap_or(&self.modules)
+            .clone();
+        let role_filters = channel
+            .and_then(|l| l.role_filters.as_ref())
+            .or_else(|| parent.and_then(|l| l.role_filters.as_ref()))
+            .or(guild.role_filters.as_ref())
+            .unwrap_or(&self.role_filters)
+            .clone();
+        let engine = channel
+            .and_then(|l| l.engine.as_ref())
+            .or_else(|| parent.and_then(|l| l.engine.as_ref()))
+            .or(guild.engine.as_ref())
+            .unwrap_or(&self.engine)
+            .clone();
+        let mut ai = merge_ai(&self.ai, guild.ai.as_ref());
+        if let Some(p_ai) = parent.and_then(|l| l.ai.as_ref()) {
+            ai = merge_ai(&ai, Some(p_ai));
+        }
+        if let Some(c_ai) = channel.and_then(|l| l.ai.as_ref()) {
+            ai = merge_ai(&ai, Some(c_ai));
+        }
+        GuildSettings {
+            modules,
+            role_filters,
+            ai,
+            engine,
+        }
     }
 
     /// Normalize sparse channel entries and discard malformed/non-positive Discord IDs.
@@ -954,6 +1015,9 @@ impl AppSettings {
         self.role_filters.youtube = legacy.clone();
         self.role_filters.letterboxd = legacy.clone();
         self.role_filters.miniflux = legacy.clone();
+        self.role_filters.amazon = legacy.clone();
+        self.role_filters.trendyol = legacy.clone();
+        self.role_filters.hepsiburada = legacy.clone();
         self.role_filters.ai_chat = legacy;
     }
 }

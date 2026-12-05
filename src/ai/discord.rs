@@ -243,7 +243,7 @@ async fn download_image(client: &reqwest::Client, url: &str) -> Option<String> {
     if !is_discord_media(url) {
         return None;
     }
-    let mut response = client
+    let response = client
         .get(url)
         .timeout(IMAGE_TIMEOUT)
         .send()
@@ -266,19 +266,9 @@ async fn download_image(client: &reqwest::Client, url: &str) -> Option<String> {
     ) {
         return None;
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_IMAGE_BYTES as u64)
-    {
-        return None;
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > MAX_IMAGE_BYTES {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = crate::utils::read_limited_bytes(response, MAX_IMAGE_BYTES)
+        .await
+        .ok()?;
     if body.is_empty() {
         return None;
     }

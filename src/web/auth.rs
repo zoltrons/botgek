@@ -82,7 +82,15 @@ impl Auth {
         let ip = rate_key(ip);
         let mut failures = self.failures.lock().await;
         if failures.len() >= MAX_TRACKED_ADDRESSES && !failures.contains_key(&ip) {
-            return;
+            failures.retain(|_, (started, _)| started.elapsed() < FAILURE_WINDOW);
+            if failures.len() >= MAX_TRACKED_ADDRESSES
+                && let Some(oldest) = failures
+                    .iter()
+                    .min_by_key(|(_, (started, _))| *started)
+                    .map(|(k, _)| *k)
+            {
+                failures.remove(&oldest);
+            }
         }
         let entry = failures.entry(ip).or_insert((Instant::now(), 0));
         entry.1 = entry.1.saturating_add(1);
@@ -139,10 +147,10 @@ fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: Option<&[IpAddr]>) -> I
 
 fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     headers
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
         .find_map(|part| {
             let (name, value) = part.trim().split_once('=')?;
             (name == COOKIE && value.len() == 64).then_some(value)
@@ -372,5 +380,33 @@ mod tests {
             rate_key("::ffff:203.0.113.7".parse().unwrap()),
             "203.0.113.7".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn failure_table_saturation_does_not_fail_open() {
+        let auth = Auth::new("a".repeat(32), false, None).unwrap();
+        for i in 0..MAX_TRACKED_ADDRESSES {
+            let ip = IpAddr::V4(std::net::Ipv4Addr::new(
+                10,
+                ((i >> 16) & 0xff) as u8,
+                ((i >> 8) & 0xff) as u8,
+                (i & 0xff) as u8,
+            ));
+            auth.record_failure(ip).await;
+        }
+        let attacker: IpAddr = "203.0.113.99".parse().unwrap();
+        for _ in 0..FAILURES_PER_WINDOW {
+            auth.record_failure(attacker).await;
+        }
+        assert!(auth.locked_out(attacker).await);
+    }
+
+    #[test]
+    fn session_cookie_reads_across_multiple_cookie_headers() {
+        let token = "a".repeat(64);
+        let mut headers = HeaderMap::new();
+        headers.append(header::COOKIE, "other=1".parse().unwrap());
+        headers.append(header::COOKIE, format!("{COOKIE}={token}").parse().unwrap());
+        assert_eq!(session_cookie(&headers), Some(token.as_str()));
     }
 }

@@ -57,244 +57,116 @@ pub struct ParsedPost {
 }
 
 // ==================== TWITTER / X ====================
-static TWITTER_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:(?:www|mobile)\.)?(?:x|twitter)\.com)/(?:i/web|([^/\s]+))/status/(\d+)(?:/([a-zA-Z0-9_/]+))?/?(?:\?[^\s\|]*)?\s*\|\|")
-        .expect("Geçersiz Spoiler Twitter regex deseni")
-});
 static TWITTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:(?:www|mobile)\.)?(?:x|twitter)\.com)/(?:i/web|([^/\s]+))/status/(\d+)(?:/([a-zA-Z0-9_/]+))?/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:(?:(?:www|mobile)\.)?(?:x|twitter)\.com)/(?:i/web|([^/\s|<>]+))/status/(\d+)(?:/([a-zA-Z0-9_/]+))?/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz Twitter regex deseni")
 });
 
 // ==================== TIKTOK ====================
-// TikTok: @user/(video|photo)/id
-static TIKTOK_VIDEO_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:www\.)?tiktok\.com)/@([^/\s]+)/(video|photo)/(\d+)/?(?:\?[^\s\|]*)?\s*\|\|")
-        .expect("Geçersiz Spoiler TikTok Video regex deseni")
-});
 static TIKTOK_VIDEO_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:www\.)?tiktok\.com)/@([^/\s]+)/(video|photo)/(\d+)/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:(?:www\.)?tiktok\.com)/@([^/\s|<>]+)/(video|photo)/(\d+)/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz TikTok Video regex deseni")
 });
-
-// TikTok: /t/id (Kısa link)
-static TIKTOK_T_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"\|\|\s*https?://(?i:(?:www\.)?tiktok\.com)/t/([a-zA-Z0-9_-]+)/?(?:\?[^\s\|]*)?\s*\|\|",
-    )
-    .expect("Geçersiz Spoiler TikTok /t/ regex deseni")
-});
 static TIKTOK_T_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:www\.)?tiktok\.com)/t/([a-zA-Z0-9_-]+)/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:(?:www\.)?tiktok\.com)/t/([a-zA-Z0-9_-]+)/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz TikTok /t/ regex deseni")
 });
-
-// TikTok: vm.tiktok.com veya vt.tiktok.com
-static TIKTOK_SHORT_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"\|\|\s*https?://(?i:(vm|vt)\.tiktok\.com)/([a-zA-Z0-9_-]+)/?(?:\?[^\s\|]*)?\s*\|\|",
-    )
-    .expect("Geçersiz Spoiler TikTok VM/VT regex deseni")
-});
 static TIKTOK_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(vm|vt)\.tiktok\.com)/([a-zA-Z0-9_-]+)/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:(vm|vt)\.tiktok\.com)/([a-zA-Z0-9_-]+)/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz TikTok VM/VT regex deseni")
 });
 
 // ==================== INSTAGRAM ====================
-static INSTAGRAM_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:www\.)?instagram\.com)/(?:[A-Za-z0-9_.]{1,30}/)?(p|reel|reels|tv)/([a-zA-Z0-9_-]+)(?:/[^\s\|]*)?/?(?:\?[^\s\|]*)?\s*\|\|")
-        .expect("Geçersiz Spoiler Instagram regex deseni")
-});
 static INSTAGRAM_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:www\.)?instagram\.com)/(?:[A-Za-z0-9_.]{1,30}/)?(p|reel|reels|tv)/([a-zA-Z0-9_-]+)(?:/[^\s]*)?/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:(?:www\.)?instagram\.com)/(?:[A-Za-z0-9_.]{1,30}/)?(p|reel|reels|tv)/([a-zA-Z0-9_-]+)(?:/[^\s|<>]*)?/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz Instagram regex deseni")
 });
 
 // ==================== REDDIT ====================
-// 1. Standart Gönderi: /r/subreddit/comments/id veya /(u|user)/username/comments/id
-// (yorum bağlantısında `/başlık/yorum_id` dördüncü grupta yakalanır)
-static REDDIT_POST_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/(r|user|u)/([^/\s]+)/comments/([a-zA-Z0-9]+)(?:/[^/\s|?#]+/([a-zA-Z0-9]+))?(?:/[^\s\|]*)?/?(?:\?[^\s\|]*)?\s*\|\|")
-        .expect("Geçersiz Spoiler Reddit Post regex deseni")
-});
 static REDDIT_POST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/(r|user|u)/([^/\s]+)/comments/([a-zA-Z0-9]+)(?:/[^/\s?#]+/([a-zA-Z0-9]+))?(?:/[^\s]*)?/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/(r|user|u)/([^/\s|<>]+)/comments/([a-zA-Z0-9]+)(?:/[^/\s|<>?#]+/([a-zA-Z0-9]+))?(?:/[^\s|<>]*)?/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz Reddit Post regex deseni")
 });
-
-// 2. Mobil Paylaşım Linki: /r/subreddit/s/share_id
-static REDDIT_SHARE_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/r/([^/\s]+)/s/([a-zA-Z0-9_-]+)/?(?:\?[^\s\|]*)?\s*\|\|")
-        .expect("Geçersiz Spoiler Reddit Share regex deseni")
-});
 static REDDIT_SHARE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/r/([^/\s]+)/s/([a-zA-Z0-9_-]+)/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/r/([^/\s|<>]+)/s/([a-zA-Z0-9_-]+)/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz Reddit Share regex deseni")
 });
-
-// 3. Kısa Linkler: redd.it/id veya /comments/id
-static REDDIT_SHORT_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*(?:https?://(?i:redd\.it)/([a-zA-Z0-9]+)|https?://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/comments/([a-zA-Z0-9]+))(?:/[^\s\|]*)?/?(?:\?[^\s\|]*)?\s*\|\|")
-        .expect("Geçersiz Spoiler Reddit Short regex deseni")
-});
 static REDDIT_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:https?://(?i:redd\.it)/([a-zA-Z0-9]+)|https?://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/comments/([a-zA-Z0-9]+))(?:/[^\s]*)?/?(?:\?[^\s]*)?")
+    Regex::new(r"(?:(?i:https?)://(?i:redd\.it)/([a-zA-Z0-9]+)|(?i:https?)://(?i:(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)/comments/([a-zA-Z0-9]+))(?:/[^\s|<>]*)?/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz Reddit Short regex deseni")
 });
 
 // ==================== BLUESKY ====================
-static BLUESKY_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:www\.)?bsky\.app)/profile/([^/\s]+)/post/([a-zA-Z0-9]+)/?(?:\?[^\s\|]*)?\s*\|\|")
-        .expect("Geçersiz Spoiler Bluesky regex deseni")
-});
 static BLUESKY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"https?://(?i:(?:www\.)?bsky\.app)/profile/([^/\s]+)/post/([a-zA-Z0-9]+)/?(?:\?[^\s]*)?",
-    )
-    .expect("Geçersiz Bluesky regex deseni")
+    Regex::new(r"(?i:https?)://(?i:(?:www\.)?bsky\.app)/profile/([^/\s|<>]+)/post/([a-zA-Z0-9]+)/?(?:\?[^\s|<>]*)?")
+        .expect("Geçersiz Bluesky regex deseni")
 });
 
 // ==================== SPOTIFY ====================
-// open.spotify.com/(intl-xx/)?(track|album|playlist|artist|episode|show)/id
-// Spotify kimlikleri base62 (22 karakter) ama geriye dönük uyum için 16-40 aralığı kabul edilir.
-static SPOTIFY_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:open\.spotify\.com)/(?:intl-[a-zA-Z-]+/)?(track|album|playlist|artist|episode|show)/([a-zA-Z0-9]{16,40})[^\s|]*\s*\|\|")
-        .expect("Geçersiz Spoiler Spotify regex deseni")
-});
 static SPOTIFY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:open\.spotify\.com)/(?:intl-[a-zA-Z-]+/)?(track|album|playlist|artist|episode|show)/([a-zA-Z0-9]{16,40})/?(?:\?[^\s]*)?")
+    Regex::new(r"(?i:https?)://(?i:open\.spotify\.com)/(?:intl-[a-zA-Z-]+/)?(track|album|playlist|artist|episode|show)/([a-zA-Z0-9]{16,40})/?(?:\?[^\s|<>]*)?")
         .expect("Geçersiz Spotify regex deseni")
 });
-
-// spotify.link/token (Branch kısa linki) — native motorda hedefe çözülür.
-static SPOTIFY_SHORT_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:spotify\.link)/([A-Za-z0-9]+)[^\s|]*\s*\|\|")
-        .expect("Geçersiz Spoiler Spotify kısa link regex deseni")
-});
 static SPOTIFY_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:spotify\.link)/([A-Za-z0-9]+)")
+    Regex::new(r"(?i:https?)://(?i:spotify\.link)/([A-Za-z0-9]+)[^\s|<>]*")
         .expect("Geçersiz Spotify kısa link regex deseni")
 });
 
 // ==================== YENİ KAMUYA AÇIK PLATFORM LİNKLERİ ====================
-// Bu desenler yalnızca kanonik gönderi biçimlerini kabul eder; profil/arama sayfaları
-// bilerek dönüştürülmez. URL'nin geri kalanındaki sorgu ve parça, normalleştirme sırasında
-// atılır; böylece Markdown hedefinde kullanıcı tarafından eklenmiş karakterler taşınmaz.
-static TWITCH_CLIP_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*(https?://(?:www\.)?(?:clips\.twitch\.tv/[A-Za-z0-9_-]+|twitch\.tv/[^/\s]+/clip/[A-Za-z0-9_-]+))[^\s|]*\s*\|\|")
-        .expect("geçerli Twitch clip spoiler regex")
-});
 static TWITCH_CLIP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.)?(?:clips\.twitch\.tv/[A-Za-z0-9_-]+|twitch\.tv/[^/\s]+/clip/[A-Za-z0-9_-]+)[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.)?(?:clips\.twitch\.tv/[A-Za-z0-9_-]+|twitch\.tv/[^/\s|<>]+/clip/[A-Za-z0-9_-]+)[^\s|<>()]*")
         .expect("geçerli Twitch clip regex")
 });
-static XBOX_CLIP_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*https?://(?:www\.)?xbox\.com/(?:[a-z]{2}-[a-z]{2}/)?play/media/([A-Za-z0-9]+)[^\s|]*\s*\|\|")
-        .expect("geçerli Xbox klip spoiler regex")
-});
 static XBOX_CLIP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.)?xbox\.com/(?:[a-z]{2}-[a-z]{2}/)?play/media/([A-Za-z0-9]+)[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.)?xbox\.com/(?:[a-z]{2}-[a-z]{2}/)?play/media/([A-Za-z0-9]+)[^\s|<>()]*")
         .expect("geçerli Xbox klip regex")
 });
-static PIXIV_ARTWORK_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\|\|\s*(https?://(?:www\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/[0-9]+)[^\s|]*\s*\|\|",
-    )
-    .expect("geçerli Pixiv spoiler regex")
-});
 static PIXIV_ARTWORK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/[0-9]+[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/[0-9]+[^\s|<>()]*")
         .expect("geçerli Pixiv regex")
 });
-static TUMBLR_POST_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*(https?://(?:www\.)?(?:[A-Za-z0-9-]+\.tumblr\.com/post/[0-9]+|tumblr\.com/(?:[^/\s]+/post/[0-9]+|[^/\s]+/[0-9]+)))[^\s|]*\s*\|\|")
-        .expect("geçerli Tumblr spoiler regex")
-});
 static TUMBLR_POST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.)?(?:[A-Za-z0-9-]+\.tumblr\.com/post/[0-9]+|tumblr\.com/(?:[^/\s]+/post/[0-9]+|[^/\s]+/[0-9]+))[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.)?(?:[A-Za-z0-9-]+\.tumblr\.com/post/[0-9]+|tumblr\.com/(?:[^/\s|<>]+/post/[0-9]+|[^/\s|<>]+/[0-9]+))[^\s|<>()]*")
         .expect("geçerli Tumblr regex")
 });
-static FACEBOOK_POST_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*(https?://(?:www\.|m\.)?facebook\.com/(?:[^/\s]+/posts/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|watch/\?v=[0-9]+|videos/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|reel/[0-9]+))[^\s|]*\s*\|\|")
-        .expect("geçerli Facebook spoiler regex")
-});
 static FACEBOOK_POST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.|m\.)?facebook\.com/(?:[^/\s]+/posts/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|watch/\?v=[0-9]+|videos/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|reel/[0-9]+)[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.|m\.)?facebook\.com/(?:[^/\s|<>]+/posts/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|watch/\?v=[0-9]+|videos/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|reel/[0-9]+)[^\s|<>()]*")
         .expect("geçerli Facebook regex")
 });
-static YOUTUBE_COMMUNITY_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\|\|\s*(https?://(?:www\.|m\.)?youtube\.com/post/[A-Za-z0-9_-]+)[^\s|]*\s*\|\|",
-    )
-    .expect("geçerli YouTube spoiler regex")
-});
 static YOUTUBE_COMMUNITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.|m\.)?youtube\.com/post/[A-Za-z0-9_-]+[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.|m\.)?youtube\.com/post/[A-Za-z0-9_-]+[^\s|<>()]*")
         .expect("geçerli YouTube community regex")
 });
-/// YouTube videosu: `watch?v=`, `shorts/` ve `youtu.be/`. Kimlik spoiler biçiminde 2., düz biçimde
-/// 1. gruptadır.
-static YOUTUBE_VIDEO_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*(https?://(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:[^\s<>()#|]*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11}))[^\s|]*\s*\|\|")
-        .expect("geçerli YouTube video spoiler regex")
-});
 static YOUTUBE_VIDEO_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:[^\s<>()#]*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:[^\s|<>()#]*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})[^\s|<>()]*")
         .expect("geçerli YouTube video regex")
 });
 
 // ==================== MINIFLUX ====================
-// Herkese açık paylaşım: `{http|https}://{sunucu}[/alt/dizin]/share/{40 onaltılık}`. Sunucu ya
-// `miniflux.{alan}.{uzantı}` alt alan adıdır (A) ya da yol `miniflux` adlı bir dizin içerir (B,
-// ör. `site.com/miniflux/share/..`); `miniflux.site` gibi kök alan adı tek başına tanınmaz.
-// Gruplar: A için 1–4, B için 5–8 (şema, sunucu, alt dizin, kod).
 const MINIFLUX_HOST: &str = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?";
 const MINIFLUX_SEGMENT: &str = r"/[A-Za-z0-9._~-]+";
 
-fn miniflux_link() -> String {
-    let (h, s) = (MINIFLUX_HOST, MINIFLUX_SEGMENT);
-    format!(
-        r"(?:(https?)://((?i:miniflux)\.{h})((?:{s})*)/share/([0-9a-fA-F]{{40}})|(https?)://({h})((?:{s})*/(?i:miniflux)(?:{s})*)/share/([0-9a-fA-F]{{40}}))"
-    )
-}
-static MINIFLUX_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"\|\|\s*{}[^\s|]*\s*\|\|", miniflux_link()))
-        .expect("geçerli Miniflux spoiler regex")
-});
 static MINIFLUX_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"{}[^\s<>()]*", miniflux_link())).expect("geçerli Miniflux regex")
+    let (h, s) = (MINIFLUX_HOST, MINIFLUX_SEGMENT);
+    Regex::new(&format!(
+        r"(?:((?i:https?))://((?i:miniflux)\.{h})((?:{s})*)/share/([0-9a-fA-F]{{40}})|((?i:https?))://({h})((?:{s})*/(?i:miniflux)(?:{s})*)/share/([0-9a-fA-F]{{40}}))[^\s|<>()]*"
+    ))
+    .expect("geçerli Miniflux regex")
 });
 
 // ==================== LETTERBOXD ====================
-// Film sayfası: /film/{slug}/ (alt sayfalar — /reviews/, /crew/ … — film adresine iner).
-static LETTERBOXD_FILM_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:www\.)?letterboxd\.com)/film/([a-z0-9-]+)[^\s|]*\s*\|\|")
-        .expect("geçerli Letterboxd film spoiler regex")
-});
 static LETTERBOXD_FILM_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:www\.)?letterboxd\.com)/film/([a-z0-9-]+)[^\s<>()]*")
+    Regex::new(r"(?i:https?)://(?i:(?:www\.)?letterboxd\.com)/film/([a-z0-9-]+)[^\s|<>()]*")
         .expect("geçerli Letterboxd film regex")
 });
-// Kullanıcı kaydı / incelemesi: /{kullanıcı}/film/{slug}/ ya da yeniden izleme için /{n}/.
-static LETTERBOXD_REVIEW_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:(?:www\.)?letterboxd\.com)/([A-Za-z0-9_]+)/film/([a-z0-9-]+)(?:/([0-9]{1,6}))?[^\s|]*\s*\|\|")
-        .expect("geçerli Letterboxd inceleme spoiler regex")
-});
 static LETTERBOXD_REVIEW_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:(?:www\.)?letterboxd\.com)/([A-Za-z0-9_]+)/film/([a-z0-9-]+)(?:/([0-9]{1,6}))?[^\s<>()]*")
+    Regex::new(r"(?i:https?)://(?i:(?:www\.)?letterboxd\.com)/([A-Za-z0-9_]+)/film/([a-z0-9-]+)(?:/([0-9]{1,6}))?[^\s|<>()]*")
         .expect("geçerli Letterboxd inceleme regex")
 });
-// boxd.it kısa linki: native motorda hedefe çözülür.
-static LETTERBOXD_SHORT_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*https?://(?i:boxd\.it)/([A-Za-z0-9]+)[^\s|]*\s*\|\|")
-        .expect("geçerli boxd.it spoiler regex")
-});
 static LETTERBOXD_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://(?i:boxd\.it)/([A-Za-z0-9]+)").expect("geçerli boxd.it regex")
+    Regex::new(r"(?i:https?)://(?i:boxd\.it)/([A-Za-z0-9]+)[^\s|<>]*")
+        .expect("geçerli boxd.it regex")
 });
-// Kullanıcı profili: /{kullanıcı}/ (tek yol parçası). Aday adresler burada toplanır; film,
-// inceleme ve alt sayfalar ayrıştırıcıda yol doğrulamasıyla elenir.
 static LETTERBOXD_PROFILE_CANDIDATE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.)?letterboxd\.com/[^\s<>()|]*")
         .expect("geçerli Letterboxd profil aday regex")
@@ -401,96 +273,61 @@ fn sanitize_urls(post: ParsedPost) -> ParsedPost {
 
 // ==================== AMAZON ====================
 
-static AMAZON_DP_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*https?://(?:www\.)?(amazon\.(?:com\.tr|com))/(?:[^\s|]*?/)?(?:dp|gp/product)/([A-Z0-9]{10})[^\s|]*\s*\|\|")
-        .expect("geçerli Amazon spoiler regex")
-});
 static AMAZON_DP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.)?(amazon\.(?:com\.tr|com))/(?:[^\s<>()]*?/)?(?:dp|gp/product)/([A-Z0-9]{10})[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.)?(amazon\.(?:com\.tr|com))/(?:[^\s|<>()]*?/)?(?:dp|gp/product)/([A-Z0-9]{10})[^\s|<>()]*")
         .expect("geçerli Amazon regex")
 });
-static AMAZON_SHORT_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*https?://(amzn\.eu/d|amzn\.to)/([A-Za-z0-9]+)[^\s|]*\s*\|\|")
-        .expect("geçerli Amazon kısa link spoiler regex")
-});
 static AMAZON_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(amzn\.eu/d|amzn\.to)/([A-Za-z0-9]+)[^\s<>()]*")
+    Regex::new(r"(?i)https?://(amzn\.eu/d|amzn\.to)/([A-Za-z0-9]+)[^\s|<>()]*")
         .expect("geçerli Amazon kısa link regex")
 });
 
 /// Amazon ürün sayfası: `/dp/ASIN` izleme parametresiz kanonik adrese indirgenir; kısa link
 /// (`amzn.eu/d/…`) ASIN'i ancak yönlendirmeyle verir, olduğu gibi bırakılır.
 fn parse_amazon(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Amazon,
-        &AMAZON_DP_SPOILER_REGEX,
-        &AMAZON_DP_REGEX,
-        |caps| {
-            let domain = caps.get(1)?.as_str().to_ascii_lowercase();
-            let asin = caps.get(2)?.as_str().to_ascii_uppercase();
-            Some(format!("https://www.{domain}/dp/{asin}"))
-        },
-    )
+    match_url(raw_content, Platform::Amazon, &AMAZON_DP_REGEX, |caps| {
+        let domain = caps.get(1)?.as_str().to_ascii_lowercase();
+        let asin = caps.get(2)?.as_str().to_ascii_uppercase();
+        Some(format!("https://www.{domain}/dp/{asin}"))
+    })
     .or_else(|| {
-        match_pair(
-            raw_content,
-            Platform::Amazon,
-            &AMAZON_SHORT_SPOILER_REGEX,
-            &AMAZON_SHORT_REGEX,
-            |caps| {
-                let base = caps.get(1)?.as_str().to_ascii_lowercase();
-                Some(format!("https://{base}/{}", caps.get(2)?.as_str()))
-            },
-        )
+        match_url(raw_content, Platform::Amazon, &AMAZON_SHORT_REGEX, |caps| {
+            let base = caps.get(1)?.as_str().to_ascii_lowercase();
+            Some(format!("https://{base}/{}", caps.get(2)?.as_str()))
+        })
     })
 }
 
 // ==================== TRENDYOL ====================
 
-static TRENDYOL_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*https?://(?:www\.|m\.)?trendyol\.com/([a-z0-9-]+/[a-z0-9-]+-p-[0-9]+)[^\s|]*\s*\|\|")
-        .expect("geçerli Trendyol spoiler regex")
-});
 static TRENDYOL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)https?://(?:www\.|m\.)?trendyol\.com/([a-z0-9-]+/[a-z0-9-]+-p-[0-9]+)[^\s<>()]*",
+        r"(?i)https?://(?:www\.|m\.)?trendyol\.com/([a-z0-9-]+/[a-z0-9-]+-p-[0-9]+)[^\s|<>()]*",
     )
     .expect("geçerli Trendyol regex")
 });
 
 /// Trendyol ürün sayfası (`/{marka}/{ad}-p-{id}`): sorgu parametreleri (`boutiqueId`, izleme) atılır.
 fn parse_trendyol(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Trendyol,
-        &TRENDYOL_SPOILER_REGEX,
-        &TRENDYOL_REGEX,
-        |caps| {
-            let path = caps.get(1)?.as_str().to_ascii_lowercase();
-            Some(format!("https://www.trendyol.com/{path}"))
-        },
-    )
+    match_url(raw_content, Platform::Trendyol, &TRENDYOL_REGEX, |caps| {
+        let path = caps.get(1)?.as_str().to_ascii_lowercase();
+        Some(format!("https://www.trendyol.com/{path}"))
+    })
 }
 
 // ==================== HEPSIBURADA ====================
 
-static HEPSIBURADA_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\|\|\s*https?://(?:www\.|m\.)?hepsiburada\.com/([a-z0-9-]+-pm?-[a-z0-9]+)[^\s|]*\s*\|\|")
-        .expect("geçerli Hepsiburada spoiler regex")
-});
 static HEPSIBURADA_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.|m\.)?hepsiburada\.com/([a-z0-9-]+-pm?-[a-z0-9]+)[^\s<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.|m\.)?hepsiburada\.com/([a-z0-9-]+-pm?-[a-z0-9]+)[^\s|<>()]*")
         .expect("geçerli Hepsiburada regex")
 });
 
 /// Hepsiburada ürün sayfası (`/{ad}-p-{SKU}`, `/{ad}-pm-{SKU}`): sorgu parametreleri atılır.
 /// SKU büyük harflidir (`HBCV0000FFASMJ`); ad küçük harfe, SKU büyük harfe çevrilir.
 fn parse_hepsiburada(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
+    match_url(
         raw_content,
         Platform::Hepsiburada,
-        &HEPSIBURADA_SPOILER_REGEX,
         &HEPSIBURADA_REGEX,
         |caps| {
             let path = caps.get(1)?.as_str();
@@ -504,312 +341,341 @@ fn parse_hepsiburada(raw_content: &str) -> Option<ParsedPost> {
     )
 }
 
+const BIT_TWITTER: u32 = 1 << 0;
+const BIT_TIKTOK: u32 = 1 << 1;
+const BIT_INSTAGRAM: u32 = 1 << 2;
+const BIT_REDDIT: u32 = 1 << 3;
+const BIT_BLUESKY: u32 = 1 << 4;
+const BIT_SPOTIFY: u32 = 1 << 5;
+const BIT_TWITCH: u32 = 1 << 6;
+const BIT_XBOX: u32 = 1 << 7;
+const BIT_PIXIV: u32 = 1 << 8;
+const BIT_TUMBLR: u32 = 1 << 9;
+const BIT_FACEBOOK: u32 = 1 << 10;
+const BIT_YOUTUBE: u32 = 1 << 11;
+const BIT_LETTERBOXD: u32 = 1 << 12;
+const BIT_MINIFLUX: u32 = 1 << 13;
+const BIT_AMAZON: u32 = 1 << 14;
+const BIT_TRENDYOL: u32 = 1 << 15;
+const BIT_HEPSIBURADA: u32 = 1 << 16;
+
+/// Tek geçişte mesajdaki tüm `http(s)://` bağlantılarının alan adlarını ayırma yapmadan tarar
+/// ve yalnızca eşleşebilecek platformların bit maskesini döndürür.
+fn candidate_platform_mask(raw: &str) -> u32 {
+    let bytes = raw.as_bytes();
+    let mut mask = 0u32;
+    let mut pos = 0;
+
+    while let Some(rel) = memchr::memchr(b':', &bytes[pos..]) {
+        let colon = pos + rel;
+        pos = colon + 1;
+        if colon < 4 || bytes.get(colon + 1..colon + 3) != Some(b"//") {
+            continue;
+        }
+        let is_http = bytes[colon - 4..colon].eq_ignore_ascii_case(b"http")
+            || (colon >= 5 && bytes[colon - 5..colon].eq_ignore_ascii_case(b"https"));
+        if !is_http {
+            continue;
+        }
+        let host_start = colon + 3;
+        let mut host_end = host_start;
+        while host_end < bytes.len()
+            && !matches!(
+                bytes[host_end],
+                b'/' | b'?' | b'#' | b' ' | b'\t' | b'\n' | b'\r' | b'|' | b'<' | b'>' | b')'
+            )
+        {
+            host_end += 1;
+        }
+        if host_end == host_start {
+            continue;
+        }
+        // Port varsa ayır
+        let host_bytes = &bytes[host_start..host_end];
+        let host_no_port = match memchr::memchr(b':', host_bytes) {
+            Some(c) => &host_bytes[..c],
+            None => host_bytes,
+        };
+        let mut lower = [0u8; 64];
+        let len = host_no_port.len();
+        if len == 0 || len > lower.len() {
+            // Çok uzun özel alan adı yalnızca Miniflux olabilir
+            mask |= BIT_MINIFLUX;
+            continue;
+        }
+        for (dst, &src) in lower[..len].iter_mut().zip(host_no_port) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let host = &lower[..len];
+
+        if host == b"x.com"
+            || host == b"twitter.com"
+            || host.ends_with(b".x.com")
+            || host.ends_with(b".twitter.com")
+        {
+            mask |= BIT_TWITTER;
+        } else if host == b"tiktok.com" || host.ends_with(b".tiktok.com") {
+            mask |= BIT_TIKTOK;
+        } else if host == b"instagram.com" || host.ends_with(b".instagram.com") {
+            mask |= BIT_INSTAGRAM;
+        } else if host == b"reddit.com" || host.ends_with(b".reddit.com") || host == b"redd.it" {
+            mask |= BIT_REDDIT;
+        } else if host == b"bsky.app" || host.ends_with(b".bsky.app") {
+            mask |= BIT_BLUESKY;
+        } else if host == b"open.spotify.com" || host == b"spotify.link" {
+            mask |= BIT_SPOTIFY;
+        } else if host == b"twitch.tv" || host.ends_with(b".twitch.tv") {
+            mask |= BIT_TWITCH;
+        } else if host == b"xbox.com" || host.ends_with(b".xbox.com") {
+            mask |= BIT_XBOX;
+        } else if host == b"pixiv.net" || host.ends_with(b".pixiv.net") {
+            mask |= BIT_PIXIV;
+        } else if host == b"tumblr.com" || host.ends_with(b".tumblr.com") {
+            mask |= BIT_TUMBLR;
+        } else if host == b"facebook.com" || host.ends_with(b".facebook.com") {
+            mask |= BIT_FACEBOOK;
+        } else if host == b"youtube.com" || host.ends_with(b".youtube.com") || host == b"youtu.be" {
+            mask |= BIT_YOUTUBE;
+        } else if host == b"letterboxd.com"
+            || host.ends_with(b".letterboxd.com")
+            || host == b"boxd.it"
+        {
+            mask |= BIT_LETTERBOXD;
+        } else if host == b"amazon.com"
+            || host == b"www.amazon.com"
+            || host == b"amazon.com.tr"
+            || host == b"www.amazon.com.tr"
+            || host == b"amzn.eu"
+            || host == b"amzn.to"
+        {
+            mask |= BIT_AMAZON;
+        } else if host == b"trendyol.com" || host.ends_with(b".trendyol.com") {
+            mask |= BIT_TRENDYOL;
+        } else if host == b"hepsiburada.com" || host.ends_with(b".hepsiburada.com") {
+            mask |= BIT_HEPSIBURADA;
+        }
+
+        // Miniflux: `miniflux.<host>` veya yolunda `/share/` geçen özel kurulumlar.
+        if host.starts_with(b"miniflux.")
+            || (host_end < bytes.len() && bytes[host_end..].windows(7).any(|w| w == b"/share/"))
+        {
+            mask |= BIT_MINIFLUX;
+        }
+    }
+
+    mask
+}
+
 /// Verilen mesaj içeriğini tüm desteklenen platformlar için analiz eder.
 pub fn parse_message(raw_content: &str) -> Option<ParsedPost> {
-    // Hızlı ön kontrol: Link olma ihtimali olmayan mesajlarda tüm regex'leri atla
-    if !raw_content.contains("http://")
-        && !raw_content.contains("https://")
-        && !raw_content.contains("redd.it/")
-    {
+    let mask = candidate_platform_mask(raw_content);
+    if mask == 0 {
         return None;
     }
 
-    // 1. Twitter / X
-    if let Some(post) = parse_twitter(raw_content) {
-        return Some(sanitize_urls(post));
-    }
+    type PlatformParser = fn(&str) -> Option<ParsedPost>;
+    let parsers: &[(u32, PlatformParser)] = &[
+        (BIT_TWITTER, parse_twitter),
+        (BIT_TIKTOK, parse_tiktok),
+        (BIT_INSTAGRAM, parse_instagram),
+        (BIT_REDDIT, parse_reddit),
+        (BIT_BLUESKY, parse_bluesky),
+        (BIT_SPOTIFY, parse_spotify),
+        (BIT_TWITCH, parse_twitch),
+        (BIT_XBOX, parse_xbox),
+        (BIT_PIXIV, parse_pixiv),
+        (BIT_TUMBLR, parse_tumblr),
+        (BIT_FACEBOOK, parse_facebook),
+        (BIT_YOUTUBE, parse_youtube),
+        (BIT_LETTERBOXD, parse_letterboxd),
+        (BIT_MINIFLUX, parse_miniflux),
+        (BIT_AMAZON, parse_amazon),
+        (BIT_TRENDYOL, parse_trendyol),
+        (BIT_HEPSIBURADA, parse_hepsiburada),
+    ];
 
-    // 2. TikTok (okdargy/fxTikTok)
-    if let Some(post) = parse_tiktok(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-
-    // 3. Instagram
-    if let Some(post) = parse_instagram(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-
-    // 4. Reddit
-    if let Some(post) = parse_reddit(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-
-    // 5. Bluesky
-    if let Some(post) = parse_bluesky(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-
-    // 6. Spotify
-    if let Some(post) = parse_spotify(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-
-    if let Some(post) = parse_twitch(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_xbox(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_pixiv(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_tumblr(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_facebook(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_youtube(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_letterboxd(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_miniflux(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_amazon(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_trendyol(raw_content) {
-        return Some(sanitize_urls(post));
-    }
-    if let Some(post) = parse_hepsiburada(raw_content) {
-        return Some(sanitize_urls(post));
+    for &(bit, parse) in parsers {
+        if (mask & bit) != 0
+            && let Some(post) = parse(raw_content)
+        {
+            return Some(sanitize_urls(post));
+        }
     }
 
     None
 }
 
-fn extract_user_comment(raw_content: &str, regex: &Regex) -> Option<String> {
-    let Some(found) = regex.find(raw_content) else {
-        let cleaned = raw_content.trim();
-        return (!cleaned.is_empty()).then(|| cleaned.to_string());
-    };
-    extract_user_comment_span(raw_content, found.start(), found.end())
-}
-
 /// `start..end` aralığındaki bağlantıyı metinden çıkarıp kalanı yorum olarak döndürür.
 ///
-/// `<url>` Discord'un önizleme bastırma sözdizimidir; bağlantı yine dönüştürülür ama açılı
-/// parantezler yorumda artık kalmamalı.
+/// `<url>` Discord'un önizleme bastırma sözdizimidir; yalnızca eşleşen `<` ve `>` çifti varsa
+/// yorumdan temizlenir.
 fn extract_user_comment_span(
     raw_content: &str,
     mut start: usize,
     mut end: usize,
 ) -> Option<String> {
-    if raw_content[..start].ends_with('<') {
+    if raw_content[..start].ends_with('<') && raw_content[end..].starts_with('>') {
         start -= 1;
-        if raw_content[end..].starts_with('>') {
-            end += 1;
-        }
+        end += 1;
     }
     let cleaned = format!("{}{}", &raw_content[..start], &raw_content[end..])
         .trim()
         .to_string();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
-/// Bir platformun spoiler (`||link||`) ve düz desenini sırayla dener; ilk eşleşen desenin
-/// yakalamalarından `build` ile (orijinal, dönüştürülmüş) adres çifti kurulur.
+/// Bağlantının `||...||` spoiler işaretleriyle çevrili olup olmadığını tespit eder.
 ///
-/// Spoiler deseni önce denenir, çünkü düz desen `||` içindeki bağlantıyla da eşleşir.
-/// `build` `None` dönerse bu çift için düz desen denenmez (bağlantı biçimsizdir).
-fn match_pair(
+/// İki durumu da yakalar:
+/// 1. Doğrudan `||url||`, `|| url ||`, `||<url>||` — ayırıcılar yorumdan temizlenir.
+/// 2. Geniş blok `||not url||` — bağlantı tek sayıda açılmış `||` içindeyse spoiler sayılır.
+fn detect_spoiler_span(
+    raw_content: &str,
+    mut start: usize,
+    mut end: usize,
+) -> (bool, usize, usize) {
+    // Önce varsa `<url>` açılı parantezlerini kapsa ki `||<url>||` doğru tanınsın.
+    if raw_content[..start].ends_with('<') && raw_content[end..].starts_with('>') {
+        start -= 1;
+        end += 1;
+    }
+    // Bağlantı yalnızca öncesinde tek sayıda `||` ve sonrasında `||` varsa spoiler içindedir;
+    // aksi halde `||a|| url ||b||` gibi iki ayrı spoiler arasındaki düz link yanlış işaretlenirdi.
+    let pipes_before = raw_content[..start].matches("||").count();
+    if pipes_before.is_multiple_of(2) {
+        return (false, start, end);
+    }
+    let before = raw_content[..start].trim_end();
+    let after = raw_content[end..].trim_start();
+    if before.ends_with("||") && after.starts_with("||") {
+        let new_start = before.len() - 2;
+        let new_end = raw_content.len() - after.len() + 2;
+        return (true, new_start, new_end);
+    }
+    if raw_content[end..].contains("||") {
+        return (true, start, end);
+    }
+    (false, start, end)
+}
+
+/// Tek bir düz desenle bağlantıyı yakalar, spoiler ve kullanıcı yorumunu aynı geçişte çıkarır.
+fn match_url(
     raw_content: &str,
     platform: Platform,
-    spoiler: &Regex,
-    plain: &Regex,
+    regex: &Regex,
     build: impl Fn(&Captures<'_>) -> Option<String>,
 ) -> Option<ParsedPost> {
-    for (regex, is_spoiler) in [(spoiler, true), (plain, false)] {
-        if let Some(caps) = regex.captures(raw_content) {
-            let original_url = build(&caps)?;
-            return Some(ParsedPost {
-                platform,
-                is_spoiler,
-                user_comment: extract_user_comment(raw_content, regex),
-                original_url,
-            });
-        }
-    }
-    None
+    let caps = regex.captures(raw_content)?;
+    let original_url = build(&caps)?;
+    let matched = caps.get(0)?;
+    let (is_spoiler, start, end) = detect_spoiler_span(raw_content, matched.start(), matched.end());
+    Some(ParsedPost {
+        platform,
+        is_spoiler,
+        user_comment: extract_user_comment_span(raw_content, start, end),
+        original_url,
+    })
 }
 
-/// Genel desenler bağlantının tamamını spoiler'da ilk grupta, düz biçimde eşleşmenin kendisinde taşır.
+/// Eşleşmenin tamamını döndürür.
 fn whole_link<'h>(caps: &Captures<'h>) -> Option<&'h str> {
-    caps.get(1).or_else(|| caps.get(0)).map(|m| m.as_str())
+    caps.get(0).map(|m| m.as_str())
 }
 
 /// Twitter/X.
 fn parse_twitter(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Twitter,
-        &TWITTER_SPOILER_REGEX,
-        &TWITTER_REGEX,
-        |caps| {
-            let username = caps.get(1).map_or("i", |m| m.as_str());
-            let tweet_id = caps.get(2)?.as_str();
-            let extra = caps
-                .get(3)
-                .map(|m| format!("/{}", m.as_str()))
-                .unwrap_or_default();
-            Some(format!("https://x.com/{username}/status/{tweet_id}{extra}"))
-        },
-    )
+    match_url(raw_content, Platform::Twitter, &TWITTER_REGEX, |caps| {
+        let username = caps.get(1).map_or("i", |m| m.as_str());
+        let tweet_id = caps.get(2)?.as_str();
+        let extra = caps
+            .get(3)
+            .map(|m| format!("/{}", m.as_str()))
+            .unwrap_or_default();
+        Some(format!("https://x.com/{username}/status/{tweet_id}{extra}"))
+    })
 }
 
 fn parse_tiktok(raw_content: &str) -> Option<ParsedPost> {
-    // 1. @user/(video|photo)/id
-    match_pair(
-        raw_content,
-        Platform::TikTok,
-        &TIKTOK_VIDEO_SPOILER_REGEX,
-        &TIKTOK_VIDEO_REGEX,
-        |caps| {
-            let (user, kind, id) = (
-                caps.get(1)?.as_str(),
-                caps.get(2)?.as_str(),
-                caps.get(3)?.as_str(),
-            );
-            Some(format!("https://www.tiktok.com/@{user}/{kind}/{id}"))
-        },
-    )
-    // 2. /t/id
-    .or_else(|| {
-        match_pair(
-            raw_content,
-            Platform::TikTok,
-            &TIKTOK_T_SPOILER_REGEX,
-            &TIKTOK_T_REGEX,
-            |caps| {
-                let id = caps.get(1)?.as_str();
-                Some(format!("https://www.tiktok.com/t/{id}"))
-            },
-        )
+    match_url(raw_content, Platform::TikTok, &TIKTOK_VIDEO_REGEX, |caps| {
+        let (user, kind, id) = (
+            caps.get(1)?.as_str(),
+            caps.get(2)?.as_str(),
+            caps.get(3)?.as_str(),
+        );
+        Some(format!("https://www.tiktok.com/@{user}/{kind}/{id}"))
     })
-    // 3. vm.tiktok.com veya vt.tiktok.com
     .or_else(|| {
-        match_pair(
-            raw_content,
-            Platform::TikTok,
-            &TIKTOK_SHORT_SPOILER_REGEX,
-            &TIKTOK_SHORT_REGEX,
-            |caps| {
-                let sub = caps.get(1)?.as_str().to_ascii_lowercase();
-                let id = caps.get(2)?.as_str();
-                Some(format!("https://{sub}.tiktok.com/{id}"))
-            },
-        )
+        match_url(raw_content, Platform::TikTok, &TIKTOK_T_REGEX, |caps| {
+            let id = caps.get(1)?.as_str();
+            Some(format!("https://www.tiktok.com/t/{id}"))
+        })
+    })
+    .or_else(|| {
+        match_url(raw_content, Platform::TikTok, &TIKTOK_SHORT_REGEX, |caps| {
+            let sub = caps.get(1)?.as_str().to_ascii_lowercase();
+            let id = caps.get(2)?.as_str();
+            Some(format!("https://{sub}.tiktok.com/{id}"))
+        })
     })
 }
 
 /// Instagram.
 fn parse_instagram(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Instagram,
-        &INSTAGRAM_SPOILER_REGEX,
-        &INSTAGRAM_REGEX,
-        |caps| {
-            let kind = caps.get(1)?.as_str();
-            let id = caps.get(2)?.as_str();
-            Some(format!("https://www.instagram.com/{kind}/{id}"))
-        },
-    )
+    match_url(raw_content, Platform::Instagram, &INSTAGRAM_REGEX, |caps| {
+        let kind = caps.get(1)?.as_str();
+        let id = caps.get(2)?.as_str();
+        Some(format!("https://www.instagram.com/{kind}/{id}"))
+    })
 }
 
 /// Reddit.
 fn parse_reddit(raw_content: &str) -> Option<ParsedPost> {
-    // 1. /r/sub/comments/id veya /(u|user)/username/comments/id
-    match_pair(
-        raw_content,
-        Platform::Reddit,
-        &REDDIT_POST_SPOILER_REGEX,
-        &REDDIT_POST_REGEX,
-        |caps| {
-            let prefix = caps.get(1)?.as_str();
-            let target = caps.get(2)?.as_str();
-            let id = caps.get(3)?.as_str();
-            let section = if prefix == "u" { "user" } else { prefix };
-            // Yorum bağlantısında yorum kimliği korunur: kart yorumu bağlamıyla gösterir
-            // (`reddit::comment_id_from_url`). Kullanıcı metni taşımamak için başlık `_` olur.
-            let comment = caps
-                .get(4)
-                .map(|comment| format!("/_/{}", comment.as_str()))
-                .unwrap_or_default();
-            Some(format!(
-                "https://www.reddit.com/{section}/{target}/comments/{id}{comment}"
-            ))
-        },
-    )
-    // 2. /r/sub/s/share_id (Mobil Paylaşım Linki)
-    .or_else(|| {
-        match_pair(
-            raw_content,
-            Platform::Reddit,
-            &REDDIT_SHARE_SPOILER_REGEX,
-            &REDDIT_SHARE_REGEX,
-            |caps| {
-                let sub = caps.get(1)?.as_str();
-                let share_id = caps.get(2)?.as_str();
-                Some(format!("https://www.reddit.com/r/{sub}/s/{share_id}"))
-            },
-        )
+    match_url(raw_content, Platform::Reddit, &REDDIT_POST_REGEX, |caps| {
+        let prefix = caps.get(1)?.as_str();
+        let target = caps.get(2)?.as_str();
+        let id = caps.get(3)?.as_str();
+        let section = if prefix == "u" { "user" } else { prefix };
+        let comment = caps
+            .get(4)
+            .map(|comment| format!("/_/{}", comment.as_str()))
+            .unwrap_or_default();
+        Some(format!(
+            "https://www.reddit.com/{section}/{target}/comments/{id}{comment}"
+        ))
     })
-    // 3. redd.it/id veya /comments/id (Kısa Linkler)
     .or_else(|| {
-        match_pair(
-            raw_content,
-            Platform::Reddit,
-            &REDDIT_SHORT_SPOILER_REGEX,
-            &REDDIT_SHORT_REGEX,
-            |caps| {
-                let id = caps.get(1).or_else(|| caps.get(2))?.as_str();
-                Some(format!("https://redd.it/{id}"))
-            },
-        )
+        match_url(raw_content, Platform::Reddit, &REDDIT_SHARE_REGEX, |caps| {
+            let sub = caps.get(1)?.as_str();
+            let share_id = caps.get(2)?.as_str();
+            Some(format!("https://www.reddit.com/r/{sub}/s/{share_id}"))
+        })
+    })
+    .or_else(|| {
+        match_url(raw_content, Platform::Reddit, &REDDIT_SHORT_REGEX, |caps| {
+            let id = caps.get(1).or_else(|| caps.get(2))?.as_str();
+            Some(format!("https://redd.it/{id}"))
+        })
     })
 }
 
 fn parse_bluesky(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Bluesky,
-        &BLUESKY_SPOILER_REGEX,
-        &BLUESKY_REGEX,
-        |caps| {
-            let handle = caps.get(1)?.as_str();
-            let rkey = caps.get(2)?.as_str();
-            Some(format!("https://bsky.app/profile/{handle}/post/{rkey}"))
-        },
-    )
+    match_url(raw_content, Platform::Bluesky, &BLUESKY_REGEX, |caps| {
+        let handle = caps.get(1)?.as_str();
+        let rkey = caps.get(2)?.as_str();
+        Some(format!("https://bsky.app/profile/{handle}/post/{rkey}"))
+    })
 }
 
 fn parse_spotify(raw_content: &str) -> Option<ParsedPost> {
-    // 1. Track / album / playlist / artist
-    match_pair(
-        raw_content,
-        Platform::Spotify,
-        &SPOTIFY_SPOILER_REGEX,
-        &SPOTIFY_REGEX,
-        |caps| {
-            let kind = caps.get(1)?.as_str();
-            let id = caps.get(2)?.as_str();
-            Some(format!("https://open.spotify.com/{kind}/{id}"))
-        },
-    )
-    // 2. spotify.link kısa link
+    match_url(raw_content, Platform::Spotify, &SPOTIFY_REGEX, |caps| {
+        let kind = caps.get(1)?.as_str();
+        let id = caps.get(2)?.as_str();
+        Some(format!("https://open.spotify.com/{kind}/{id}"))
+    })
     .or_else(|| {
-        match_pair(
+        match_url(
             raw_content,
             Platform::Spotify,
-            &SPOTIFY_SHORT_SPOILER_REGEX,
             &SPOTIFY_SHORT_REGEX,
             |caps| {
                 let token = caps.get(1)?.as_str();
@@ -827,29 +693,19 @@ fn canonical_clip_url(raw: &str) -> Option<String> {
 }
 
 fn parse_twitch(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Twitch,
-        &TWITCH_CLIP_SPOILER_REGEX,
-        &TWITCH_CLIP_REGEX,
-        |caps| canonical_clip_url(whole_link(caps)?),
-    )
+    match_url(raw_content, Platform::Twitch, &TWITCH_CLIP_REGEX, |caps| {
+        canonical_clip_url(whole_link(caps)?)
+    })
 }
 
 /// Xbox paylaşım bağlantısı; dil öneki (`/tr-TR/`) atılır, kimlik büyük/küçük harf korunur.
 fn parse_xbox(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Xbox,
-        &XBOX_CLIP_SPOILER_REGEX,
-        &XBOX_CLIP_REGEX,
-        |caps| {
-            Some(format!(
-                "https://www.xbox.com/play/media/{}",
-                caps.get(1)?.as_str()
-            ))
-        },
-    )
+    match_url(raw_content, Platform::Xbox, &XBOX_CLIP_REGEX, |caps| {
+        Some(format!(
+            "https://www.xbox.com/play/media/{}",
+            caps.get(1)?.as_str()
+        ))
+    })
 }
 
 fn canonical_path_url(raw: &str, host: &str) -> Option<String> {
@@ -860,13 +716,9 @@ fn canonical_path_url(raw: &str, host: &str) -> Option<String> {
 }
 
 fn parse_pixiv(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Pixiv,
-        &PIXIV_ARTWORK_SPOILER_REGEX,
-        &PIXIV_ARTWORK_REGEX,
-        |caps| canonical_path_url(whole_link(caps)?, "www.pixiv.net"),
-    )
+    match_url(raw_content, Platform::Pixiv, &PIXIV_ARTWORK_REGEX, |caps| {
+        canonical_path_url(whole_link(caps)?, "www.pixiv.net")
+    })
 }
 
 fn tumblr_canonical(raw: &str) -> Option<String> {
@@ -878,11 +730,13 @@ fn tumblr_canonical(raw: &str) -> Option<String> {
         .filter(|segment| !segment.is_empty())
         .collect();
     let host = parsed.host_str()?.to_ascii_lowercase();
-    let blog = host
-        .strip_suffix(".tumblr.com")
-        .filter(|b| *b != "www")
-        .or_else(|| segments.first().copied())?;
-    let id_index = if host.ends_with(".tumblr.com") {
+    let is_subdomain = host.ends_with(".tumblr.com") && host != "www.tumblr.com";
+    let blog = if is_subdomain {
+        host.strip_suffix(".tumblr.com")?
+    } else {
+        *segments.first()?
+    };
+    let id_index = if is_subdomain {
         1
     } else if segments.get(1) == Some(&"post") {
         2
@@ -892,27 +746,22 @@ fn tumblr_canonical(raw: &str) -> Option<String> {
     let id = segments
         .get(id_index)
         .filter(|id| id.chars().all(|c| c.is_ascii_digit()))?;
-    if host == "tumblr.com" || host == "www.tumblr.com" {
+    if !is_subdomain {
         return Some(format!("https://www.tumblr.com/{blog}/{id}"));
     }
     Some(format!("https://{blog}.tumblr.com/post/{id}"))
 }
 
 fn parse_tumblr(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Tumblr,
-        &TUMBLR_POST_SPOILER_REGEX,
-        &TUMBLR_POST_REGEX,
-        |caps| tumblr_canonical(whole_link(caps)?),
-    )
+    match_url(raw_content, Platform::Tumblr, &TUMBLR_POST_REGEX, |caps| {
+        tumblr_canonical(whole_link(caps)?)
+    })
 }
 
 fn parse_facebook(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
+    match_url(
         raw_content,
         Platform::Facebook,
-        &FACEBOOK_POST_SPOILER_REGEX,
         &FACEBOOK_POST_REGEX,
         |caps| {
             let raw = whole_link(caps)?.trim_end_matches(['.', ',', '!', ';']);
@@ -930,21 +779,19 @@ fn parse_facebook(raw_content: &str) -> Option<ParsedPost> {
 }
 
 fn parse_youtube(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
+    match_url(
         raw_content,
         Platform::YouTube,
-        &YOUTUBE_COMMUNITY_SPOILER_REGEX,
         &YOUTUBE_COMMUNITY_REGEX,
         |caps| canonical_path_url(whole_link(caps)?, "www.youtube.com"),
     )
     .or_else(|| {
-        match_pair(
+        match_url(
             raw_content,
             Platform::YouTube,
-            &YOUTUBE_VIDEO_SPOILER_REGEX,
             &YOUTUBE_VIDEO_REGEX,
             |caps| {
-                let id = caps.get(2).or_else(|| caps.get(1))?.as_str();
+                let id = caps.get(1)?.as_str();
                 Some(format!("https://www.youtube.com/watch?v={id}"))
             },
         )
@@ -954,29 +801,22 @@ fn parse_youtube(raw_content: &str) -> Option<ParsedPost> {
 /// Miniflux paylaşım bağlantısı. Kanonik biçim `{şema}://{sunucu}{alt dizin}/share/{kod}`
 /// (küçük harf sunucu ve kod; alt dizin olduğu gibi, çünkü yol büyük/küçük harf duyarlıdır).
 fn parse_miniflux(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
-        raw_content,
-        Platform::Miniflux,
-        &MINIFLUX_SPOILER_REGEX,
-        &MINIFLUX_REGEX,
-        |caps| {
-            let first = if caps.get(1).is_some() { 1 } else { 5 };
-            let part = |i: usize| caps.get(first + i).map(|m| m.as_str());
-            let host = part(1)?.to_ascii_lowercase();
-            let code = part(3)?.to_ascii_lowercase();
-            Some(format!("{}://{host}{}/share/{code}", part(0)?, part(2)?))
-        },
-    )
+    match_url(raw_content, Platform::Miniflux, &MINIFLUX_REGEX, |caps| {
+        let first = if caps.get(1).is_some() { 1 } else { 5 };
+        let part = |i: usize| caps.get(first + i).map(|m| m.as_str());
+        let scheme = part(0)?.to_ascii_lowercase();
+        let host = part(1)?.to_ascii_lowercase();
+        let code = part(3)?.to_ascii_lowercase();
+        Some(format!("{scheme}://{host}{}/share/{code}", part(2)?))
+    })
 }
 
 /// Letterboxd: kullanıcı profili, kullanıcı incelemesi ve film sayfası
-/// desteklenir; kısa linkler (`boxd.it`) hedefe native motorda çözülür. Adresler kanonik
-/// biçime indirilir (sorgu, parça ve alt sayfa atılır).
+/// desteklenir; kısa linkler (`boxd.it`) hedefe native motorda çözülür.
 fn parse_letterboxd(raw_content: &str) -> Option<ParsedPost> {
-    match_pair(
+    match_url(
         raw_content,
         Platform::Letterboxd,
-        &LETTERBOXD_REVIEW_SPOILER_REGEX,
         &LETTERBOXD_REVIEW_REGEX,
         |caps| {
             let user = caps.get(1)?.as_str();
@@ -989,10 +829,9 @@ fn parse_letterboxd(raw_content: &str) -> Option<ParsedPost> {
         },
     )
     .or_else(|| {
-        match_pair(
+        match_url(
             raw_content,
             Platform::Letterboxd,
-            &LETTERBOXD_FILM_SPOILER_REGEX,
             &LETTERBOXD_FILM_REGEX,
             |caps| {
                 Some(format!(
@@ -1003,10 +842,9 @@ fn parse_letterboxd(raw_content: &str) -> Option<ParsedPost> {
         )
     })
     .or_else(|| {
-        match_pair(
+        match_url(
             raw_content,
             Platform::Letterboxd,
-            &LETTERBOXD_SHORT_SPOILER_REGEX,
             &LETTERBOXD_SHORT_REGEX,
             |caps| Some(format!("https://boxd.it/{}", caps.get(1)?.as_str())),
         )
@@ -1059,15 +897,11 @@ fn parse_letterboxd_profile(raw_content: &str) -> Option<ParsedPost> {
         let Some(user) = letterboxd_profile_user(trimmed) else {
             continue;
         };
-        let (mut start, mut end) = (candidate.start(), candidate.start() + trimmed.len());
-        let before = raw_content[..start].trim_end();
-        let after = raw_content[end..].trim_start();
-        let is_spoiler = before.ends_with("||") && after.starts_with("||");
-        if is_spoiler {
-            // `||` işaretleri de bağlantıyla birlikte yorumdan çıkarılır.
-            start = before.len() - 2;
-            end = raw_content.len() - after.len() + 2;
-        }
+        let (is_spoiler, start, end) = detect_spoiler_span(
+            raw_content,
+            candidate.start(),
+            candidate.start() + trimmed.len(),
+        );
         let url = format!("https://letterboxd.com/{user}/");
         return Some(ParsedPost {
             platform: Platform::Letterboxd,

@@ -90,73 +90,81 @@ pub struct V2Card<'a> {
 /// (`Container`). Kullanıcı metni kartın **içinde** değil **üstünde**, düz mesaj metni
 /// olarak durur; taklit (webhook) açıkken mesaj kullanıcının adıyla gittiği için tam
 /// olarak kullanıcı yazmış gibi görünür.
-fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
-    let count_comp = |comp: &Value| -> usize {
-        if comp["type"] == TYPE_TEXT_DISPLAY {
-            comp["content"]
-                .as_str()
-                .map(|s| s.chars().count())
-                .unwrap_or(0)
-        } else if comp["type"] == TYPE_SECTION {
-            comp["components"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter(|c| c["type"] == TYPE_TEXT_DISPLAY)
-                        .filter_map(|c| c["content"].as_str())
-                        .map(|s| s.chars().count())
-                        .sum()
-                })
-                .unwrap_or(0)
-        } else {
-            0
-        }
-    };
+fn sum_text_displays(top: &[Value], children: &[Value], measure: fn(&str) -> usize) -> usize {
+    top.iter()
+        .chain(children.iter())
+        .map(|comp| {
+            if comp["type"] == TYPE_TEXT_DISPLAY {
+                comp["content"].as_str().map_or(0, measure)
+            } else if comp["type"] == TYPE_SECTION {
+                comp["components"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|c| c["type"] == TYPE_TEXT_DISPLAY)
+                            .filter_map(|c| c["content"].as_str())
+                            .map(measure)
+                            .sum()
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            }
+        })
+        .sum()
+}
 
-    top.iter().chain(children.iter()).map(count_comp).sum()
+fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
+    sum_text_displays(top, children, |s| s.chars().count())
 }
 
 fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
-    while total_text_chars(top, children) > CUMULATIVE_TEXT_LIMIT {
-        let overflow = total_text_chars(top, children) - CUMULATIVE_TEXT_LIMIT;
-        let mut displays: Vec<&mut Value> = Vec::new();
-        for comp in top.iter_mut().chain(children.iter_mut()) {
-            if comp["type"] == TYPE_TEXT_DISPLAY {
-                displays.push(comp);
-            } else if comp["type"] == TYPE_SECTION
-                && let Some(arr) = comp["components"].as_array_mut()
-            {
-                for child in arr.iter_mut() {
-                    if child["type"] == TYPE_TEXT_DISPLAY {
-                        displays.push(child);
-                    }
+    // Hızlı yol: toplam bayt sayısı sınırı aşmıyorsa karakter sayısı da aşamaz (chars <= bytes).
+    if sum_text_displays(top, children, str::len) <= CUMULATIVE_TEXT_LIMIT {
+        return;
+    }
+
+    let mut displays: Vec<(usize, &mut Value)> = Vec::new();
+    let mut total = 0usize;
+    for comp in top.iter_mut().chain(children.iter_mut()) {
+        if comp["type"] == TYPE_TEXT_DISPLAY {
+            let len = comp["content"].as_str().map_or(0, |s| s.chars().count());
+            total += len;
+            displays.push((len, comp));
+        } else if comp["type"] == TYPE_SECTION
+            && let Some(arr) = comp["components"].as_array_mut()
+        {
+            for child in arr.iter_mut() {
+                if child["type"] == TYPE_TEXT_DISPLAY {
+                    let len = child["content"].as_str().map_or(0, |s| s.chars().count());
+                    total += len;
+                    displays.push((len, child));
                 }
             }
         }
+    }
 
-        let largest = displays.into_iter().max_by_key(|c| {
-            c["content"]
-                .as_str()
-                .map(|s| s.chars().count())
-                .unwrap_or(0)
-        });
-
-        if let Some(comp) = largest {
-            let current = comp["content"].as_str().unwrap_or_default();
-            let current_len = current.chars().count();
-            if current_len == 0 {
-                break;
-            }
-            // Discord boş metin bileşenini reddeder: en kısa hâli spoiler + `…` sığacak kadardır.
-            let new_len = current_len.saturating_sub(overflow).max(5);
-            let shortened = truncate_display(current, new_len);
-            if shortened.chars().count() >= current_len {
-                break;
-            }
-            comp["content"] = json!(shortened);
-        } else {
+    while total > CUMULATIVE_TEXT_LIMIT {
+        let overflow = total - CUMULATIVE_TEXT_LIMIT;
+        let Some((idx, &(current_len, _))) =
+            displays.iter().enumerate().max_by_key(|(_, (len, _))| *len)
+        else {
+            break;
+        };
+        if current_len == 0 {
             break;
         }
+        let current = displays[idx].1["content"].as_str().unwrap_or_default();
+        // Discord boş metin bileşenini reddeder: en kısa hâli spoiler + `…` sığacak kadardır.
+        let new_len = current_len.saturating_sub(overflow).max(5);
+        let shortened = truncate_display(current, new_len);
+        let shortened_len = shortened.chars().count();
+        if shortened_len >= current_len {
+            break;
+        }
+        total -= current_len - shortened_len;
+        displays[idx].0 = shortened_len;
+        displays[idx].1["content"] = json!(shortened);
     }
 }
 
@@ -215,6 +223,7 @@ fn embed_payload(card: &V2Card<'_>, custom: &super::CustomCard, embed: &Value) -
 /// için atılır; başlık, açıklama ve künye tek `||…||` bloğuna düz satır olarak konur. Başlık
 /// işaretleri (`#`, `-#`) atılır: satır başı başlığı spoiler'ın içinde açık görünebilir.
 fn spoil_embed(embed: &mut Value) {
+    const EMBED_DESC_LIMIT: usize = 4096;
     let Some(map) = embed.as_object_mut() else {
         return;
     };
@@ -230,9 +239,13 @@ fn spoil_embed(embed: &mut Value) {
     }
     if let Some(description) = map.remove("description") {
         lines.extend(description.as_str().unwrap_or("").lines().map(|line| {
-            line.trim_start_matches("-# ")
-                .trim_start_matches("# ")
-                .to_string()
+            let rest = line.strip_prefix("-# ").unwrap_or(line);
+            let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+            if hashes > 0 && rest.as_bytes().get(hashes) == Some(&b' ') {
+                rest[hashes + 1..].to_string()
+            } else {
+                rest.to_string()
+            }
         }));
     }
     if let Some(fields) = map.remove("fields") {
@@ -246,10 +259,13 @@ fn spoil_embed(embed: &mut Value) {
     }
     lines.retain(|line| !line.trim().is_empty());
     if !lines.is_empty() {
-        map.insert(
-            "description".into(),
-            json!(format!("||{}||", lines.join("\n"))),
-        );
+        let wrapped = spoiler_wrap(&lines.join("\n"), true);
+        if !wrapped.is_empty() {
+            map.insert(
+                "description".into(),
+                json!(truncate_display(&wrapped, EMBED_DESC_LIMIT)),
+            );
+        }
     }
 }
 
@@ -464,9 +480,13 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             .map(str::trim)
             .filter(|n| !n.is_empty())
     {
-        children.push(text(community_note_content(card.post.platform, note)));
+        let content = community_note_content(card.post.platform, note);
+        children.push(text(spoiler_wrap(&content, hidden)));
     }
-    if let Some(preview) = link_preview_component(card) {
+    if let Some(mut preview) = link_preview_component(card) {
+        if hidden {
+            apply_spoiler_to_value(&mut preview);
+        }
         children.push(preview);
     }
     let mut nested_has_thumbnail = false;
@@ -486,7 +506,9 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
 
         // Alıntının tek görseli (gönderinin kendi medyası yokken) alıntı metninin yanında küçük
         // görsel olur: büyük galeride ana gönderiye aitmiş gibi görünüyordu.
+        let quote_hidden = quote.sensitive;
         let quote_image = (!hidden
+            && !quote_hidden
             && card.post.media.is_empty()
             && quote.media.len() == 1
             && quote.media[0].kind == super::MediaKind::Image
@@ -495,7 +517,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             && card.resolved.images.len() == 1)
             .then(|| card.resolved.images.first())
             .flatten();
-        if let Some(component) = quote_component(quote, card.emojis, false) {
+        if let Some(component) = quote_component(quote, card.emojis, !hidden && quote_hidden) {
             if hidden {
                 body.push(unquote(&content_of(&component)));
             } else {
@@ -524,7 +546,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             && let Some(component) = quote_component(
                 nested,
                 card.emojis,
-                !fold_nested && (hidden || quote.sensitive),
+                !fold_nested && (hidden || quote_hidden || nested.sensitive),
             )
         {
             if fold_nested {
@@ -1220,11 +1242,9 @@ fn truncate_display(content: &str, max: usize) -> String {
         .strip_prefix("||")
         .and_then(|rest| rest.strip_suffix("||"))
     {
-        Some(inner) if content.chars().count() > max => {
-            format!(
-                "||{}||",
-                truncate_chars(inner, max.saturating_sub(4).max(1))
-            )
+        // Yalnızca tek bir dış spoiler bloğunda kapanışı koru (`||a|| mid ||b||` bozulmasın).
+        Some(inner) if !inner.contains("||") && max >= 5 && content.chars().count() > max => {
+            format!("||{}||", truncate_chars(inner, max - 4))
         }
         _ => truncate_chars(content, max),
     }
@@ -1250,11 +1270,16 @@ fn content_of(component: &Value) -> String {
 
 /// Hassas gönderilerde metni spoiler içine alır.
 fn spoiler_wrap(text: &str, spoiler: bool) -> String {
-    if spoiler && !text.is_empty() {
-        // İç `||` gizlemeyi erken kapatırdı; tüm metin zaten gizli olduğundan işaret atılır.
-        format!("||{}||", text.replace("||", ""))
+    if !spoiler || text.is_empty() {
+        return text.to_string();
+    }
+    // İç `||` gizlemeyi erken kapatırdı; kenardaki tek `|` ise `|||` üretirdi.
+    let cleaned = text.replace("||", "");
+    let trimmed = cleaned.trim_matches('|');
+    if trimmed.is_empty() {
+        String::new()
     } else {
-        text.to_string()
+        format!("||{trimmed}||")
     }
 }
 
