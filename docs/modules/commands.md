@@ -82,7 +82,8 @@ Components V2 metninde durur ve serenity modelinde tutulmadığı için mesaj RE
 ### `/letterboxd`
 
 - Alt komutlar: `takip kullanıcı:`, `bırak kullanıcı:`, `liste`. Kullanıcı adı ya da profil bağlantısı kabul
-  edilir, küçük harfe çevrilir. Takip, komutun yazıldığı kanal içindir.
+  edilir, küçük harfe çevrilir. Takip, komutun yazıldığı kanal içindir. `liste` sunucudaki tüm takipleri
+  kanallara göre gruplayıp `n/50` sayacıyla gösterir.
 - Yalnızca sunucu kanalında ve sunucu kurulumunda görünür (`contexts: [0]`, `integration_types: [0]`). Bot
   kanalda değilse reddedilir. Varsayılan yetki Sunucuyu Yönet'tir.
 - `takip` hesabın akışını çeker: hesap yoksa reddedilir. Mevcut kayıtlar gönderilmez, en yenisinin kimliği

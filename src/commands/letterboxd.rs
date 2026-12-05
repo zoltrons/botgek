@@ -70,7 +70,7 @@ pub fn definitions() -> Vec<CreateCommand> {
             .add_option(CreateCommandOption::new(
                 CommandOptionType::SubCommand,
                 LIST,
-                "Bu kanalda takip edilen hesapları listeler",
+                "Sunucuda takip edilen hesapları kanallara göre listeler",
             )),
         CreateCommand::new(WHO_WATCHED_COMMAND)
             .description("Sunucuda takip edilen Letterboxd hesaplarından filmi kimler izledi?")
@@ -128,17 +128,8 @@ pub async fn handle(ctx: &Context, command: &CommandInteraction, http_client: &r
 
     let content = match (sub.name.as_str(), raw_user) {
         (LIST, _) => {
-            let follows =
-                store::blocking(move || store::letterboxd_follows(Some(channel_id))).await;
-            if follows.is_empty() {
-                "Bu kanal henüz bir Letterboxd hesabı takip etmiyor.".to_string()
-            } else {
-                let names: Vec<String> = follows
-                    .iter()
-                    .map(|f| format!("`{}`", f.username))
-                    .collect();
-                format!("Bu kanalda takip edilenler: {}", names.join(", "))
-            }
+            let follows = store::blocking(move || store::letterboxd_follows(Some(guild_id))).await;
+            guild_list(&follows)
         }
         (FOLLOW | UNFOLLOW, Some(raw)) => {
             let users = usernames(raw);
@@ -296,6 +287,31 @@ async fn unfollow(channel_id: ChannelId, user: String) -> String {
 
 /// Virgülle ayrılmış girdi → sırası korunmuş, tekrarsız kullanıcı adları; geçersiz parça
 /// `Err` olarak (kırpılmış hâliyle) döner. Boş parçalar atlanır.
+/// Sunucudaki takipleri kanala göre gruplar; Discord'un 2000 karakter sınırını aşmaz.
+fn guild_list(follows: &[store::LetterboxdFollow]) -> String {
+    if follows.is_empty() {
+        return "Bu sunucuda henüz takip edilen Letterboxd hesabı yok.".to_string();
+    }
+    let mut by_channel: std::collections::BTreeMap<ChannelId, Vec<&str>> = Default::default();
+    for follow in follows {
+        by_channel
+            .entry(follow.channel_id)
+            .or_default()
+            .push(&follow.username);
+    }
+    let mut text = format!("Sunucuda {}/{MAX_FOLLOWS_PER_GUILD} takip:", follows.len());
+    for (channel, names) in by_channel {
+        let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+        let line = format!("\n<#{channel}>: {}", names.join(", "));
+        if text.len() + line.len() > 1_900 {
+            text.push_str("\n…");
+            break;
+        }
+        text.push_str(&line);
+    }
+    text
+}
+
 fn usernames(raw: &str) -> Vec<Result<String, String>> {
     let mut out: Vec<Result<String, String>> = Vec::new();
     for part in raw
@@ -327,6 +343,25 @@ fn username(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guild_list_groups_by_channel_and_stays_under_discord_limit() {
+        let follow = |channel: u64, name: &str| store::LetterboxdFollow {
+            channel_id: ChannelId::new(channel),
+            username: name.to_string(),
+            last_entry: 0,
+        };
+        assert_eq!(
+            guild_list(&[follow(2, "bob"), follow(1, "ana"), follow(2, "cem")]),
+            "Sunucuda 3/50 takip:\n<#1>: `ana`\n<#2>: `bob`, `cem`"
+        );
+        assert!(guild_list(&[]).contains("henüz"));
+        let many: Vec<_> = (1..=50)
+            .map(|i| follow(10_000_000_000_000_000_000 + i, "uzun_bir_kullanici_adi"))
+            .collect();
+        let text = guild_list(&many);
+        assert!(text.len() <= 2_000 && text.ends_with('…'), "{}", text.len());
+    }
 
     #[test]
     fn username_accepts_names_and_profile_links() {

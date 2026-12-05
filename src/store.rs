@@ -550,15 +550,16 @@ impl Db {
     }
 
     /// Tüm takipler (`channel_id` boşsa) ya da yalnızca bir kanalınkiler, kullanıcı adına göre.
-    pub fn letterboxd_follows(&self, channel_id: Option<ChannelId>) -> Vec<LetterboxdFollow> {
-        let channel = channel_id.map(|id| id.get() as i64);
+    /// Takipler; `guild_id` verilirse yalnızca o sunucununkiler (akış hepsini okur).
+    pub fn letterboxd_follows(&self, guild_id: Option<GuildId>) -> Vec<LetterboxdFollow> {
+        let guild = guild_id.map(|id| id.get() as i64);
         self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
             connection
                 .prepare(
                     "SELECT channel_id, username, last_entry FROM letterboxd_follows
-                     WHERE ?1 IS NULL OR channel_id = ?1 ORDER BY username, channel_id",
+                     WHERE ?1 IS NULL OR guild_id = ?1 ORDER BY username, channel_id",
                 )?
-                .query_map(params![channel], |row| {
+                .query_map(params![guild], |row| {
                     Ok(LetterboxdFollow {
                         channel_id: ChannelId::new(row.get::<_, i64>(0)? as u64),
                         username: row.get(1)?,
@@ -779,8 +780,8 @@ pub fn letterboxd_guild_users(guild_id: GuildId) -> Vec<String> {
     database().map_or_else(Vec::new, |db| db.letterboxd_guild_users(guild_id))
 }
 
-pub fn letterboxd_follows(channel_id: Option<ChannelId>) -> Vec<LetterboxdFollow> {
-    database().map_or_else(Vec::new, |db| db.letterboxd_follows(channel_id))
+pub fn letterboxd_follows(guild_id: Option<GuildId>) -> Vec<LetterboxdFollow> {
+    database().map_or_else(Vec::new, |db| db.letterboxd_follows(guild_id))
 }
 
 pub fn set_letterboxd_last_entry(channel_id: ChannelId, username: &str, entry: u64) {
@@ -966,16 +967,18 @@ mod tests {
 
         db.set_letterboxd_last_entry(channel, "ana", 7);
         db.set_letterboxd_last_entry(channel, "ana", 6); // geri gitmez
-        let follows = db.letterboxd_follows(Some(channel));
-        assert_eq!(follows.len(), 1);
-        assert_eq!(follows[0].last_entry, 7);
+        let follows = db.letterboxd_follows(Some(guild));
+        assert_eq!(follows.len(), 2);
+        let first = follows.iter().find(|f| f.channel_id == channel).unwrap();
+        assert_eq!(first.last_entry, 7);
         assert_eq!(db.letterboxd_follows(None).len(), 2);
+        assert!(db.letterboxd_follows(Some(GuildId::new(2))).is_empty());
         assert_eq!(db.letterboxd_guild_users(guild), vec!["ana".to_string()]);
         assert!(db.letterboxd_guild_users(GuildId::new(2)).is_empty());
 
         assert!(db.unfollow_letterboxd(channel, "ana"));
         assert!(!db.unfollow_letterboxd(channel, "ana"));
-        assert!(db.letterboxd_follows(Some(channel)).is_empty());
+        assert_eq!(db.letterboxd_follows(Some(guild)).len(), 1);
     }
 
     #[test]
