@@ -1,4 +1,5 @@
 mod ai;
+mod alerts;
 #[cfg(test)]
 mod benchmarks;
 mod commands;

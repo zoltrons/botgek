@@ -260,6 +260,12 @@ async fn try_session_bases(client: &reqwest::Client, pk: u64, token: &str) -> Op
              Çerez süresi dolmuş olabilir: yenileyin.",
             SESSION_REJECT_BACKOFF.as_secs() / 60
         );
+        crate::alerts::notify(
+            "instagram_session",
+            "Instagram oturum çerezi (`INSTAGRAM_SESSIONID`) reddedildi; süresi dolmuş olabilir. \
+             Yenileyene kadar reel'ler kapak karesiyle gösterilir."
+                .to_string(),
+        );
     }
     None
 }

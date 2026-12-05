@@ -109,6 +109,7 @@ impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
         crate::telemetry::gateway_event(crate::telemetry::GatewayEvent::Ready);
         crate::telemetry::DISCORD_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::alerts::init(ctx.http.clone(), self.config.owner_id);
         info!("===========================================");
         info!("Botgek başarıyla bağlandı!");
         info!("Giriş yapılan hesap: {}", ready.user.tag());

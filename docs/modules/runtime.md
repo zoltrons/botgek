@@ -16,6 +16,7 @@ halkasını sağlar.
 | `src/utils/mod.rs` | `truncate_chars`, `secret_matches`, `base64_encode`, `unix_millis`, `unix_secs`, `DISCORD_CONTENT_LIMIT`, `MAX_SECRET_LEN`. |
 | `src/utils/mentions.rs` | `build_selective_allowed_mentions`: yalnızca orijinal mesajda etiketlenenler bildirim alır. |
 | `src/logs.rs` | `tracing` olaylarını yakalayan 512 olaylık bellek içi halka. |
+| `src/alerts.rs` | Süresi dolmuş Instagram çerezi ve AI yapılandırma hatası için `OWNER_ID`'ye DM. Aynı uyarı 6 saatte bir gider; metin sır içermez. |
 
 ## Nasıl çalışır
 

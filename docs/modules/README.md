@@ -19,7 +19,7 @@ handler ─► converters::enqueue_message ─► kuyruk (32) ─► builtin::ha
 
 | Belge | Kapsadığı kod |
 | --- | --- |
-| [runtime.md](runtime.md) | `main.rs`, `config.rs`, `version.rs`, `utils/`, `logs.rs` |
+| [runtime.md](runtime.md) | `main.rs`, `config.rs`, `version.rs`, `utils/`, `logs.rs`, `alerts.rs` |
 | [handler.md](handler.md) | `handler.rs` |
 | [settings.md](settings.md) | `settings.rs`, `policy.rs` |
 | [store.md](store.md) | `store.rs` |

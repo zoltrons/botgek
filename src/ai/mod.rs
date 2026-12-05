@@ -670,6 +670,14 @@ pub async fn query(
                 // Anahtar/model hataları sessizce yedeğe düşüp haftalarca fark edilmeden kalmasın.
                 if matches!(error, AiError::Auth(_) | AiError::NoProvider(_)) {
                     error!("{} yapılandırma hatası: {error}", provider.name());
+                    // Ayrıntı sağlayıcının yanıtıdır, anahtar parçası içerebilir: DM'e girmez.
+                    crate::alerts::notify(
+                        "ai_config",
+                        format!(
+                            "{} yapılandırma hatası: API anahtarı ya da model geçersiz. Ayrıntı loglarda.",
+                            provider.name()
+                        ),
+                    );
                 } else {
                     warn!("{} isteği başarısız: {error}", provider.name());
                 }

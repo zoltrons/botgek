@@ -75,6 +75,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/telemetry.rs` | Süreç içi sayaçlar ve gecikme histogramı. (~1260) |
 | `src/benchmarks.rs` | Elle çalışan çevrimdışı ölçüm. |
 | `src/logs.rs` | MCP için 512 olaylık bellek içi log halkası. |
+| `src/alerts.rs` | Sahibin müdahalesini gerektiren olaylar için `OWNER_ID`'ye DM (6 saatte bir). |
 | `src/utils/mod.rs` | `truncate_chars`, `secret_matches`, `base64_encode`, zaman yardımcıları. |
 | `src/utils/mentions.rs` | `build_selective_allowed_mentions`. |
 
