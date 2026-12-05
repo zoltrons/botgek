@@ -13,17 +13,19 @@ pub const MAX_SECRET_LEN: usize = 512;
 
 /// `secret` ile `candidate`'i hem içerikten hem uzunluktan bağımsız sabit sürede karşılaştırır.
 ///
-/// Her iki değer de [`MAX_SECRET_LEN`] baytlık tampona doldurulur; uzunluk ayrıca sabit zamanlı
-/// karşılaştırılır, böylece tamponu aşan bir aday da eşleşmez.
+/// 512 bayta kadar olan değerler sabit boyutlu tamponda karşılaştırılarak uzunluk sızıntısı önlenir;
+/// daha uzun değerlerde tam dilim sabit zamanlı karşılaştırılır (kesme kaynaklı yanlış pozitif olmaz).
 pub fn secret_matches(secret: &str, candidate: &str) -> bool {
     use subtle::ConstantTimeEq;
+    let (secret, candidate) = (secret.as_bytes(), candidate.as_bytes());
+    if secret.len() > MAX_SECRET_LEN || candidate.len() > MAX_SECRET_LEN {
+        return bool::from(secret.ct_eq(candidate));
+    }
     fn padded(value: &[u8]) -> [u8; MAX_SECRET_LEN] {
         let mut buffer = [0u8; MAX_SECRET_LEN];
-        let length = value.len().min(MAX_SECRET_LEN);
-        buffer[..length].copy_from_slice(&value[..length]);
+        buffer[..value.len()].copy_from_slice(value);
         buffer
     }
-    let (secret, candidate) = (secret.as_bytes(), candidate.as_bytes());
     let same_length = (secret.len() as u64).ct_eq(&(candidate.len() as u64));
     let same_bytes = padded(secret).ct_eq(&padded(candidate));
     bool::from(same_length & same_bytes)
@@ -45,29 +47,35 @@ pub fn unix_secs() -> u64 {
         .unwrap_or_default()
 }
 
-/// Standart (dolgulu) base64 kodlayıcı; ek bağımlılık gerektirmez.
+/// Standart (dolgulu) base64 kodlayıcı (`base64` crate).
 pub fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0] as u32;
-        let second = chunk.get(1).copied().unwrap_or(0) as u32;
-        let third = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (first << 16) | (second << 8) | third;
-        out.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Akışlı HTTP yanıt gövdesini `max_bytes` sınırında bayt olarak okur; `Content-Length` veya
+/// okunan bayt sınırı aşarsa `Err` döner.
+pub async fn read_limited_bytes(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = response.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(format!("yanıt boyutu sınırı aşıyor ({len} > {max_bytes})"));
     }
-    out
+    let cap = response
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(max_bytes));
+    let mut body = Vec::with_capacity(cap);
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("yanıt boyutu sınırı aşıyor (>{max_bytes})"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// Metni `max` **karaktere** (bayta değil, `char` sınırında) kısaltır; kısaltıldıysa sonuna

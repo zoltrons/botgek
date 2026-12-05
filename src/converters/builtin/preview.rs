@@ -280,8 +280,8 @@ pub(super) fn from_html(
     let mut description = None;
     let mut images = Vec::new();
     let mut video = None;
-    for tag in opengraph::META_TAG_REGEX.find_iter(html).take(512) {
-        let graph = opengraph::parse_open_graph(tag.as_str());
+    for tag in opengraph::iter_meta_tags(html).take(512) {
+        let graph = opengraph::parse_open_graph(tag);
         if let Some(value) = graph.title {
             title = Some(value);
         }

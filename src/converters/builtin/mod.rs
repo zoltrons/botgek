@@ -39,14 +39,12 @@ pub mod xbox;
 pub mod youtube;
 pub mod zipline;
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use serenity::all::{
     Channel, ChannelId, ChannelType, Context, Embed, Message, MessageId, UserId, WebhookId,
 };
 use std::sync::LazyLock;
-use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
 use super::parser::{ParsedPost, Platform};
@@ -215,26 +213,13 @@ async fn get_text_with_timeout(
 
 /// Yanıt gövdesini [`MAX_BODY_BYTES`] sınırıyla okuyup UTF-8 metne çevirir.
 pub(super) async fn read_limited_text(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     url: &str,
 ) -> Result<String, String> {
-    if let Some(len) = response.content_length()
-        && len > MAX_BODY_BYTES as u64
-    {
-        return Err(format!("Yanıt çok büyük ({url}): {len} bayt"));
-    }
-    let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
+    let bytes = crate::utils::read_limited_bytes(response, MAX_BODY_BYTES)
         .await
-        .map_err(|e| format!("Yanıt gövdesi okunamadı ({url}): {e}"))?
-    {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(format!("Yanıt gövdesi sınırı aşıldı ({url})"));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    String::from_utf8(body).map_err(|_| format!("Yanıt UTF-8 değil ({url})"))
+        .map_err(|e| format!("Yanıt gövdesi okunamadı ({url}): {e}"))?;
+    String::from_utf8(bytes).map_err(|_| format!("Yanıt UTF-8 değil ({url})"))
 }
 
 // =====================================================================================
@@ -357,9 +342,8 @@ fn wants_enrichment(post: &BuiltinPost) -> bool {
 /// Gönderi metninin sonundaki medya kısa linklerini (`t.co` / `pic.x.com`) temizler.
 /// Twitter, metnin sonuna görsel/video için kısa link ekler; bunlar embed'de gereksizdir.
 pub fn strip_trailing_media_links(text: &str) -> String {
-    let mut cleaned = text.trim().to_string();
-    while let Some(last) = cleaned.split_whitespace().last() {
-        let last = last.to_string();
+    let mut slice = text.trim();
+    while let Some(last) = slice.split_whitespace().next_back() {
         let is_media_link = last.starts_with("https://t.co/")
             || last.starts_with("http://t.co/")
             || last.starts_with("https://pic.x.com/")
@@ -368,12 +352,9 @@ pub fn strip_trailing_media_links(text: &str) -> String {
         if !is_media_link {
             break;
         }
-        let trimmed = cleaned.trim_end();
-        let cut = trimmed.len().saturating_sub(last.len());
-        cleaned.truncate(cut);
-        cleaned = cleaned.trim_end().to_string();
+        slice = slice[..slice.len().saturating_sub(last.len())].trim_end();
     }
-    cleaned
+    slice.to_string()
 }
 
 /// ISO 8601 (`2024-05-06T12:34:56Z`) veya Twitter biçimini
@@ -384,96 +365,100 @@ pub fn parse_timestamp(raw: &str) -> Option<i64> {
         return None;
     }
 
-    if raw.len() >= 19
-        && raw.as_bytes().get(4) == Some(&b'-')
-        && raw.as_bytes().get(10) == Some(&b'T')
+    // ISO 8601 (UTC, ofsetli, kesirli saniyeli veya ofsetsiz UTC varsayılanlı)
+    if let Ok(dt) =
+        time::OffsetDateTime::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT)
     {
-        let year: i64 = raw.get(0..4)?.parse().ok()?;
-        let month: i64 = raw.get(5..7)?.parse().ok()?;
-        let day: i64 = raw.get(8..10)?.parse().ok()?;
-        let hour: i64 = raw.get(11..13)?.parse().ok()?;
-        let minute: i64 = raw.get(14..16)?.parse().ok()?;
-        let second: i64 = raw.get(17..19)?.parse().ok()?;
-        // Kesirli saniye (`.123`) ofsetten önce gelir; atlanmazsa `+03:00` gibi ofsetler
-        // okunamayıp UTC sayılıyordu (Bluesky `createdAt` istemciye göre ikisini birlikte taşır).
-        let rest = raw[19..].strip_prefix('.').map_or(&raw[19..], |fraction| {
-            fraction.trim_start_matches(|c: char| c.is_ascii_digit())
-        });
-        let offset = parse_offset(rest).unwrap_or(0);
-        return Some(
-            days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second
-                - offset,
-        );
+        return Some(dt.unix_timestamp());
+    }
+    if let Ok(dt) =
+        time::PrimitiveDateTime::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT)
+    {
+        return Some(dt.assume_utc().unix_timestamp());
     }
 
-    // "Wed Oct 10 20:19:24 +0000 2018"
-    let parts: Vec<&str> = raw.split_whitespace().collect();
-    if parts.len() >= 5 {
-        let month = month_number(parts[1])?;
-        let day: i64 = parts[2].parse().ok()?;
-        let year: i64 = parts[parts.len() - 1].parse().ok()?;
-        let mut time = parts[3].split(':');
-        let hour: i64 = time.next()?.parse().ok()?;
-        let minute: i64 = time.next()?.parse().ok()?;
-        let second: i64 = time.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let offset = parse_offset(parts[4]).unwrap_or(0);
-        return Some(
-            days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second
-                - offset,
-        );
-    }
+    // Twitter biçimi: "Wed Oct 10 20:19:24 +0000 2018"
+    let mut parts = raw.split_whitespace();
+    let _weekday = parts.next()?;
+    let month_str = parts.next()?;
+    let day_str = parts.next()?;
+    let time_str = parts.next()?;
+    let offset_str = parts.next()?;
+    let year_str = parts.next_back().unwrap_or(offset_str);
 
-    None
+    let month = time::Month::try_from(month_number(month_str)? as u8).ok()?;
+    let day: u8 = day_str.parse().ok()?;
+    let year: i32 = year_str.parse().ok()?;
+    let date = time::Date::from_calendar_date(year, month, day).ok()?;
+
+    let mut t = time_str.split(':');
+    let hour: u8 = t.next()?.parse().ok()?;
+    let minute: u8 = t.next()?.parse().ok()?;
+    let second: u8 = t.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let clock = time::Time::from_hms(hour, minute, second).ok()?;
+
+    let offset = parse_utc_offset(offset_str).unwrap_or(time::UtcOffset::UTC);
+    Some(date.with_time(clock).assume_offset(offset).unix_timestamp())
 }
 
-/// `+0300`, `+03:00` veya `Z` biçimindeki saat farkını saniyeye çevirir.
-fn parse_offset(raw: &str) -> Option<i64> {
-    let bytes = raw.as_bytes();
-    if bytes.len() < 3 {
-        return None;
-    }
-    let sign: i64 = match bytes[0] {
+/// `+0300` veya `+03:00` biçimindeki saat farkını `UtcOffset`'e çevirir.
+fn parse_utc_offset(raw: &str) -> Option<time::UtcOffset> {
+    let b = raw.as_bytes();
+    let sign: i8 = match *b.first()? {
         b'+' => 1,
         b'-' => -1,
         _ => return None,
     };
-    let digits: String = raw[1..].chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() < 4 {
+    let mut digits = [0u8; 4];
+    let mut n = 0;
+    for &ch in &b[1..] {
+        if ch.is_ascii_digit() {
+            digits[n] = ch - b'0';
+            n += 1;
+            if n == 4 {
+                break;
+            }
+        }
+    }
+    if n < 4 {
         return None;
     }
-    let hours: i64 = digits[0..2].parse().ok()?;
-    let minutes: i64 = digits[2..4].parse().ok()?;
-    Some(sign * (hours * 3_600 + minutes * 60))
+    let hours = (digits[0] * 10 + digits[1]) as i8;
+    let minutes = (digits[2] * 10 + digits[3]) as i8;
+    time::UtcOffset::from_hms(sign * hours, sign * minutes, 0).ok()
 }
 
 /// İngilizce ay adını (kısaltma veya tam ad) numaraya çevirir.
 pub(super) fn month_number(name: &str) -> Option<i64> {
-    match name.get(0..3)?.to_ascii_lowercase().as_str() {
-        "jan" => Some(1),
-        "feb" => Some(2),
-        "mar" => Some(3),
-        "apr" => Some(4),
-        "may" => Some(5),
-        "jun" => Some(6),
-        "jul" => Some(7),
-        "aug" => Some(8),
-        "sep" => Some(9),
-        "oct" => Some(10),
-        "nov" => Some(11),
-        "dec" => Some(12),
-        _ => None,
-    }
+    let prefix = name.get(0..3)?.as_bytes();
+    const MONTHS: [&[u8; 3]; 12] = [
+        b"jan", b"feb", b"mar", b"apr", b"may", b"jun", b"jul", b"aug", b"sep", b"oct", b"nov",
+        b"dec",
+    ];
+    MONTHS
+        .iter()
+        .position(|m| prefix.eq_ignore_ascii_case(*m))
+        .map(|i| (i + 1) as i64)
 }
 
-/// Sivil tarihi (1970-01-01 = 0) gün sayısına çevirir (Howard Hinnant algoritması).
+/// Sivil tarihi (1970-01-01 = 0) gün sayısına çevirir (`time::Date`).
 pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let month_prime = (month + 9) % 12;
-    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    let Ok(year) = i32::try_from(year) else {
+        return 0;
+    };
+    let Ok(month) = u8::try_from(month)
+        .ok()
+        .and_then(|m| time::Month::try_from(m).ok())
+        .ok_or(())
+    else {
+        return 0;
+    };
+    let Ok(day) = u8::try_from(day) else {
+        return 0;
+    };
+    time::Date::from_calendar_date(year, month, day)
+        .map(|d| d.midnight().assume_utc().unix_timestamp() / 86_400)
+        .unwrap_or(0)
 }
 
 /// `raw` kimlik bilgisi taşımayan bir `https` adresiyse ve alan adı `domains` köklerinden biri ya
@@ -484,7 +469,11 @@ pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// `169.254.169.254`'e gider (ayrıştırıcı `\` karakterini yol ayırıcısı sayar).
 pub(super) fn https_url_on(raw: &str, domains: &[&str]) -> Option<url::Url> {
     let url = url::Url::parse(raw).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
         return None;
     }
     let host = url.host_str()?;
@@ -518,62 +507,16 @@ pub(super) fn parse_compact_count(raw: &str) -> Option<u64> {
     (value.is_finite() && value >= 0.0).then(|| (value * multiplier).round() as u64)
 }
 
-/// HTML varlıklarını (`&amp;`, `&#39;`, `&quot;` ...) düz metne çevirir.
-///
-/// Tek geçişte soldan sağa çözülür: çözülen bir varlığın çıktısı yeniden taranmaz, böylece
-/// `&amp;lt;` kaynakta olduğu gibi `&lt;` kalır (çift çözme yok).
+/// HTML varlıklarını (`&amp;`, `&#39;`, `&quot;` ...) tek geçişte düz metne çevirir (`html-escape`).
 pub fn unescape_html(text: &str) -> String {
-    // En uzun desteklenen varlık `&#x10FFFF;` / `&#1114111;`; daha uzak `;` aranmaz.
-    const MAX_ENTITY_LEN: usize = 10;
-
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('&') {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start + 1..];
-        let decoded = tail
-            .char_indices()
-            .take(MAX_ENTITY_LEN)
-            .find(|&(_, ch)| ch == ';')
-            .and_then(|(end, _)| decode_entity(&tail[..end]).map(|ch| (ch, end)));
-        match decoded {
-            Some((ch, end)) => {
-                out.push(ch);
-                rest = &tail[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = tail;
-            }
-        }
+    if !text.contains('&') {
+        return text.to_string();
     }
-    out.push_str(rest);
-    out
-}
-
-/// `&` ile `;` arasındaki varlık adını çözer; tanınmayan veya geçersiz kod noktası `None` döner.
-fn decode_entity(name: &str) -> Option<char> {
-    match name {
-        "amp" => Some('&'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "nbsp" => Some(' '),
-        _ => {
-            let digits = name.strip_prefix('#')?;
-            let code = match digits.strip_prefix(['x', 'X']) {
-                Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                    u32::from_str_radix(hex, 16).ok()
-                }
-                Some(_) => None,
-                None if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
-                    digits.parse::<u32>().ok()
-                }
-                None => None,
-            }?;
-            char::from_u32(code)
-        }
+    let decoded = html_escape::decode_html_entities(text);
+    if decoded.contains('\u{00a0}') && !text.contains('\u{00a0}') {
+        decoded.replace('\u{00a0}', " ")
+    } else {
+        decoded.into_owned()
     }
 }
 
@@ -664,9 +607,10 @@ mod tests {
     fn invalid_timestamps_are_rejected() {
         assert_eq!(parse_timestamp(""), None);
         assert_eq!(parse_timestamp("bugün"), None);
-        assert!(
-            parse_timestamp("2024-13-99T99:99:99Z").is_some(),
-            "bozuk tarih panik yapmadan çözülmeli"
+        assert_eq!(
+            parse_timestamp("2024-13-99T99:99:99Z"),
+            None,
+            "geçersiz takvim tarihi panik yapmadan reddedilmeli"
         );
     }
 
@@ -843,22 +787,59 @@ async fn resolve_channel_nsfw(ctx: &Context, msg: &Message) -> Option<bool> {
     }
 }
 
-/// Kanal → webhook önbelleği. `None`: kanalda webhook kullanılamıyor (yetki yok veya DM);
-/// her mesajda yeniden denenmez.
-type WebhookCache = HashMap<ChannelId, (std::time::Instant, Option<NamedWebhook>)>;
-
 /// Çözülmüş webhook'un önbellekte kalma süresi.
-///
-/// Webhook token'ı süresiz geçerlidir; webhook silinirse gönderim 401/404 alır ve
-/// [`send_via_webhook`] önbelleği zorla yenileyip bir kez daha dener. Kısa bir süre doğruluk
-/// kazandırmaz: dönüşümler seyrek olduğu için neredeyse her kart ~300 ms'lik bir webhook
-/// listeleme çağrısı öder, veri hızlı geldiğinde de warmup beklenmeden kart bot adına gider.
 const WEBHOOK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Webhook kullanılamayan kanal (yetki yok/DM) kaydının süresi: izin verilince kısa sürede
 /// yeniden denenir.
 const WEBHOOK_NEGATIVE_TTL: Duration = Duration::from_secs(60);
-static CHANNEL_WEBHOOKS: LazyLock<Mutex<WebhookCache>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct WebhookExpiry;
+
+impl moka::Expiry<ChannelId, Option<NamedWebhook>> for WebhookExpiry {
+    fn expire_after_create(
+        &self,
+        _key: &ChannelId,
+        value: &Option<NamedWebhook>,
+        _created_at: std::time::Instant,
+    ) -> Option<Duration> {
+        Some(if value.is_some() {
+            WEBHOOK_TTL
+        } else {
+            WEBHOOK_NEGATIVE_TTL
+        })
+    }
+
+    fn expire_after_update(
+        &self,
+        _key: &ChannelId,
+        value: &Option<NamedWebhook>,
+        _updated_at: std::time::Instant,
+        _duration_until_expiry: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(if value.is_some() {
+            WEBHOOK_TTL
+        } else {
+            WEBHOOK_NEGATIVE_TTL
+        })
+    }
+}
+
+static CHANNEL_WEBHOOKS: LazyLock<moka::sync::Cache<ChannelId, Option<NamedWebhook>>> =
+    LazyLock::new(|| {
+        moka::sync::Cache::builder()
+            .max_capacity(1024)
+            .expire_after(WebhookExpiry)
+            .eviction_listener(|_, _, cause| match cause {
+                moka::notification::RemovalCause::Expired => {
+                    crate::telemetry::cache_expired(crate::telemetry::CacheKind::Webhook);
+                }
+                moka::notification::RemovalCause::Size => {
+                    crate::telemetry::cache_evict(crate::telemetry::CacheKind::Webhook);
+                }
+                _ => {}
+            })
+            .build()
+    });
 
 /// Mesajı paylaşan kullanıcının görünen adı ve avatarı (webhook taklidi).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1043,13 +1024,8 @@ pub async fn is_card_message(msg: &Message, bot_id: UserId) -> bool {
     if msg.author.id != bot_id && msg.webhook_id.is_none() {
         return false;
     }
-    if is_native_message(msg.id).await {
-        return true;
-    }
 
-    // The Components V2 flag plus this bot's author identity is a reliable structural
-    // marker. A webhook's identity is not reliable here (the message only exposes that it
-    // came from *some* webhook), so unregistered webhook messages must stay unclassified.
+    // Hızlı bellek içi kontrol: botun kendi V2 kartı SQLite turuna gerek kalmadan tanınır.
     if let Some(flags) = msg.flags
         && (flags.bits() & v2::COMPONENTS_V2_FLAG != 0)
         && msg.author.id == bot_id
@@ -1058,9 +1034,7 @@ pub async fn is_card_message(msg: &Message, bot_id: UserId) -> bool {
         return true;
     }
 
-    // No Components V2 flag and no persistent card record means there is no reliable card
-    // marker. In particular, do not classify arbitrary empty bot/webhook messages.
-    false
+    is_native_message(msg.id).await
 }
 
 // -------------------------------------------------------------------------------------
@@ -1079,31 +1053,24 @@ async fn channel_webhook(
     channel_id: ChannelId,
     refresh: bool,
 ) -> Option<NamedWebhook> {
-    let _single_flight = coordination::lock(format!("webhook:{channel_id}")).await;
-    {
-        let mut cache = CHANNEL_WEBHOOKS.lock().await;
-        cache.retain(|_, (created, hook)| {
-            let ttl = if hook.is_some() {
-                WEBHOOK_TTL
-            } else {
-                WEBHOOK_NEGATIVE_TTL
-            };
-            let keep = created.elapsed() < ttl;
-            if !keep {
-                crate::telemetry::cache_expired(crate::telemetry::CacheKind::Webhook);
-            }
-            keep
-        });
-        if !refresh && let Some(entry) = cache.get(&channel_id) {
-            if entry.1.is_some() {
-                crate::telemetry::cache_hit(crate::telemetry::CacheKind::Webhook);
-            } else {
-                crate::telemetry::cache_negative_hit(crate::telemetry::CacheKind::Webhook);
-            }
-            return entry.1.clone();
+    if !refresh && let Some(entry) = CHANNEL_WEBHOOKS.get(&channel_id) {
+        if entry.is_some() {
+            crate::telemetry::cache_hit(crate::telemetry::CacheKind::Webhook);
+        } else {
+            crate::telemetry::cache_negative_hit(crate::telemetry::CacheKind::Webhook);
         }
+        return entry;
     }
-    CHANNEL_WEBHOOKS.lock().await.remove(&channel_id);
+    let _single_flight = coordination::lock(format!("webhook:{channel_id}")).await;
+    if !refresh && let Some(entry) = CHANNEL_WEBHOOKS.get(&channel_id) {
+        if entry.is_some() {
+            crate::telemetry::cache_hit(crate::telemetry::CacheKind::Webhook);
+        } else {
+            crate::telemetry::cache_negative_hit(crate::telemetry::CacheKind::Webhook);
+        }
+        return entry;
+    }
+    CHANNEL_WEBHOOKS.invalidate(&channel_id);
     crate::telemetry::cache_miss(crate::telemetry::CacheKind::Webhook);
 
     let resolve_started = std::time::Instant::now();
@@ -1115,7 +1082,7 @@ async fn channel_webhook(
     match resolved {
         Ok(Some(webhook)) => {
             crate::telemetry::cache_put(crate::telemetry::CacheKind::Webhook);
-            cache_webhook(channel_id, Some(webhook.clone())).await;
+            CHANNEL_WEBHOOKS.insert(channel_id, Some(webhook.clone()));
             Some(webhook)
         }
         Ok(None) => {
@@ -1124,7 +1091,7 @@ async fn channel_webhook(
                 "Taklit webhook'u için token alınamadı ({}): mesaj bot adına gönderilecek",
                 channel_id
             );
-            cache_webhook(channel_id, None).await;
+            CHANNEL_WEBHOOKS.insert(channel_id, None);
             None
         }
         Err(err) => {
@@ -1132,30 +1099,13 @@ async fn channel_webhook(
                 "Taklit webhook'u kullanılamıyor ({}): {} — mesaj bot adına gönderilecek",
                 channel_id, err
             );
-            // Kalıcı ret (yetki yok veya DM kanalı) önbelleğe yazılır; geçici ağ hatalarında
-            // bir sonraki mesajda yeniden denenir.
             if matches!(err, raw::DiscordError::Rejected(_)) {
                 crate::telemetry::cache_put(crate::telemetry::CacheKind::Webhook);
-                cache_webhook(channel_id, None).await;
+                CHANNEL_WEBHOOKS.insert(channel_id, None);
             }
             None
         }
     }
-}
-
-/// Kanaldaki bot webhook'unu bulur; yoksa `WEBHOOK_NAME` adıyla oluşturur.
-async fn cache_webhook(channel: ChannelId, hook: Option<NamedWebhook>) {
-    let mut cache = CHANNEL_WEBHOOKS.lock().await;
-    if cache.len() >= 1024
-        && let Some(oldest) = cache
-            .iter()
-            .min_by_key(|(_, value)| value.0)
-            .map(|(id, _)| *id)
-    {
-        cache.remove(&oldest);
-        crate::telemetry::cache_evict(crate::telemetry::CacheKind::Webhook);
-    }
-    cache.insert(channel, (std::time::Instant::now(), hook));
 }
 
 async fn resolve_webhook(
@@ -1288,7 +1238,7 @@ async fn send_via_webhook(
     }
 
     // İki denemede de başarısız: önbelleği bırak, sonraki mesajda yeniden çözümlenir.
-    CHANNEL_WEBHOOKS.lock().await.remove(&target.channel_id);
+    CHANNEL_WEBHOOKS.invalidate(&target.channel_id);
     Err(last_error)
 }
 
@@ -1356,11 +1306,11 @@ async fn delete_user_message(ctx: &Context, msg: &Message) -> bool {
 fn delete_wait(id: MessageId) -> Option<Duration> {
     let now_ms = crate::utils::unix_millis() as i64;
     let created_ms = (id.get() >> 22) as i64 + crate::utils::DISCORD_EPOCH_MS as i64;
-    let age_ms = now_ms - created_ms;
-    if age_ms < DELETE_MIN_AGE.as_millis() as i64 {
-        Some(Duration::from_millis(
-            (DELETE_MIN_AGE.as_millis() as i64 - age_ms) as u64,
-        ))
+    // Saat kayması nedeniyle `age_ms < 0` olsa bile bekleme asla `DELETE_MIN_AGE`'i aşmaz.
+    let age_ms = (now_ms - created_ms).max(0);
+    let min_ms = DELETE_MIN_AGE.as_millis() as i64;
+    if age_ms < min_ms {
+        Some(Duration::from_millis((min_ms - age_ms) as u64))
     } else {
         None
     }

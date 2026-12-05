@@ -529,34 +529,49 @@ impl HttpHost {
     ];
 
     pub fn classify(url: &str) -> Self {
-        let lower = url.to_ascii_lowercase();
-        if lower.contains("vxtwitter") {
+        let after_scheme = url.find("://").map_or(url, |i| &url[i + 3..]);
+        let authority = after_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or(after_scheme);
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let host_raw = host_port.split(':').next().unwrap_or(host_port);
+        let mut buf = [0u8; 128];
+        let host: &str = if host_raw.len() <= buf.len() {
+            for (dst, &src) in buf[..host_raw.len()].iter_mut().zip(host_raw.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            std::str::from_utf8(&buf[..host_raw.len()]).unwrap_or("")
+        } else {
+            return HttpHost::Other;
+        };
+        if host.contains("vxtwitter") {
             HttpHost::VxTwitter
-        } else if lower.contains("fxtwitter") {
+        } else if host.contains("fxtwitter") {
             HttpHost::FxTwitter
-        } else if lower.contains("syndication.twimg.com") {
+        } else if host.contains("syndication.twimg.com") {
             HttpHost::Syndication
-        } else if lower.contains("discord.com") || lower.contains("discordapp.com") {
+        } else if host.contains("discord.com") || host.contains("discordapp.com") {
             HttpHost::Discord
-        } else if lower.contains("twimg.com") {
+        } else if host.contains("twimg.com") {
             HttpHost::TwitterCdn
-        } else if lower.contains("instagram.com")
-            || lower.contains("cdninstagram.com")
-            || lower.contains("fbcdn.net")
+        } else if host.contains("instagram.com")
+            || host.contains("cdninstagram.com")
+            || host.contains("fbcdn.net")
         {
             HttpHost::Instagram
-        } else if lower.contains("reddit.com")
-            || lower.contains("redd.it")
-            || lower.contains("redditmedia.com")
+        } else if host.contains("reddit.com")
+            || host.contains("redd.it")
+            || host.contains("redditmedia.com")
         {
             HttpHost::Reddit
-        } else if lower.contains("spotify.com") || lower.contains("scdn.co") {
+        } else if host.contains("spotify.com") || host.contains("scdn.co") {
             HttpHost::Spotify
-        } else if lower.contains("xbox.com") || lower.contains("xboxlive.com") {
+        } else if host.contains("xbox.com") || host.contains("xboxlive.com") {
             HttpHost::Xbox
-        } else if lower.contains("letterboxd.com") || lower.contains("ltrbxd.com") {
+        } else if host.contains("letterboxd.com") || host.contains("ltrbxd.com") {
             HttpHost::Letterboxd
-        } else if lower.contains("tiktok") {
+        } else if host.contains("tiktok") {
             HttpHost::TikTok
         } else {
             HttpHost::Other

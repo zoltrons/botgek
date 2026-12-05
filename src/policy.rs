@@ -12,21 +12,20 @@ pub async fn allows(
     if filter.mode == FilterMode::Disabled {
         return true;
     }
-    let roles = match known_roles {
-        Some(roles) => roles.to_vec(),
-        None => match guild {
-            Some(guild) => match guild.member(&ctx.http, user).await {
-                Ok(member) => member.roles,
-                Err(error) => {
-                    tracing::warn!("Role lookup failed; access denied: {error}");
-                    return false;
-                }
-            },
-            None => Vec::new(),
+    if let Some(roles) = known_roles {
+        return filter.allows_role_ids(roles);
+    }
+    let roles = match guild {
+        Some(guild) => match guild.member(&ctx.http, user).await {
+            Ok(member) => member.roles,
+            Err(error) => {
+                tracing::warn!("Role lookup failed; access denied: {error}");
+                return false;
+            }
         },
+        None => Vec::new(),
     };
-    let roles: Vec<String> = roles.iter().map(ToString::to_string).collect();
-    filter.allows_roles(roles.iter().map(String::as_str))
+    filter.allows_role_ids(&roles)
 }
 
 #[cfg(test)]

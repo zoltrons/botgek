@@ -1,10 +1,9 @@
 //! Fetch untrusted preview URLs without trusting DNS or redirect targets.
 use reqwest::{Url, redirect::Policy};
 use std::{
-    collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
+    sync::LazyLock,
+    time::Duration,
 };
 
 fn public_v4(ip: Ipv4Addr) -> bool {
@@ -78,19 +77,18 @@ pub(super) async fn resolve_public(host: &str, port: u16) -> Result<Vec<SocketAd
 /// süresiyle aynı).
 const PINNED_CLIENT_TTL: Duration = Duration::from_secs(90);
 /// Aynı anda tutulan en fazla sabitlenmiş istemci.
-const PINNED_CLIENT_LIMIT: usize = 32;
+const PINNED_CLIENT_LIMIT: u64 = 32;
 
 type PinnedKey = (String, Vec<SocketAddr>);
 
-/// Doğrulanmış adreslere sabitlenmiş istemciler.
-///
-/// Anahtar, host ve **o istekte** doğrulanmış adres kümesidir: DNS her istekte yeniden çözülüp
-/// doğrulanır, sonuç değişirse yeni istemci kurulur. Böylece istemci yalnızca az önce herkese
-/// açık olduğu doğrulanan adreslere bağlanabilir (rebinding koruması aynen kalır). Kazanç:
-/// aynı CDN'e giden yönlendirme adımları ve ardışık indirmeler TLS bağlantısını yeniden kullanır
-/// ve istemci her istekte yeniden kurulmaz (kök sertifikalar dahil ~10-20 ms).
-static PINNED_CLIENTS: LazyLock<Mutex<HashMap<PinnedKey, (Instant, reqwest::Client)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Doğrulanmış adreslere sabitlenmiş istemciler (`moka::sync::Cache`).
+static PINNED_CLIENTS: LazyLock<moka::sync::Cache<PinnedKey, reqwest::Client>> =
+    LazyLock::new(|| {
+        moka::sync::Cache::builder()
+            .max_capacity(PINNED_CLIENT_LIMIT)
+            .time_to_live(PINNED_CLIENT_TTL)
+            .build()
+    });
 
 fn pinned_key(host: &str, addresses: &[SocketAddr]) -> PinnedKey {
     let mut addresses = addresses.to_vec();
@@ -101,14 +99,9 @@ fn pinned_key(host: &str, addresses: &[SocketAddr]) -> PinnedKey {
 
 fn pinned_client(host: &str, addresses: &[SocketAddr]) -> Result<reqwest::Client, String> {
     let key = pinned_key(host, addresses);
-    {
-        let mut clients = PINNED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
-        clients.retain(|_, (created, _)| created.elapsed() < PINNED_CLIENT_TTL);
-        if let Some((_, client)) = clients.get(&key) {
-            return Ok(client.clone());
-        }
+    if let Some(client) = PINNED_CLIENTS.get(&key) {
+        return Ok(client);
     }
-    // İstemci kilit dışında kurulur: kurulum diğer isteklerin önbellek okumasını bekletmesin.
     let client = reqwest::Client::builder()
         .tls_backend_rustls()
         .no_proxy()
@@ -118,28 +111,15 @@ fn pinned_client(host: &str, addresses: &[SocketAddr]) -> Result<reqwest::Client
         .tcp_nodelay(true)
         .build()
         .map_err(|_| "preview client failed")?;
-    let mut clients = PINNED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
-    if clients.len() >= PINNED_CLIENT_LIMIT
-        && let Some(oldest) = clients
-            .iter()
-            .min_by_key(|(_, (created, _))| *created)
-            .map(|(key, _)| key.clone())
-    {
-        clients.remove(&oldest);
-    }
-    clients.insert(key, (Instant::now(), client.clone()));
+    PINNED_CLIENTS.insert(key, client.clone());
     Ok(client)
 }
 
 pub async fn preview(raw: &str) -> Result<(String, String), String> {
-    let (url, mut response) = public_get(raw, Duration::from_secs(2), super::USER_AGENT).await?;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "preview body failed")? {
-        if bytes.len() + chunk.len() > super::MAX_BODY_BYTES {
-            return Err("preview body too large".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let (url, response) = public_get(raw, Duration::from_secs(2), super::USER_AGENT).await?;
+    let bytes = crate::utils::read_limited_bytes(response, super::MAX_BODY_BYTES)
+        .await
+        .map_err(|_| "preview body failed")?;
     String::from_utf8(bytes)
         .map(|text| (url.to_string(), text))
         .map_err(|_| "preview is not UTF-8".into())
@@ -165,6 +145,7 @@ pub async fn public_get_with(
 ) -> Result<(Url, reqwest::Response), String> {
     let mut url = Url::parse(raw).map_err(|_| "invalid preview URL")?;
     let first_site = url.host_str().map(site).unwrap_or_default().to_string();
+    let initial_https = url.scheme() == "https";
     for _ in 0..=3 {
         validate_url(&url)?;
         let host = url.host_str().ok_or("preview host missing")?;
@@ -176,11 +157,11 @@ pub async fn public_get_with(
             .get(url.clone())
             .timeout(timeout)
             .header("user-agent", user_agent);
-        // Çerez, tarayıcıdaki gibi yalnızca ilk adresin sitesine gider: başka bir CDN'e
-        // yönlendirmede sızmaz.
-        let same_site = site(host).eq_ignore_ascii_case(&first_site);
+        // Çerez yalnızca ilk adresin sitesine ve HTTPS→HTTP düşürülmeden gönderilir.
+        let send_cookie = site(host).eq_ignore_ascii_case(&first_site)
+            && (!initial_https || url.scheme() == "https");
         for (name, value) in headers {
-            if same_site || !name.eq_ignore_ascii_case("cookie") {
+            if send_cookie || !name.eq_ignore_ascii_case("cookie") {
                 request = request.header(*name, value);
             }
         }
@@ -263,12 +244,8 @@ mod tests {
         let host = "pinned-reuse.example";
         let first: SocketAddr = "1.1.1.1:443".parse().unwrap();
         let second: SocketAddr = "8.8.8.8:443".parse().unwrap();
-        let cached = |addresses: &[SocketAddr]| {
-            PINNED_CLIENTS
-                .lock()
-                .unwrap()
-                .contains_key(&pinned_key(host, addresses))
-        };
+        let cached =
+            |addresses: &[SocketAddr]| PINNED_CLIENTS.contains_key(&pinned_key(host, addresses));
 
         pinned_client(host, &[second, first]).unwrap();
         // Sıra fark etmez: aynı küme aynı istemciyi kullanır.

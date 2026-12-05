@@ -10,6 +10,8 @@ mod letterboxd_feed;
 mod logs;
 mod mcp;
 mod policy;
+#[cfg(test)]
+mod proptests;
 mod settings;
 mod store;
 mod telemetry;

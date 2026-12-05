@@ -63,6 +63,16 @@ getrandom = "0.4"
 subtle = "2"
 # Çerez gönderiminde "aynı site" (kayıtlı alan adı) kararı: `co.uk` gibi çok parçalı sonekler.
 psl = "2.1"
+base64 = "0.22"
+html-escape = "0.2"
+memchr = "2"
+mime_guess = "2"
+moka = { version = "0.12", default-features = false, features = ["sync"] }
+thiserror = "2"
+time = { version = "0.3", features = ["parsing", "formatting"] }
+
+[dev-dependencies]
+proptest = "1"
 
 # Serenity 0.12'nin Rustls gateway arka ucu savunmasız rustls-webpki 0.102'yi sabitler; upstream
 # güncellenene kadar native-TLS kullanılır. Botun kendi HTTP istemcileri Rustls 0.23'te kalır.

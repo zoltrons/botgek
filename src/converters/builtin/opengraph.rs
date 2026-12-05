@@ -5,44 +5,257 @@
 //! native motoru ([`super::instagram`]) hem SSR embed sayfasını hem de bu çözümleyiciyi
 //! kullanır: embed'de olmayan görünen ad, tarih ve medya bağlantısı buradan tamamlanır.
 
-use regex::Regex;
-use std::sync::LazyLock;
-
 use super::unescape_html;
 
-// Tırnaklı değerler bir bütün olarak geçilir: değer içindeki `>` etiketi erken bitirmez.
-// Tırnaklı parça `<` geçemez ve eşi olmayan tırnak tek karakter sayılır; bozuk bir etiket sonraki etiketleri yutmaz.
-pub(super) static META_TAG_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<meta\s(?:[^>"']|"[^"<]*"|'[^'<]*'|["'])*>"#).expect("geçerli meta regex")
-});
-// Öznitelikler soldan sağa sırayla tüketilir; böylece bir değerin içindeki `name=...` metni ya da `data-content=` gibi önekli adlar ayrı öznitelik sanılmaz.
-// Çift tırnaklı değer kesme işareti (`Don't`), tek tırnaklı değer çift tırnak içerebilir.
-static ATTR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)([a-z0-9_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
-        .expect("geçerli attribute regex")
-});
-static TITLE_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("geçerli title regex"));
-
-/// Etiketin `property`/`name` anahtarını (küçük harfle) ve ham `content` değerini döndürür.
-fn meta_key_and_content(tag: &str) -> (Option<String>, Option<&str>) {
-    let mut key = None;
-    let mut content = None;
-    for captures in ATTR_REGEX.captures_iter(tag) {
-        let value = captures
-            .get(2)
-            .or_else(|| captures.get(3))
-            .or_else(|| captures.get(4))
-            .map_or("", |m| m.as_str());
-        match captures[1].to_ascii_lowercase().as_str() {
-            "property" | "name" if key.is_none() && !value.is_empty() => {
-                key = Some(value.to_ascii_lowercase());
+/// HTML'in `<head>...</head>` bölümünü döndürür; `</head>` yoksa tüm metni döndürür.
+/// `<!-- ... -->` yorumları ve `<script>...</script>` blokları içindeki sahte `</head>`
+/// metinlerini atlar.
+fn head_slice(html: &str) -> &str {
+    let bytes = html.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = memchr::memchr(b'<', &bytes[pos..]) {
+        let start = pos + rel;
+        let rest = &bytes[start + 1..];
+        if rest.starts_with(b"!--") {
+            // HTML yorumunu `-->` sonuna kadar atla.
+            let mut c = start + 4;
+            let mut closed = false;
+            while let Some(crel) = memchr::memchr(b'-', &bytes[c..]) {
+                let cstart = c + crel;
+                if bytes[cstart..].starts_with(b"-->") {
+                    pos = cstart + 3;
+                    closed = true;
+                    break;
+                }
+                c = cstart + 1;
             }
-            "content" if content.is_none() => content = Some(value),
-            _ => {}
+            if !closed {
+                return html;
+            }
+            continue;
+        }
+        if rest.len() >= 7
+            && rest[..6].eq_ignore_ascii_case(b"script")
+            && (rest[6] == b'>' || rest[6].is_ascii_whitespace())
+        {
+            // `</script>` sonuna atla.
+            let mut s = start + 7;
+            let mut closed = false;
+            while let Some(srel) = memchr::memchr(b'<', &bytes[s..]) {
+                let sstart = s + srel;
+                let srest = &bytes[sstart + 1..];
+                if srest.len() >= 8
+                    && srest[0] == b'/'
+                    && srest[1..7].eq_ignore_ascii_case(b"script")
+                    && (srest[7] == b'>' || srest[7].is_ascii_whitespace())
+                {
+                    pos = sstart + 8;
+                    closed = true;
+                    break;
+                }
+                s = sstart + 1;
+            }
+            if !closed {
+                return html;
+            }
+            continue;
+        }
+        if rest.len() >= 6
+            && rest[0] == b'/'
+            && rest[1..5].eq_ignore_ascii_case(b"head")
+            && (rest[5] == b'>' || rest[5].is_ascii_whitespace())
+        {
+            return &html[..start];
+        }
+        pos = start + 1;
+    }
+    html
+}
+
+/// `<meta ...>` etiketlerini `memchr` ile tek geçişte, tırnak içindeki `>` ve `<` karakterlerini
+/// atlayarak ve bozuk (kapanmayan) tırnağın sonraki etiketi yutmasını engelleyerek üretir.
+pub(super) struct MetaTagIter<'a> {
+    html: &'a str,
+    pos: usize,
+}
+
+pub(super) fn iter_meta_tags(html: &str) -> MetaTagIter<'_> {
+    MetaTagIter {
+        html: head_slice(html),
+        pos: 0,
+    }
+}
+
+/// `slice` içinde kapanış tırnağı `q` sonraki bir `<meta` etiketinden önce geliyorsa konumunu döner.
+fn find_closing_quote(slice: &[u8], q: u8) -> Option<usize> {
+    let close = memchr::memchr(q, slice)?;
+    // Kapanış tırnağından önce başka bir `<meta` (veya yeni satırda `<`) başlıyorsa bu tırnak bozuktur.
+    let mut p = 0;
+    while let Some(rel) = memchr::memchr(b'<', &slice[p..close]) {
+        let lt = p + rel;
+        let after = &slice[lt + 1..close];
+        if after.len() >= 5
+            && after[..4].eq_ignore_ascii_case(b"meta")
+            && after[4].is_ascii_whitespace()
+        {
+            return None;
+        }
+        p = lt + 1;
+    }
+    Some(close)
+}
+
+impl<'a> Iterator for MetaTagIter<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let bytes = self.html.as_bytes();
+        while let Some(rel) = memchr::memchr(b'<', &bytes[self.pos..]) {
+            let start = self.pos + rel;
+            self.pos = start + 1;
+            let after = &bytes[start + 1..];
+            if after.len() < 5
+                || !after[..4].eq_ignore_ascii_case(b"meta")
+                || !after[4].is_ascii_whitespace()
+            {
+                continue;
+            }
+            let mut i = start + 6;
+            let mut end = None;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b == b'"' || b == b'\'' {
+                    // Kapanan tırnak içindeki `<` ve `>` karakterleri değerin parçasıdır;
+                    // kapanmayan (bozuk) tırnak ise düz karakter sayılır ve sonraki etiketi yutmaz.
+                    if let Some(close) = find_closing_quote(&bytes[i + 1..], b) {
+                        i += close + 2;
+                        continue;
+                    }
+                } else if b == b'>' {
+                    end = Some(i + 1);
+                    break;
+                }
+                i += 1;
+            }
+            if let Some(tag_end) = end {
+                self.pos = tag_end;
+                return Some(&self.html[start..tag_end]);
+            }
+        }
+        None
+    }
+}
+
+#[inline]
+fn is_attr_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'-')
+}
+
+/// Etiketin `property`/`name` anahtarını ve ham `content` değerini ayırma yapmadan döndürür.
+fn meta_key_and_content(tag: &str) -> (Option<&str>, Option<&str>) {
+    let bytes = tag.as_bytes();
+    // `<meta` sonrasından başla, sondaki `>` hariç.
+    let end = bytes.len().saturating_sub(1);
+    let mut i = 5.min(end);
+    let mut key: Option<&str> = None;
+    let mut content: Option<&str> = None;
+
+    while i < end {
+        while i < end && !is_attr_name_byte(bytes[i]) {
+            i += 1;
+        }
+        let name_start = i;
+        while i < end && is_attr_name_byte(bytes[i]) {
+            i += 1;
+        }
+        let name = &tag[name_start..i];
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let value = if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            i += 1;
+            let vstart = i;
+            match memchr::memchr(q, &bytes[i..end]) {
+                Some(rel) => {
+                    i += rel + 1;
+                    &tag[vstart..vstart + rel]
+                }
+                None => {
+                    // Eşleşmeyen tırnak: sonraki boşluğa/etiket sonuna kadar oku.
+                    while i < end && !bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    &tag[vstart..i]
+                }
+            }
+        } else {
+            let vstart = i;
+            while i < end
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b'"' | b'\'' | b'=' | b'<' | b'>' | b'`')
+            {
+                i += 1;
+            }
+            &tag[vstart..i]
+        };
+
+        if (name.eq_ignore_ascii_case("property") || name.eq_ignore_ascii_case("name"))
+            && key.is_none()
+            && !value.is_empty()
+        {
+            key = Some(value);
+        } else if name.eq_ignore_ascii_case("content") && content.is_none() {
+            content = Some(value);
+        }
+        if key.is_some() && content.is_some() {
+            break;
         }
     }
     (key, content)
+}
+
+fn find_title(html: &str) -> Option<&str> {
+    let head = head_slice(html);
+    let bytes = head.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = memchr::memchr(b'<', &bytes[pos..]) {
+        let start = pos + rel;
+        let rest = &bytes[start + 1..];
+        if rest.len() >= 6
+            && rest[..5].eq_ignore_ascii_case(b"title")
+            && (rest[5] == b'>' || rest[5].is_ascii_whitespace())
+        {
+            let open_end = start + 1 + memchr::memchr(b'>', rest)?;
+            let body_start = open_end + 1;
+            let mut close_pos = body_start;
+            while let Some(crel) = memchr::memchr(b'<', &bytes[close_pos..]) {
+                let cstart = close_pos + crel;
+                let crest = &bytes[cstart + 1..];
+                if crest.len() >= 7
+                    && crest[0] == b'/'
+                    && crest[1..6].eq_ignore_ascii_case(b"title")
+                    && (crest[6] == b'>' || crest[6].is_ascii_whitespace())
+                {
+                    return Some(&head[body_start..cstart]);
+                }
+                close_pos = cstart + 1;
+            }
+            return None;
+        }
+        pos = start + 1;
+    }
+    None
 }
 
 /// Sayfadan çıkarılan OpenGraph verisi.
@@ -61,52 +274,63 @@ pub struct OpenGraph {
 pub fn parse_open_graph(html: &str) -> OpenGraph {
     let mut graph = OpenGraph::default();
 
-    for tag in META_TAG_REGEX.find_iter(html) {
-        let (Some(key), Some(content)) = meta_key_and_content(tag.as_str()) else {
+    for tag in iter_meta_tags(html) {
+        let (Some(key), Some(raw_content)) = meta_key_and_content(tag) else {
             continue;
         };
-        let content = unescape_html(content).trim().to_string();
-        if content.is_empty() {
+        let slot: &mut Option<String> = if key.eq_ignore_ascii_case("og:title") {
+            &mut graph.title
+        } else if key.eq_ignore_ascii_case("twitter:title") {
+            if graph.title.is_some() {
+                continue;
+            }
+            &mut graph.title
+        } else if key.eq_ignore_ascii_case("og:description") {
+            &mut graph.description
+        } else if key.eq_ignore_ascii_case("twitter:description") {
+            if graph.description.is_some() {
+                continue;
+            }
+            &mut graph.description
+        } else if key.eq_ignore_ascii_case("og:image")
+            || key.eq_ignore_ascii_case("og:image:secure_url")
+            || key.eq_ignore_ascii_case("og:image:url")
+        {
+            &mut graph.image
+        } else if key.eq_ignore_ascii_case("twitter:image") {
+            if graph.image.is_some() {
+                continue;
+            }
+            &mut graph.image
+        } else if key.eq_ignore_ascii_case("og:video")
+            || key.eq_ignore_ascii_case("og:video:secure_url")
+            || key.eq_ignore_ascii_case("og:video:url")
+            || key.eq_ignore_ascii_case("twitter:player:stream")
+        {
+            &mut graph.video
+        } else if key.eq_ignore_ascii_case("og:site_name") {
+            &mut graph.site_name
+        } else if key.eq_ignore_ascii_case("og:url") {
+            &mut graph.url
+        } else {
             continue;
-        }
+        };
 
-        match key.as_str() {
-            "og:title" => graph.title = Some(content),
-            "twitter:title" => {
-                if graph.title.is_none() {
-                    graph.title = Some(content);
-                }
-            }
-            "og:description" => graph.description = Some(content),
-            "twitter:description" => {
-                if graph.description.is_none() {
-                    graph.description = Some(content);
-                }
-            }
-            "og:image" | "og:image:secure_url" | "og:image:url" => graph.image = Some(content),
-            "twitter:image" => {
-                if graph.image.is_none() {
-                    graph.image = Some(content);
-                }
-            }
-            "og:video" | "og:video:secure_url" | "og:video:url" | "twitter:player:stream" => {
-                graph.video = Some(content);
-            }
-            "og:site_name" => graph.site_name = Some(content),
-            "og:url" => graph.url = Some(content),
-            _ => {}
+        let content = unescape_html(raw_content);
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            *slot = Some(trimmed.to_string());
         }
     }
 
     // og:title yoksa <title> etiketi kullanılır.
     if graph.title.is_none()
-        && let Some(captures) = TITLE_REGEX.captures(html)
+        && let Some(raw_title) = find_title(html)
     {
-        let title = unescape_html(captures.get(1).map(|m| m.as_str()).unwrap_or_default())
-            .trim()
-            .to_string();
-        if !title.is_empty() {
-            graph.title = Some(title);
+        let title = unescape_html(raw_title);
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            graph.title = Some(trimmed.to_string());
         }
     }
 
@@ -186,5 +410,15 @@ mod tests {
         let html = r#"<meta name=x content=Don't>
             <meta property="og:title" content="Sonraki">"#;
         assert_eq!(parse_open_graph(html).title.as_deref(), Some("Sonraki"));
+    }
+
+    #[test]
+    fn script_mentioning_head_close_does_not_truncate_head_meta_tags() {
+        let html = r#"<html><head>
+            <script>const x = "</head>";</script>
+            <!-- </head> -->
+            <meta property="og:title" content="Price < 10">
+        </head><body></body></html>"#;
+        assert_eq!(parse_open_graph(html).title.as_deref(), Some("Price < 10"));
     }
 }

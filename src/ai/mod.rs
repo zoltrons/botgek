@@ -19,7 +19,6 @@
 pub mod discord;
 
 use serde::Deserialize;
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -73,34 +72,46 @@ pub fn has_capacity() -> bool {
 
 /// Sağlayıcı çağrısının başarısızlık nedeni. Ayrıntılar yalnızca log içindir; Discord'a
 /// gösterilecek metin çağıran tarafta türden seçilir.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AiError {
     /// Süreç genelindeki eşzamanlı istek sınırı dolu.
+    #[error("AI istek sınırı dolu")]
     Busy,
     /// Model adı geçersiz ya da çok uzun.
+    #[error("geçersiz model: {0}")]
     InvalidModel(String),
     /// Bağlantı kurulamadı veya yanıt okunamadı.
+    #[error("AI bağlantı hatası: {0}")]
     Network(String),
     /// İstek zaman aşımına uğradı (istemci ya da HTTP 408).
+    #[error("AI isteği zaman aşımına uğradı")]
     Timeout,
     /// HTTP 429 / `rate_limit_exceeded`.
+    #[error("AI hız sınırı (429): {0}")]
     RateLimited(String),
     /// HTTP 401: anahtar geçersiz veya devre dışı.
-    /// HTTP 401: anahtar geçersiz veya devre dışı.
+    #[error("AI kimlik hatası (401): {0}")]
     Auth(String),
     /// HTTP 403: moderasyon, guardrail veya yetki engeli.
+    #[error("AI isteği engelledi (403): {0}")]
     Blocked(String),
     /// HTTP 400: geçersiz istek (ör. desteklenmeyen parametre).
+    #[error("AI geçersiz istek (400): {0}")]
     BadRequest(String),
     /// HTTP 404: model bulunamadı ya da hesap erişemiyor.
+    #[error("AI modeli bulunamadı (404): {0}")]
     NoProvider(String),
     /// HTTP 502/503 ve diğer 5xx: model kapalı ya da uygun sağlayıcı yok.
+    #[error("AI modeli kullanılamıyor: {0}")]
     Unavailable(String),
     /// Model bütçeyi düşünmeye harcadı: `finish_reason: "length"` ve boş içerik.
+    #[error("model token bütçesini düşünmeye harcadı (finish_reason: length, içerik boş)")]
     Truncated,
     /// Başarılı yanıt geldi ama metin içermiyor.
+    #[error("AI'dan boş yanıt döndü")]
     Empty,
     /// Yanıt ayrıştırılamadı ya da boyut sınırını aştı.
+    #[error("AI yanıtı okunamadı: {0}")]
     Malformed(String),
 }
 
@@ -118,31 +129,6 @@ impl AiError {
         }
     }
 }
-
-impl fmt::Display for AiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AiError::Busy => write!(f, "AI istek sınırı dolu"),
-            AiError::InvalidModel(detail) => write!(f, "geçersiz model: {detail}"),
-            AiError::Network(detail) => write!(f, "AI bağlantı hatası: {detail}"),
-            AiError::Timeout => write!(f, "AI isteği zaman aşımına uğradı"),
-            AiError::RateLimited(detail) => write!(f, "AI hız sınırı (429): {detail}"),
-            AiError::Auth(detail) => write!(f, "AI kimlik hatası (401): {detail}"),
-            AiError::Blocked(detail) => write!(f, "AI isteği engelledi (403): {detail}"),
-            AiError::BadRequest(detail) => write!(f, "AI geçersiz istek (400): {detail}"),
-            AiError::NoProvider(detail) => write!(f, "AI modeli bulunamadı (404): {detail}"),
-            AiError::Unavailable(detail) => write!(f, "AI modeli kullanılamıyor: {detail}"),
-            AiError::Truncated => write!(
-                f,
-                "model token bütçesini düşünmeye harcadı (finish_reason: length, içerik boş)"
-            ),
-            AiError::Empty => write!(f, "AI'dan boş yanıt döndü"),
-            AiError::Malformed(detail) => write!(f, "AI yanıtı okunamadı: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for AiError {}
 
 // ─── İstek ────────────────────────────────────────────────────────────────────
 
