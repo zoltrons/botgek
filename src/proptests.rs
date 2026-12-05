@@ -161,6 +161,11 @@ proptest! {
             prop_assert!(parsed.is_spoiler, "spoiler leaked for: {}", wrapped);
             prop_assert_eq!(&parsed.original_url, &expected.original_url);
         }
+        // Inline code `||` before a hidden link must not cancel its spoiler flag
+        let after_code = format!("`||` ||{url}||");
+        let parsed_code = parse_message(&after_code).unwrap();
+        prop_assert!(parsed_code.is_spoiler, "inline code cancelled spoiler: {}", after_code);
+
         // Plain URL placed between two separate spoilers must NOT be treated as a spoiler
         let between = format!("||ilk|| {url} ||ikinci||");
         let parsed_between = parse_message(&between).unwrap();
@@ -519,7 +524,7 @@ proptest! {
 }
 
 #[test]
-fn migrate_legacy_role_filter_covers_all_platforms_including_shop() {
+fn migrate_legacy_role_filter_preserves_existing_shop_filters() {
     let mut settings = AppSettings {
         role_filter: Some(RoleFilterSettings {
             mode: FilterMode::Allowlist,
@@ -527,9 +532,21 @@ fn migrate_legacy_role_filter_covers_all_platforms_including_shop() {
         }),
         ..AppSettings::default()
     };
+    settings.role_filters.amazon = RoleFilterSettings {
+        mode: FilterMode::Allowlist,
+        roles: vec!["7".into()],
+    };
     settings.migrate_legacy_role_filter();
     assert_eq!(settings.role_filters.twitter.roles, vec!["42"]);
-    assert_eq!(settings.role_filters.amazon.roles, vec!["42"]);
+    assert_eq!(settings.role_filters.amazon.roles, vec!["7"]);
     assert_eq!(settings.role_filters.trendyol.roles, vec!["42"]);
     assert_eq!(settings.role_filters.hepsiburada.roles, vec!["42"]);
+}
+
+#[test]
+fn http_host_classify_strips_userinfo_before_port() {
+    assert_eq!(
+        HttpHost::classify("https://user:pass@api.spotify.com/v1/tracks"),
+        HttpHost::Spotify
+    );
 }

@@ -593,10 +593,16 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             }
             _ => body.join("\n\n"),
         };
-        children.insert(body_pos, text(spoiler_wrap(&joined, hidden)));
-        quote_start += 1;
-        if let Some(row) = read_more {
-            children.insert(body_pos + 1, row);
+        let wrapped = spoiler_wrap(&joined, hidden);
+        if !wrapped.is_empty() {
+            children.insert(body_pos, text(wrapped));
+            quote_start += 1;
+            if let Some(row) = read_more {
+                children.insert(body_pos + 1, row);
+                quote_start += 1;
+            }
+        } else if let Some(row) = read_more {
+            children.insert(body_pos, row);
             quote_start += 1;
         }
     }
@@ -1242,11 +1248,25 @@ fn truncate_display(content: &str, max: usize) -> String {
         .strip_prefix("||")
         .and_then(|rest| rest.strip_suffix("||"))
     {
-        // Yalnızca tek bir dış spoiler bloğunda kapanışı koru (`||a|| mid ||b||` bozulmasın).
+        // Tek bir dış spoiler bloğunda kapanışı koru.
         Some(inner) if !inner.contains("||") && max >= 5 && content.chars().count() > max => {
             format!("||{}||", truncate_chars(inner, max - 4))
         }
-        _ => truncate_chars(content, max),
+        _ => {
+            let out = truncate_chars(content, max);
+            // Çoklu spoiler içeren metinde kesim açık bir `||` bloğunun ortasına düştüyse
+            // kapanışı yeniden ekle ki gizli metin açıkta kalmasın.
+            if !out.matches("||").count().is_multiple_of(2) && max >= 3 {
+                let mut closed = truncate_chars(content, max - 2);
+                if closed.matches("||").count().is_multiple_of(2) {
+                    return closed;
+                }
+                closed.push_str("||");
+                closed
+            } else {
+                out
+            }
+        }
     }
 }
 

@@ -8,13 +8,32 @@
 use super::unescape_html;
 
 /// HTML'in `<head>...</head>` bölümünü döndürür; `</head>` yoksa tüm metni döndürür.
-/// `<script>...</script>` içindeki sahte `</head>` metinlerini atlar.
+/// `<!-- ... -->` yorumları ve `<script>...</script>` blokları içindeki sahte `</head>`
+/// metinlerini atlar.
 fn head_slice(html: &str) -> &str {
     let bytes = html.as_bytes();
     let mut pos = 0;
     while let Some(rel) = memchr::memchr(b'<', &bytes[pos..]) {
         let start = pos + rel;
         let rest = &bytes[start + 1..];
+        if rest.starts_with(b"!--") {
+            // HTML yorumunu `-->` sonuna kadar atla.
+            let mut c = start + 4;
+            let mut closed = false;
+            while let Some(crel) = memchr::memchr(b'-', &bytes[c..]) {
+                let cstart = c + crel;
+                if bytes[cstart..].starts_with(b"-->") {
+                    pos = cstart + 3;
+                    closed = true;
+                    break;
+                }
+                c = cstart + 1;
+            }
+            if !closed {
+                return html;
+            }
+            continue;
+        }
         if rest.len() >= 7
             && rest[..6].eq_ignore_ascii_case(b"script")
             && (rest[6] == b'>' || rest[6].is_ascii_whitespace())
@@ -53,8 +72,8 @@ fn head_slice(html: &str) -> &str {
     html
 }
 
-/// `<meta ...>` etiketlerini `memchr` ile tek geçişte, tırnak içindeki `>` karakterlerini
-/// atlayarak ve bozuk tırnağın sonraki `<` etiketini yutmasını engelleyerek üretir.
+/// `<meta ...>` etiketlerini `memchr` ile tek geçişte, tırnak içindeki `>` ve `<` karakterlerini
+/// atlayarak ve bozuk (kapanmayan) tırnağın sonraki etiketi yutmasını engelleyerek üretir.
 pub(super) struct MetaTagIter<'a> {
     html: &'a str,
     pos: usize,
@@ -65,6 +84,25 @@ pub(super) fn iter_meta_tags(html: &str) -> MetaTagIter<'_> {
         html: head_slice(html),
         pos: 0,
     }
+}
+
+/// `slice` içinde kapanış tırnağı `q` sonraki bir `<meta` etiketinden önce geliyorsa konumunu döner.
+fn find_closing_quote(slice: &[u8], q: u8) -> Option<usize> {
+    let close = memchr::memchr(q, slice)?;
+    // Kapanış tırnağından önce başka bir `<meta` (veya yeni satırda `<`) başlıyorsa bu tırnak bozuktur.
+    let mut p = 0;
+    while let Some(rel) = memchr::memchr(b'<', &slice[p..close]) {
+        let lt = p + rel;
+        let after = &slice[lt + 1..close];
+        if after.len() >= 5
+            && after[..4].eq_ignore_ascii_case(b"meta")
+            && after[4].is_ascii_whitespace()
+        {
+            return None;
+        }
+        p = lt + 1;
+    }
+    Some(close)
 }
 
 impl<'a> Iterator for MetaTagIter<'a> {
@@ -83,19 +121,16 @@ impl<'a> Iterator for MetaTagIter<'a> {
                 continue;
             }
             let mut i = start + 6;
-            let mut quote: Option<u8> = None;
             let mut end = None;
             while i < bytes.len() {
                 let b = bytes[i];
-                if let Some(q) = quote {
-                    if b == q {
-                        quote = None;
-                    } else if b == b'<' {
-                        // Bozuk tırnak sonraki etiketi yutmasın.
-                        break;
+                if b == b'"' || b == b'\'' {
+                    // Kapanan tırnak içindeki `<` ve `>` karakterleri değerin parçasıdır;
+                    // kapanmayan (bozuk) tırnak ise düz karakter sayılır ve sonraki etiketi yutmaz.
+                    if let Some(close) = find_closing_quote(&bytes[i + 1..], b) {
+                        i += close + 2;
+                        continue;
                     }
-                } else if b == b'"' || b == b'\'' {
-                    quote = Some(b);
                 } else if b == b'>' {
                     end = Some(i + 1);
                     break;
@@ -381,11 +416,9 @@ mod tests {
     fn script_mentioning_head_close_does_not_truncate_head_meta_tags() {
         let html = r#"<html><head>
             <script>const x = "</head>";</script>
-            <meta property="og:title" content="Gerçek Başlık">
+            <!-- </head> -->
+            <meta property="og:title" content="Price < 10">
         </head><body></body></html>"#;
-        assert_eq!(
-            parse_open_graph(html).title.as_deref(),
-            Some("Gerçek Başlık")
-        );
+        assert_eq!(parse_open_graph(html).title.as_deref(), Some("Price < 10"));
     }
 }

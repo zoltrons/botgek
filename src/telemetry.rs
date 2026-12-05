@@ -530,10 +530,12 @@ impl HttpHost {
 
     pub fn classify(url: &str) -> Self {
         let after_scheme = url.find("://").map_or(url, |i| &url[i + 3..]);
-        let host_raw = after_scheme
-            .split(['/', '?', '#', ':'])
+        let authority = after_scheme
+            .split(['/', '?', '#'])
             .next()
             .unwrap_or(after_scheme);
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let host_raw = host_port.split(':').next().unwrap_or(host_port);
         let mut buf = [0u8; 128];
         let host: &str = if host_raw.len() <= buf.len() {
             for (dst, &src) in buf[..host_raw.len()].iter_mut().zip(host_raw.as_bytes()) {

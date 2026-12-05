@@ -1001,24 +1001,31 @@ impl AppSettings {
             return;
         }
 
-        self.role_filters.twitter = legacy.clone();
-        self.role_filters.tiktok = legacy.clone();
-        self.role_filters.instagram = legacy.clone();
-        self.role_filters.reddit = legacy.clone();
-        self.role_filters.bluesky = legacy.clone();
-        self.role_filters.spotify = legacy.clone();
-        self.role_filters.twitch = legacy.clone();
-        self.role_filters.xbox = legacy.clone();
-        self.role_filters.pixiv = legacy.clone();
-        self.role_filters.tumblr = legacy.clone();
-        self.role_filters.facebook = legacy.clone();
-        self.role_filters.youtube = legacy.clone();
-        self.role_filters.letterboxd = legacy.clone();
-        self.role_filters.miniflux = legacy.clone();
-        self.role_filters.amazon = legacy.clone();
-        self.role_filters.trendyol = legacy.clone();
-        self.role_filters.hepsiburada = legacy.clone();
-        self.role_filters.ai_chat = legacy;
+        let targets = [
+            &mut self.role_filters.twitter,
+            &mut self.role_filters.tiktok,
+            &mut self.role_filters.instagram,
+            &mut self.role_filters.reddit,
+            &mut self.role_filters.bluesky,
+            &mut self.role_filters.spotify,
+            &mut self.role_filters.twitch,
+            &mut self.role_filters.xbox,
+            &mut self.role_filters.pixiv,
+            &mut self.role_filters.tumblr,
+            &mut self.role_filters.facebook,
+            &mut self.role_filters.youtube,
+            &mut self.role_filters.letterboxd,
+            &mut self.role_filters.miniflux,
+            &mut self.role_filters.amazon,
+            &mut self.role_filters.trendyol,
+            &mut self.role_filters.hepsiburada,
+            &mut self.role_filters.ai_chat,
+        ];
+        for target in targets {
+            if target.mode == FilterMode::Disabled && target.roles.is_empty() {
+                *target = legacy.clone();
+            }
+        }
     }
 }
 

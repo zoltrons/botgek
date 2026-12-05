@@ -83,13 +83,19 @@ impl Auth {
         let mut failures = self.failures.lock().await;
         if failures.len() >= MAX_TRACKED_ADDRESSES && !failures.contains_key(&ip) {
             failures.retain(|_, (started, _)| started.elapsed() < FAILURE_WINDOW);
-            if failures.len() >= MAX_TRACKED_ADDRESSES
-                && let Some(oldest) = failures
+            if failures.len() >= MAX_TRACKED_ADDRESSES {
+                // Aktif kilitleri (count >= FAILURES_PER_WINDOW) asla düşürme; yalnızca kilitlenmemiş
+                // en eski girdiyi çıkar. Tüm tablo aktif kilitlerle doluysa tablo sınırlı kalır.
+                if let Some(oldest) = failures
                     .iter()
+                    .filter(|(_, (_, count))| *count < FAILURES_PER_WINDOW)
                     .min_by_key(|(_, (started, _))| *started)
                     .map(|(k, _)| *k)
-            {
-                failures.remove(&oldest);
+                {
+                    failures.remove(&oldest);
+                } else {
+                    return;
+                }
             }
         }
         let entry = failures.entry(ip).or_insert((Instant::now(), 0));
@@ -383,8 +389,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failure_table_saturation_does_not_fail_open() {
+    async fn failure_table_saturation_does_not_fail_open_or_evict_live_lockouts() {
         let auth = Auth::new("a".repeat(32), false, None).unwrap();
+        let locked_first: IpAddr = "198.51.100.1".parse().unwrap();
+        for _ in 0..FAILURES_PER_WINDOW {
+            auth.record_failure(locked_first).await;
+        }
+        assert!(auth.locked_out(locked_first).await);
+
         for i in 0..MAX_TRACKED_ADDRESSES {
             let ip = IpAddr::V4(std::net::Ipv4Addr::new(
                 10,
@@ -399,6 +411,7 @@ mod tests {
             auth.record_failure(attacker).await;
         }
         assert!(auth.locked_out(attacker).await);
+        assert!(auth.locked_out(locked_first).await);
     }
 
     #[test]

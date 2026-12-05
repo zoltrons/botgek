@@ -524,6 +524,43 @@ fn extract_user_comment_span(
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// Satır içi / blok kod (`...` veya ` ```...``` `) dışındaki `||` ayırıcılarını sayar.
+fn count_spoiler_pipes(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut count = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            i += ticks;
+            let mut j = i;
+            let mut closed = false;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
+                    if run == ticks {
+                        i = j + run;
+                        closed = true;
+                        break;
+                    }
+                    j += run;
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                continue;
+            }
+        } else if bytes[i..].starts_with(b"||") {
+            count += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
 /// Bağlantının `||...||` spoiler işaretleriyle çevrili olup olmadığını tespit eder.
 ///
 /// İki durumu da yakalar:
@@ -539,9 +576,9 @@ fn detect_spoiler_span(
         start -= 1;
         end += 1;
     }
-    // Bağlantı yalnızca öncesinde tek sayıda `||` ve sonrasında `||` varsa spoiler içindedir;
-    // aksi halde `||a|| url ||b||` gibi iki ayrı spoiler arasındaki düz link yanlış işaretlenirdi.
-    let pipes_before = raw_content[..start].matches("||").count();
+    // Bağlantı yalnızca öncesinde (kod blokları dışında) tek sayıda `||` ve sonrasında `||`
+    // varsa spoiler içindedir; `||a|| url ||b||` yanlış işaretlenmez, `` `||` ||url|| `` ise yakalanır.
+    let pipes_before = count_spoiler_pipes(&raw_content[..start]);
     if pipes_before.is_multiple_of(2) {
         return (false, start, end);
     }
@@ -552,7 +589,7 @@ fn detect_spoiler_span(
         let new_end = raw_content.len() - after.len() + 2;
         return (true, new_start, new_end);
     }
-    if raw_content[end..].contains("||") {
+    if count_spoiler_pipes(&raw_content[end..]) > 0 {
         return (true, start, end);
     }
     (false, start, end)
