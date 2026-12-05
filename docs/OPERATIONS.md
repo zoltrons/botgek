@@ -74,6 +74,7 @@ Geri yüklemede güncel ayar dosyasını `BOTGEK_SETTINGS_PATH` ile gösterilen 
 | `GET /api/health` | Yok | Public liveness; yalnızca HTTP sunucusunun ayakta olduğunu söyler. `OK` döner. |
 | `GET /api/ready` | Yok | Discord bağlantısını ve kalıcı SQLite erişimini kontrol eder; bozuk durumda `503`. Gövde yalnızca iki boolean içerir. |
 | `GET /api/metrics` | Gerekir | Platform bazlı native başarı/hata, kümülatif gecikme histogramı, cache-hit ve kapasite aşımı; ayrıca Discord REST rota/status/429/retry, dönüşüm fazları, upstream hostları, önbellek, SQLite, gateway ve süreç/kaynak metrikleri. MCP `bot_diagnostics` bölüm bazında okur. Süreç yeniden başlayınca sıfırlanır; kullanıcı/veri/token içermez. |
+| `GET /api/logs` | Gerekir | Bellek içi log halkasının en yeni 200 `info` ve üstü girdisi; panelde "Son olaylar". Gönderi URL'leri içerebilir. |
 | `POST /mcp` | `MCP_TOKEN` (Bearer) | Geliştirme/teşhis MCP endpoint'i; token boşsa `503`. Ayrıntılar: [MCP.md](MCP.md). |
 
 `/api/health` tek başına botun Discord'a bağlı olduğunu kanıtlamaz; orkestrasyon readiness için

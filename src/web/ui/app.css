@@ -718,3 +718,10 @@ body {
     /* Anahtar görseli aynı kalır; dokunma alanı büyür (mutlak konum düzeni etkilemez). */
     .switch input { inset: -10px -6px; width: auto; height: auto; }
 }
+
+/* Son olaylar: log satırları; uzun URL'ler satırı taşırmasın. */
+.log-list { list-style: none; margin: 0; padding: 0; font-size: 11.5px; }
+.log-list li { display: grid; grid-template-columns: 9ch 6ch 1fr; gap: 10px; padding: 5px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.log-list li[data-level="warn"] .log-level { color: var(--signal); }
+.log-list li[data-level="error"] .log-level { color: var(--alert); }
+.log-list .log-time, .log-list .log-level { color: var(--ink-faint); }

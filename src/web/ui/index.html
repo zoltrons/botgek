@@ -53,6 +53,11 @@
             <span class="rail-label">Motor</span>
             <span class="rail-count mono" id="nav-count-engine">—</span>
         </a>
+        <a class="rail-link" href="#sec-logs" data-nav="sec-logs">
+            <span class="rail-num mono">05</span>
+            <span class="rail-label">Son olaylar</span>
+            <span class="rail-count mono" id="nav-count-logs">—</span>
+        </a>
     </nav>
 
     <div class="rail-block">
@@ -525,6 +530,22 @@
             <div class="manual-item"><dt>Kullanıcı metni</dt><dd>Kullanıcının linkle yazdığı metin modern kartta kartın üstünde, kullanıcı mesajı gibi durur; kart içine alınmaz. Kart üretilemezse <b>klasik embed yedeği yoktur</b>: hata log'lanır ve dönülür.</dd></div>
         </dl>
     </details>
+</section>
+
+<section class="sheet" id="sec-logs" aria-labelledby="h-logs">
+    <header class="sheet-head">
+        <p class="sheet-num mono" aria-hidden="true">05</p>
+        <div class="sheet-title">
+            <h2 class="sheet-h" id="h-logs">Son olaylar</h2>
+            <p class="sheet-lede">Botun bellekteki son log satırları (en yeni üstte). Bir bağlantı neden dönüşmediyse sebebi genellikle burada görünür. Kapsamdan bağımsızdır; yeniden başlatınca sıfırlanır.</p>
+        </div>
+        <div class="sheet-scope">
+            <label class="tile-hint"><input type="checkbox" id="logs-warn-only" checked> yalnızca uyarı ve hatalar</label>
+            <button class="btn btn-quiet btn-xs" type="button" id="logs-refresh">yenile</button>
+        </div>
+    </header>
+    <p class="chips-empty" id="logs-empty">yükleniyor…</p>
+    <ol class="log-list mono" id="logs-list"></ol>
 </section>
 
 <footer class="foot mono">

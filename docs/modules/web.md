@@ -30,6 +30,7 @@ Oturum gerektirir:
 | `GET /api/info` | Sürüm ve port bilgisi. |
 | `GET /api/discord/roles`, `/api/discord/channels` | Sunucu rolleri ve kanalları (Discord önbelleğinden). |
 | `GET /api/metrics` | Telemetri anlık görüntüsü. |
+| `GET /api/logs` | Bellek içi log halkasının en yeni 200 `info`+ girdisi; panelin "Son olaylar" bölümü okur. |
 | `POST /api/auth/logout` | Oturumu kapatır. |
 
 `/mcp` aynı router içinde, kendi Bearer kimlik doğrulamasıyla gelir.

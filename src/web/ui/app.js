@@ -1510,6 +1510,41 @@ async function checkHealth() {
     }
 }
 
+/* Son olaylar: metin `textContent` ile yazılır (log satırı kullanıcı içeriği/URL taşıyabilir). */
+async function loadLogs() {
+    const list = $('logs-list');
+    const empty = $('logs-empty');
+    if (!list || !empty) return;
+    const warnOnly = $('logs-warn-only') && $('logs-warn-only').checked;
+    try {
+        const res = await apiFetch('/api/logs');
+        if (!res.ok) throw new Error(String(res.status));
+        const entries = (await res.json()).filter(e => !warnOnly || e.level === 'warn' || e.level === 'error');
+        list.replaceChildren(...entries.map(entry => {
+            const item = document.createElement('li');
+            item.dataset.level = entry.level;
+            const time = document.createElement('span');
+            time.className = 'log-time';
+            time.textContent = new Date(entry.at_ms).toLocaleTimeString('tr-TR');
+            const level = document.createElement('span');
+            level.className = 'log-level';
+            level.textContent = entry.level;
+            const message = document.createElement('span');
+            const fields = Object.entries(entry.fields || {}).map(([k, v]) => k + '=' + v).join(' ');
+            message.textContent = entry.message + (fields ? ' · ' + fields : '');
+            item.append(time, level, message);
+            return item;
+        }));
+        empty.textContent = 'kayıt yok';
+        empty.hidden = entries.length > 0;
+        if ($('nav-count-logs')) $('nav-count-logs').textContent = String(entries.length);
+    } catch (err) {
+        list.replaceChildren();
+        empty.hidden = false;
+        empty.textContent = 'loglar alınamadı';
+    }
+}
+
 /* Birincil düğmenin özgün etiketi bir kez yakalanır: art arda kayıtlar ("Kaydediliyor…" /
    "Kaydedildi") geçici etiketi kalıcı etiket sanmasın. */
 let saveButtonLabel = null;
@@ -1959,6 +1994,9 @@ async function boot() {
     fetchDiscordRoles();
     fetchDiscordChannels();
     checkHealth();
+    loadLogs();
+    if ($('logs-refresh')) $('logs-refresh').addEventListener('click', loadLogs);
+    if ($('logs-warn-only')) $('logs-warn-only').addEventListener('change', loadLogs);
 }
 
 if (document.readyState === 'loading') {

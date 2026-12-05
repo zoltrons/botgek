@@ -237,6 +237,7 @@ fn build_router(state: WebState) -> Router {
         .route("/api/discord/channels", get(get_discord_channels))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/metrics", get(metrics))
+        .route("/api/logs", get(recent_logs))
         .route_layer(from_fn_with_state(state.auth.clone(), auth::require_login))
         .route("/login", get(auth::page))
         .route("/login.js", get(auth::script))
@@ -360,6 +361,12 @@ async fn readiness() -> impl IntoResponse {
 
 async fn metrics() -> impl IntoResponse {
     Json(crate::telemetry::snapshot())
+}
+
+/// Paneldeki "son olaylar" listesi: bellek içi halkanın en yeni `info` ve üstü girdileri.
+/// Loglar gönderi URL'leri içerebilir; uç yalnızca giriş yapmış yöneticiye açıktır.
+async fn recent_logs() -> impl IntoResponse {
+    Json(crate::logs::recent(200, "info"))
 }
 
 /// Ayarların içerik revizyonu (`ETag` biçiminde, tırnaklı).
@@ -802,6 +809,7 @@ mod tests {
             "/api/auth/logout",
             "/api/ready",
             "/api/metrics",
+            "/api/logs",
         ]
         .iter()
         .map(|path| (*path).to_string())
@@ -1294,6 +1302,19 @@ mod tests {
                 .unwrap()
                 .status(),
             StatusCode::OK
+        );
+        // Son olaylar: girişli istemciye dizi döner, girişsiz istemci reddedilir.
+        let logs = client.get(format!("{base}/api/logs")).send().await.unwrap();
+        assert_eq!(logs.status(), StatusCode::OK);
+        assert!(logs.json::<serde_json::Value>().await.unwrap().is_array());
+        assert_eq!(
+            reqwest::Client::new()
+                .get(format!("{base}/api/logs"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
         );
         let first = client
             .post(format!("{base}/api/settings"))
