@@ -35,8 +35,11 @@ Akış (`acquire`, `first_data`):
 2. Çeviri açıksa dil ekli FxTwitter ucu (`/tr` gibi) düz yanıtla paralel istenir.
 3. FxTwitter `PRIMARY_PATIENCE` (800 ms) içinde yanıt vermez ya da hata verirse syndication verisi kullanılır
    ve sonuç önbelleğe yazılmaz.
-4. Yabancı dilli gönderide çeviri için `TRANSLATION_BUDGET` (1,2 sn) beklenir. Dolarsa kart orijinal metinle
-   gider. İngilizce ve Türkçe gönderiler varsayılan akışta çevrilmez, `/dönüştür` İngilizceyi de çevirir.
+4. Yabancı dilli gönderide çeviri için `TRANSLATION_BUDGET` (1,2 sn) beklenir. Dolarsa (ya da FxTwitter
+   Grok çevirisi döndürmezse) kart gecikmeden orijinal metinle gider; ardından arka planda (`enrich`,
+   `ENRICH_TIMEOUT` 4 sn) FxTwitter ve vxTwitter'ın dil ekli uçları paralel denenir ve çeviri gelirse
+   kart yerinde güncellenir. İngilizce ve Türkçe gönderiler varsayılan akışta çevrilmez, `/dönüştür`
+   İngilizceyi de çevirir.
 5. İlk veri 3 sn içinde gelmezse (`FETCH_FIRST_DATA_BUDGET`) vazgeçilir ve orijinal mesaj korunur.
 6. Gönderide medya yoksa ve dış bir bağlantı varsa bağlantı önizlemesi eklenir. Süre `LINK_PREVIEW_TIMEOUT`
    (500 ms), başlık 180, açıklama 400 karakter. İstek `safe_http` üzerinden gider

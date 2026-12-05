@@ -315,10 +315,15 @@ pub async fn fetch(
 }
 
 /// Kart gönderildikten sonra çözülen ek veri: iplik konumu (`🧵 2/4`), yanıtlanan X gönderisinin
-/// metni ve Reddit dış bağlantısının başlığı. Bu istekler (~1 sn) kartın kritik yolunda değildir; eklenecek bir şey yoksa `None`.
-pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<BuiltinPost> {
+/// metni, ilk bütçeye yetişmeyen X çevirisi ve Reddit dış bağlantısının başlığı. Bu istekler (~1 sn)
+/// kartın kritik yolunda değildir; eklenecek bir şey yoksa `None`.
+pub async fn enrich(
+    client: &reqwest::Client,
+    post: &BuiltinPost,
+    engine: &EngineSettings,
+) -> Option<BuiltinPost> {
     match post.platform {
-        Platform::Twitter => twitter::enrich(client, post).await,
+        Platform::Twitter => twitter::enrich(client, post, engine).await,
         Platform::Bluesky => bluesky::enrich(client, post).await,
         Platform::Reddit => reddit::enrich(post).await,
         _ => None,
@@ -326,9 +331,9 @@ pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<Buil
 }
 
 /// Gönderinin kart gönderildikten sonra tamamlanacak verisi var mı?
-fn wants_enrichment(post: &BuiltinPost) -> bool {
+fn wants_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     match post.platform {
-        Platform::Twitter => twitter::needs_enrichment(post),
+        Platform::Twitter => twitter::needs_enrichment(post, engine),
         Platform::Bluesky => post.thread_lookup,
         Platform::Reddit => reddit::needs_enrichment(post),
         _ => false,
@@ -1507,9 +1512,9 @@ pub async fn handle(
         Ok((message_id, via)) => {
             let in_interaction = matches!(via, SentVia::Interaction { .. });
             let impersonated = matches!(via, SentVia::Webhook);
-            // Ek veri (iplik konumu, yanıtlanan gönderi) kartı geciktirmeden sonradan eklenir. Dosya
-            // ekli kartlar düzenlenmez: düzenleme ekleri yeniden yüklemek zorunda kalırdı.
-            if wants_enrichment(&source) && resolved.attachments.is_empty() {
+            // Ek veri (iplik konumu, yanıtlanan gönderi, geç gelen çeviri) kartı geciktirmeden sonradan
+            // eklenir. Dosya ekli kartlar düzenlenmez: düzenleme ekleri yeniden yüklemek zorunda kalırdı.
+            if wants_enrichment(&source, engine) && resolved.attachments.is_empty() {
                 spawn_enrichment(Enrichment {
                     ctx: ctx.clone(),
                     client: client.clone(),
@@ -1518,11 +1523,10 @@ pub async fn handle(
                     parsed: parsed.clone(),
                     cache_key: post_cache_key(parsed, engine),
                     source: source.clone(),
-                    sensitive_mode: engine.sensitive_mode,
+                    engine: engine.clone(),
                     channel_nsfw,
                     options: options.clone(),
                     resolved: resolved.clone(),
-                    emojis: engine.emojis.clone(),
                     message_id,
                     via,
                 });
@@ -1697,11 +1701,10 @@ struct Enrichment {
     parsed: ParsedPost,
     cache_key: String,
     source: std::sync::Arc<BuiltinPost>,
-    sensitive_mode: crate::settings::SensitiveMode,
+    engine: EngineSettings,
     channel_nsfw: Option<bool>,
     options: render::RenderOptions,
     resolved: render::ResolvedMedia,
-    emojis: EmojiSettings,
     message_id: MessageId,
     via: SentVia,
 }
@@ -1710,7 +1713,7 @@ struct Enrichment {
 /// bozmaz: kart ilk gönderildiği hâliyle kalır.
 fn spawn_enrichment(job: Enrichment) {
     tokio::spawn(async move {
-        let Some(enriched) = enrich(&job.client, &job.source).await else {
+        let Some(enriched) = enrich(&job.client, &job.source, &job.engine).await else {
             return;
         };
         let changed = card_changed(&job.source, &enriched);
@@ -1729,7 +1732,7 @@ fn spawn_enrichment(job: Enrichment) {
         let post = render::apply_visibility(
             &enriched,
             job.parsed.is_spoiler,
-            job.sensitive_mode,
+            job.engine.sensitive_mode,
             job.channel_nsfw,
         );
         let sender = match job.via {
@@ -1742,7 +1745,7 @@ fn spawn_enrichment(job: Enrichment) {
             &post,
             &job.options,
             &job.resolved,
-            &job.emojis,
+            &job.engine.emojis,
             None,
             sender,
         );
@@ -1762,6 +1765,9 @@ fn card_changed(before: &BuiltinPost, after: &BuiltinPost) -> bool {
     after.reply_to != before.reply_to
         || after.thread_position != before.thread_position
         || after.link_preview != before.link_preview
+        || after.translation != before.translation
+        || after.text != before.text
+        || after.quote != before.quote
 }
 
 /// Gönderilmiş kartı geldiği yoldan yerinde düzenler.
@@ -1885,8 +1891,8 @@ pub async fn regenerate(
         resolve_channel_nsfw(ctx, &msg)
     );
     let post = post.map_err(|err| format!("Gönderi verisi alınamadı: {err}"))?;
-    // Yenileme beklenerek yapılır: ek veri (iplik konumu, yanıtlanan gönderi) doğrudan karta girer.
-    let post = match enrich(client, &post).await {
+    // Yenileme beklenerek yapılır: ek veri (iplik konumu, yanıtlanan gönderi, eksik çeviri) doğrudan karta girer.
+    let post = match enrich(client, &post, engine).await {
         Some(enriched) => std::sync::Arc::new(enriched),
         None => post,
     };
@@ -2361,6 +2367,14 @@ mod message_tests {
         after.reply_to = Some(Box::new(parent));
         assert!(card_changed(&before, &after));
         assert!(!card_changed(&before, &before));
+
+        // Geç gelen çeviri kartı güncelleme nedeni sayılır.
+        let mut translated = post.clone();
+        translated.text = "çevrilmiş metin".into();
+        translated.translation = Some(Translation {
+            source: Some("ja".into()),
+        });
+        assert!(card_changed(&post, &translated));
     }
 
     #[test]

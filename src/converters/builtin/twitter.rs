@@ -453,10 +453,15 @@ async fn thread_position(client: &reqwest::Client, id: &str) -> Result<Option<(u
     ))
 }
 
-/// Kart gönderildikten sonra çözülen ek veri: iplik konumu ve yanıtlanan gönderinin metni (kaynak
-/// yalnızca kullanıcı adı ve kimliği verir). İkisi paralel çekilir; eklenecek bir şey yoksa `None`.
-pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<BuiltinPost> {
-    if !needs_enrichment(post) {
+/// Kart gönderildikten sonra çözülen ek veri: iplik konumu, yanıtlanan gönderinin metni (kaynak
+/// yalnızca kullanıcı adı ve kimliği verir) ve ilk bütçede (`TRANSLATION_BUDGET`) yetişmeyen ya da
+/// FxTwitter'dan dönmeyen çeviri. Hepsi paralel çekilir; eklenecek bir şey yoksa `None`.
+pub async fn enrich(
+    client: &reqwest::Client,
+    post: &BuiltinPost,
+    engine: &EngineSettings,
+) -> Option<BuiltinPost> {
+    if !needs_enrichment(post, engine) {
         return None;
     }
     let parent_id = post
@@ -465,7 +470,8 @@ pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<Buil
         .filter(|parent| parent_missing(parent))
         .and_then(|parent| extract_tweet_id(&parent.url));
     let id = extract_tweet_id(&post.url)?;
-    let (parent, position) = tokio::join!(
+    let wants_translation = translation_missing(post, engine);
+    let (parent, position, translated) = tokio::join!(
         async {
             match &parent_id {
                 Some(parent_id) => parent_post(client, parent_id).await,
@@ -477,9 +483,16 @@ pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<Buil
                 true => Some(thread_position(client, &id).await),
                 false => None,
             }
+        },
+        async {
+            if wants_translation {
+                late_translation(client, post, &id, engine).await
+            } else {
+                None
+            }
         }
     );
-    let mut enriched = post.clone();
+    let mut enriched = translated.unwrap_or_else(|| post.clone());
     if let Some(parent) = parent {
         enriched.reply_to = Some(Box::new(parent));
     }
@@ -491,9 +504,146 @@ pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<Buil
     Some(enriched)
 }
 
-/// Kart gönderildikten sonra tamamlanacak veri var mı (iplik konumu ya da yanıtlanan gönderinin metni)?
-pub fn needs_enrichment(post: &BuiltinPost) -> bool {
-    post.thread_lookup || post.reply_to.as_deref().is_some_and(parent_missing)
+/// Kart gönderildikten sonra tamamlanacak veri var mı (iplik konumu, yanıtlanan gönderinin metni
+/// ya da eksik çeviri)?
+pub fn needs_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
+    post.thread_lookup
+        || post.reply_to.as_deref().is_some_and(parent_missing)
+        || translation_missing(post, engine)
+}
+
+/// Kart gönderildikten sonra eksik çeviriyi arka planda çeker: FxTwitter ve vxTwitter'ın dil ekli
+/// uçları paralel denenir; eksik çeviriyi tamamlayan ilk yanıt kullanılır.
+async fn late_translation(
+    client: &reqwest::Client,
+    post: &BuiltinPost,
+    id: &str,
+    engine: &EngineSettings,
+) -> Option<BuiltinPost> {
+    let target = engine.translation_target.as_str();
+    let fx = from_fxtwitter(
+        client,
+        &post.url,
+        id,
+        Some(target),
+        target,
+        u64::MAX,
+        engine.translate_english,
+    );
+    let vx = from_vxtwitter(
+        client,
+        &post.url,
+        id,
+        Some(target),
+        target,
+        engine.translate_english,
+    );
+    resolve_late_translation(post, engine, fx, vx, ENRICH_TIMEOUT).await
+}
+
+/// İki çeviri kaynağını (`fx` ve `vx`) paralel yarıştırır; ağdan bağımsızdır.
+///
+/// - İlk biten yanıt eksik çeviriyi tamamlarsa diğerini beklemeden döner.
+/// - İlk biten yanıt çevirisiz dönerse (ör. FxTwitter Grok yerine DeepL döndü veya hata verdi)
+///   kalan bütçe içinde ikinci kaynak beklenir.
+/// - Süre dolarsa ya da ikisi de çeviri vermezse (kısmi çeviri yoksa) `None`.
+async fn resolve_late_translation<F, V>(
+    post: &BuiltinPost,
+    engine: &EngineSettings,
+    fx: F,
+    vx: V,
+    timeout: Duration,
+) -> Option<BuiltinPost>
+where
+    F: Future<Output = Result<BuiltinPost, String>>,
+    V: Future<Output = Result<BuiltinPost, String>>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    tokio::pin!(fx);
+    tokio::pin!(vx);
+
+    let mut merged = post.clone();
+    let mut fx_done = false;
+    let mut vx_done = false;
+
+    while !(fx_done && vx_done) {
+        let candidate = tokio::select! {
+            biased;
+            res = &mut fx, if !fx_done => {
+                fx_done = true;
+                match res {
+                    Ok(candidate) => Some(candidate),
+                    Err(err) => {
+                        debug!("Arka plan FxTwitter çevirisi başarısız: {err}");
+                        None
+                    }
+                }
+            }
+            res = &mut vx, if !vx_done => {
+                vx_done = true;
+                match res {
+                    Ok(candidate) => Some(candidate),
+                    Err(err) => {
+                        debug!("Arka plan vxTwitter çevirisi başarısız: {err}");
+                        None
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                debug!(
+                    "Arka plan X çevirisi {} ms içinde gelmedi: {}",
+                    timeout.as_millis(),
+                    post.url
+                );
+                break;
+            }
+        };
+        if let Some(candidate) = candidate {
+            apply_translation_from(&mut merged, &candidate, engine);
+            if !translation_missing(&merged, engine) {
+                break;
+            }
+        }
+    }
+
+    let root_changed = merged.translation != post.translation;
+    let quote_changed = merged.quote.as_deref().map(|q| &q.translation)
+        != post.quote.as_deref().map(|q| &q.translation);
+    (root_changed || quote_changed).then_some(merged)
+}
+
+/// `candidate` içindeki çeviriyi yalnızca eksik olan alanlara (kök gönderi ve/veya alıntı)
+/// kopyalar; metrik, medya ve diğer ana kaynak verilerine dokunmaz.
+fn apply_translation_from(
+    target: &mut BuiltinPost,
+    candidate: &BuiltinPost,
+    engine: &EngineSettings,
+) {
+    if target.translation.is_none()
+        && let Some(tr) = &candidate.translation
+        && !candidate.text.trim().is_empty()
+    {
+        target.text = candidate.text.clone();
+        // Link kartı zaten adresi taşıyor: `attach_link_preview`'un kestiği sondaki çıplak adres
+        // geç gelen çeviriyle geri dönmesin.
+        if target.link_preview.is_some()
+            && let Some(url) = external_link(&target.text)
+            && let Some(rest) = strip_trailing_link(&target.text, &url)
+        {
+            target.text = rest;
+        }
+        target.translation = Some(tr.clone());
+    }
+    if engine.show_quote
+        && let (Some(target_quote), Some(cand_quote)) =
+            (target.quote.as_deref_mut(), candidate.quote.as_deref())
+        && target_quote.translation.is_none()
+        && let Some(tr) = &cand_quote.translation
+        && !cand_quote.text.trim().is_empty()
+    {
+        target_quote.text = cand_quote.text.clone();
+        target_quote.translation = Some(tr.clone());
+    }
 }
 
 /// Kaynak yanıtlanan gönderinin yalnızca kimliğini verdi (metin ve medya yok).
@@ -3022,13 +3172,31 @@ mod tests {
         post.reply_to = reply_parent(Some("baskasi"), Some("1"));
         assert!(!looks_like_thread(&post));
 
-        // Ek istek yalnızca eksik veri varken: iplik konumu ya da yalnızca kimliği bilinen üst gönderi.
+        // Ek istek yalnızca eksik veri varken: iplik konumu, metinsiz üst gönderi ya da eksik çeviri.
+        let engine = EngineSettings {
+            auto_translate: true,
+            ..EngineSettings::default()
+        };
         post.thread_lookup = false;
-        assert!(needs_enrichment(&post), "metinsiz üst gönderi tamamlanmalı");
+        assert!(
+            needs_enrichment(&post, &engine),
+            "metinsiz üst gönderi tamamlanmalı"
+        );
         post.reply_to.as_mut().unwrap().text = "üst".into();
-        assert!(!needs_enrichment(&post));
+        assert!(!needs_enrichment(&post, &engine));
         post.thread_lookup = true;
-        assert!(needs_enrichment(&post));
+        assert!(needs_enrichment(&post, &engine));
+        post.thread_lookup = false;
+        post.text = "こんにちは".into();
+        post.language = Some("ja".into());
+        assert!(
+            needs_enrichment(&post, &engine),
+            "eksik çeviri arka planda tamamlanmalı"
+        );
+        post.translation = Some(Translation {
+            source: Some("ja".into()),
+        });
+        assert!(!needs_enrichment(&post, &engine));
 
         assert_eq!(
             position_in(["1", "2", "3", "4"].into_iter(), "2"),
@@ -3036,6 +3204,198 @@ mod tests {
         );
         assert_eq!(position_in(["1"].into_iter(), "1"), None);
         assert_eq!(position_in(["1", "2"].into_iter(), "9"), None);
+    }
+
+    #[tokio::test]
+    async fn late_translation_falls_back_to_vx_when_fx_has_no_translation() {
+        let engine = EngineSettings {
+            auto_translate: true,
+            show_quote: true,
+            ..EngineSettings::default()
+        };
+        let mut original = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/u/status/1",
+            Author::new("U", "u"),
+        );
+        original.text = "こんにちは".into();
+        original.language = Some("ja".into());
+        original.stats.views = Some(12_345);
+
+        let fx_untranslated = original.clone();
+        let mut vx_translated = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/u/status/1",
+            Author::new("U", "u"),
+        );
+        vx_translated.text = "Merhaba".into();
+        vx_translated.language = Some("ja".into());
+        vx_translated.translation = Some(Translation {
+            source: Some("ja".into()),
+        });
+
+        let result = resolve_late_translation(
+            &original,
+            &engine,
+            async move { Ok(fx_untranslated) },
+            async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(vx_translated)
+            },
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("vx çevirisi uygulanmalı");
+
+        assert_eq!(result.text, "Merhaba");
+        assert_eq!(
+            result.translation.as_ref().and_then(|t| t.source.as_deref()),
+            Some("ja")
+        );
+        // Ana kaynağın (FxTwitter) görüntülenme gibi verileri korunmalı.
+        assert_eq!(result.stats.views, Some(12_345));
+    }
+
+    #[tokio::test]
+    async fn late_translation_returns_immediately_when_first_source_translates() {
+        let engine = EngineSettings {
+            auto_translate: true,
+            ..EngineSettings::default()
+        };
+        let mut original = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/u/status/2",
+            Author::new("U", "u"),
+        );
+        original.text = "Guten Tag".into();
+        original.language = Some("de".into());
+
+        let mut fx_translated = original.clone();
+        fx_translated.text = "İyi günler".into();
+        fx_translated.translation = Some(Translation {
+            source: Some("de".into()),
+        });
+
+        let started = tokio::time::Instant::now();
+        let result = resolve_late_translation(
+            &original,
+            &engine,
+            async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(fx_translated)
+            },
+            async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Err("yavaş".into())
+            },
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("fx çevirisi dönmeli");
+
+        assert_eq!(result.text, "İyi günler");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn late_translation_translates_quote_and_returns_none_when_both_fail() {
+        let engine = EngineSettings {
+            auto_translate: true,
+            show_quote: true,
+            ..EngineSettings::default()
+        };
+        let mut original = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/u/status/3",
+            Author::new("U", "u"),
+        );
+        original.text = "English commentary".into();
+        original.language = Some("en".into());
+        let mut quote = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/q/status/4",
+            Author::new("Q", "q"),
+        );
+        quote.text = "すごい".into();
+        quote.language = Some("ja".into());
+        original.quote = Some(Box::new(quote));
+
+        let mut vx_with_quote = original.clone();
+        if let Some(q) = vx_with_quote.quote.as_deref_mut() {
+            q.text = "Harika".into();
+            q.translation = Some(Translation {
+                source: Some("ja".into()),
+            });
+        }
+
+        let result = resolve_late_translation(
+            &original,
+            &engine,
+            async { Err("fx hata".into()) },
+            async move { Ok(vx_with_quote) },
+            Duration::from_secs(4),
+        )
+        .await
+        .expect("alıntı çevirisi uygulanmalı");
+
+        assert_eq!(result.text, "English commentary");
+        assert!(result.translation.is_none());
+        let translated_quote = result.quote.as_deref().unwrap();
+        assert_eq!(translated_quote.text, "Harika");
+        assert!(translated_quote.translation.is_some());
+
+        let none = resolve_late_translation(
+            &original,
+            &engine,
+            async { Err("fx hata".into()) },
+            async { Err("vx hata".into()) },
+            Duration::from_secs(4),
+        )
+        .await;
+        assert!(none.is_none());
+    }
+
+    #[tokio::test]
+    async fn late_translation_keeps_trailing_link_stripped_when_link_preview_exists() {
+        let engine = EngineSettings {
+            auto_translate: true,
+            ..EngineSettings::default()
+        };
+        let mut original = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/u/status/5",
+            Author::new("U", "u"),
+        );
+        original.text = "この記事が面白い".into();
+        original.language = Some("ja".into());
+        original.link_preview = Some(LinkPreview {
+            url: "https://example.com/post".into(),
+            title: Some("Başlık".into()),
+            ..LinkPreview::default()
+        });
+
+        let mut vx_translated = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/u/status/5",
+            Author::new("U", "u"),
+        );
+        vx_translated.text = "Bu makale ilginç https://example.com/post".into();
+        vx_translated.language = Some("ja".into());
+        vx_translated.translation = Some(Translation {
+            source: Some("ja".into()),
+        });
+
+        let result = resolve_late_translation(
+            &original,
+            &engine,
+            async { Err("fx hata".into()) },
+            async move { Ok(vx_translated) },
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("çeviri uygulanmalı");
+
+        assert_eq!(result.text, "Bu makale ilginç");
     }
 
     #[test]
