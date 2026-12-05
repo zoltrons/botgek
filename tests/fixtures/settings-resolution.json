@@ -16,5 +16,11 @@
     "global": {"modules":{"twitter":false},"role_filters":{"twitter":{"mode":"allowlist","roles":["1","2"]}},"engine":{"max_video_mb":4},"ai":{"model":"global/model","system_prompt":"Global prompt"}},
     "override": {"role_filters":{"twitter":{"mode":"blacklist","roles":["3"]}},"engine":{"max_video_mb":2}},
     "expected": {"/role_filters/twitter/roles":["3"],"/role_filters/twitter/mode":"blacklist","/engine/max_video_mb":2}
+  },
+  {
+    "name": "channel can keep the original message",
+    "global": {"modules":{"twitter":true},"role_filters":{},"engine":{"delete_original":true},"ai":{"model":"global/model","system_prompt":""}},
+    "override": {"engine":{"delete_original":false}},
+    "expected": {"/engine/delete_original":false}
   }
 ]

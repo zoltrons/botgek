@@ -21,7 +21,7 @@ Gerçek `.env` dosyasını ve gizli değerleri asla Git'e eklemeyin. Depodaki `.
 | `WEB_SECURE_COOKIE` | `false` | HTTPS ters proxy arkasında `true` yapın; oturum çerezine `Secure` ekler. |
 | `GROQ_API_KEY` | boş | Metin sohbeti ve web araması (Groq). `GEMINI_API_KEY` ile birlikte boşsa AI kapalıdır; dolu her değer gerçek anahtar sayılır (yer tutucu metin 401 üretir). |
 | `GEMINI_API_KEY` | boş | Görsel okuma ve Groq hata verdiğinde yedek (Gemini). Tek başına da AI'ı açar, ama web araması olmaz. |
-| `DELETE_ORIGINAL` | `true` | Başarılı dönüşümden sonra orijinal mesajı siler; eki veya çıkartması olan mesaj silinmez. **Manage Messages** yetkisi gerekir. |
+| `DELETE_ORIGINAL` | `true` | Başarılı dönüşümden sonra orijinal mesajı siler; eki veya çıkartması olan mesaj silinmez. **Manage Messages** yetkisi gerekir. Bot genelinde üst anahtardır: `false` ise hiçbir yerde silinmez; `true` ise paneldeki `engine.delete_original` sunucu ya da kanal bazında silmeyi kapatabilir. |
 | `FXTUMBLR_DOMAIN` | `tpmblr.com` | fxtumblr uyumlu Tumblr render hizmeti. Boş bırakılırsa public OG fallback kullanılır. |
 | `MINIFLUX_UTC_OFFSET` | `+03:00` | Miniflux hesabının saat dilimi (`+03:00`, `-05:30`, `3`). Paylaşım sayfasındaki zaman damgası saat dilimsiz geldiği için kart tarihi bu ofsetle UTC'ye çevrilir. Geçersiz değer uyarıyla varsayılana döner. |
 | `INSTAGRAM_SESSIONID` | boş | Instagram oturum çerezi. Reels videolarının kart içinde oynaması için gerekir; gizlidir, `settings.json`'a ve panele yazılmaz. |
@@ -81,6 +81,7 @@ dosya, flush ve atomik replacement ile yazılır.
     "translation_target": "tr",
     "impersonate_user": true,
     "impersonate_skip_replies": true,
+    "delete_original": true,
     "emojis": { "verified": "<:verified:…>", "…": "…" }
   },
   "guilds": {

@@ -60,7 +60,7 @@ Sıra, gerçek kodda ayrıntılı yorumlanmıştır. Özet:
 4. Gönderim: taklit açıksa kullanıcının adı ve avatarıyla webhook (`execute_webhook`), değilse kanal mesajı
    (`send_channel_message`), etkileşimde etkileşim yanıtı (`InteractionDelivery`). Webhook belirsizse ya da
    token eskiyse bir kez yenilenir.
-5. Başarıdan sonra `finish()`: `DELETE_ORIGINAL` açıksa ve mesajda ek/çıkartma yoksa orijinal mesaj silinir, `store` kaydı yazılır,
+5. Başarıdan sonra `finish()`: `DELETE_ORIGINAL` ve etkin `engine.delete_original` açıksa ve mesajda ek/çıkartma yoksa orijinal mesaj silinir, `store` kaydı yazılır,
    telemetri güncellenir.
 6. Ertelenmiş zenginleştirme (`spawn_enrichment`): kartın kritik yolunda olmayan ek veri (iplik konumu
    `🧵 2/4`, yanıtlanan X gönderisinin metni) kart gönderildikten sonra `enrich` ile çekilir ve kart geldiği

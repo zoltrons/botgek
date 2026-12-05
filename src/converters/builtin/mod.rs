@@ -1606,7 +1606,7 @@ pub async fn handle(
                 )
                 .await;
             } else {
-                finish(ctx, msg, config, message_id, &parsed.original_url).await;
+                finish(ctx, msg, config, engine, message_id, &parsed.original_url).await;
             }
             HandleResult::Sent
         }
@@ -2223,6 +2223,11 @@ async fn send_components_v2(
     .await?;
     Ok((message_id, false))
 }
+/// `DELETE_ORIGINAL` bot genelinde üst anahtardır; sunucu/kanal ayarı yalnızca silmeyi kapatabilir.
+fn should_delete_original(config: &Config, engine: &EngineSettings, msg: &Message) -> bool {
+    config.delete_original && engine.delete_original && !carries_files(msg)
+}
+
 /// Mesajda kartın taşımadığı dosya (ek, çıkartma) var mı? Varsa silmek onları geri dönüşsüz yok eder.
 fn carries_files(msg: &Message) -> bool {
     !msg.attachments.is_empty() || !msg.sticker_items.is_empty()
@@ -2238,10 +2243,11 @@ async fn finish(
     ctx: &Context,
     msg: &Message,
     config: &Config,
+    engine: &EngineSettings,
     message_id: MessageId,
     source_url: &str,
 ) {
-    let delete_original = config.delete_original && !carries_files(msg);
+    let delete_original = should_delete_original(config, engine, msg);
     if delete_original {
         // Kaynak bilerek silinecek: eşleme tutulsaydı silme olayı kartı da götürürdü.
         remember_author(

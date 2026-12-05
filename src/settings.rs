@@ -402,6 +402,9 @@ pub struct EngineSettings {
     /// Kullanıcı linki **yanıt olarak** attığında taklit yerine bot mesajı gönderilir.
     /// Discord webhook mesajları yanıt olamadığı için bu ayar yanıt bağlantısını korur.
     pub impersonate_skip_replies: bool,
+    /// Kart gönderildikten sonra özgün mesajı sil. `DELETE_ORIGINAL=false` ise bu ayar ne olursa
+    /// olsun silinmez (ortam değişkeni bot genelinde üst anahtardır).
+    pub delete_original: bool,
     /// Components V2 kartında kullanılan özel emoji seti (boş alan → Unicode varsayılan).
     pub emojis: EmojiSettings,
 }
@@ -422,6 +425,7 @@ impl Default for EngineSettings {
             x_alternative_source: false,
             impersonate_user: true,
             impersonate_skip_replies: true,
+            delete_original: true,
             emojis: EmojiSettings::default(),
         }
     }
@@ -1613,6 +1617,10 @@ mod tests {
         assert!(
             settings.engine.impersonate_skip_replies,
             "yanıt olarak atılan linklerde yanıt bağlantısı varsayılan olarak korunur"
+        );
+        assert!(
+            settings.engine.delete_original,
+            "eski dosyalarda özgün mesaj silme davranışı değişmez"
         );
         assert_eq!(
             settings.engine.emojis.verified(),

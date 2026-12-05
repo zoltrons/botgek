@@ -80,6 +80,7 @@ const ENGINE_DEFAULTS = {
     translation_target: 'tr',
     impersonate_skip_replies: true,
     impersonate_user: true,
+    delete_original: true,
     respond_to_bots: false,
     sensitive_mode: 'hide_always',
     emojis: {
@@ -122,6 +123,7 @@ const DIFF_LABELS = {
     'engine.auto_translate': 'Otomatik çeviri',
     'engine.impersonate_user': 'Taklit',
     'engine.impersonate_skip_replies': 'Yanıtlarda yanıtı koru',
+    'engine.delete_original': 'Özgün mesajı sil',
     'engine.respond_to_bots': 'Bot mesajlarına yanıt',
     'engine.sensitive_mode': 'Hassas içerik modu'
 };
@@ -239,7 +241,7 @@ function getEngineConfig(cfg) {
     });
     ['max_video_mb', 'show_metrics',
       'show_timestamp', 'show_community_note', 'show_quote', 'auto_translate',
-      'impersonate_user', 'impersonate_skip_replies', 'respond_to_bots', 'sensitive_mode'].forEach(field => {
+      'impersonate_user', 'impersonate_skip_replies', 'delete_original', 'respond_to_bots', 'sensitive_mode'].forEach(field => {
          if (engine[field] === undefined || engine[field] === null) engine[field] = ENGINE_DEFAULTS[field];
      });
     if (typeof engine.respond_to_bots !== 'boolean') engine.respond_to_bots = ENGINE_DEFAULTS.respond_to_bots;
