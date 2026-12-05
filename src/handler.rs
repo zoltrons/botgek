@@ -147,7 +147,10 @@ impl EventHandler for Handler {
                 (false, false) => "Devre Dışı (API Key yok)",
             }
         );
-        info!("Orijinal Mesajı Silme: {}", self.config.delete_original);
+        info!(
+            "Orijinal Mesajı Silme (üst anahtar; sunucu/kanal ayarı panelde): {}",
+            self.config.delete_original
+        );
         info!("===========================================");
 
         // Global slash + mesaj komutları: DM'ler dâhil her yerde görünür. Kayıt ağ isteği

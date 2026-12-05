@@ -672,7 +672,7 @@ pub async fn query(
                     error!("{} yapılandırma hatası: {error}", provider.name());
                     // Ayrıntı sağlayıcının yanıtıdır, anahtar parçası içerebilir: DM'e girmez.
                     crate::alerts::notify(
-                        "ai_config",
+                        provider.name(),
                         format!(
                             "{} yapılandırma hatası: API anahtarı ya da model geçersiz. Ayrıntı loglarda.",
                             provider.name()

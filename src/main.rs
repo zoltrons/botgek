@@ -184,38 +184,33 @@ fn prewarm_connections(client: &reqwest::Client, reddit_client_id: String) {
 
 /// Aynı container'daki botun `/api/ready` ucunu yoklar; Discord ve SQLite sağlamsa 0 döner.
 ///
-/// WebUI kapalıysa (`ADMIN_TOKEN` yok) yoklanacak uç yoktur; container sağlıklı sayılır.
+/// WebUI bu ortamla açılmıyorsa (token geçersiz, `WEB_BIND` bozuk) yoklanacak uç yoktur;
+/// container sağlıklı sayılır.
 async fn healthcheck() -> i32 {
     dotenvy::dotenv().ok();
-    if std::env::var("ADMIN_TOKEN").unwrap_or_default().is_empty() {
+    let Some(url) = web::ready_url(
+        &std::env::var("ADMIN_TOKEN").unwrap_or_default(),
+        std::env::var("WEB_BIND").ok().as_deref(),
+        std::env::var("WEB_PORT").ok().as_deref(),
+    ) else {
         return 0;
-    }
-    let port = std::env::var("WEB_PORT")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u16>().ok())
-        .unwrap_or(3000);
-    let ready = reqwest::Client::builder()
+    };
+    let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(4))
         .build()
-        .ok()
-        .map(|client| {
-            client
-                .get(format!("http://127.0.0.1:{port}/api/ready"))
-                .send()
-        });
-    match ready {
-        Some(request) => match request.await {
-            Ok(response) if response.status().is_success() => 0,
-            Ok(response) => {
-                eprintln!("hazır değil: {}", response.status());
-                1
-            }
-            Err(err) => {
-                eprintln!("yoklama başarısız: {err}");
-                1
-            }
-        },
-        None => 1,
+    else {
+        return 1;
+    };
+    match client.get(url).send().await {
+        Ok(response) if response.status().is_success() => 0,
+        Ok(response) => {
+            eprintln!("hazır değil: {}", response.status());
+            1
+        }
+        Err(err) => {
+            eprintln!("yoklama başarısız: {err}");
+            1
+        }
     }
 }
 

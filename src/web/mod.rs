@@ -337,6 +337,26 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
     response
 }
 
+/// `botgek --healthcheck` için readiness adresi; WebUI bu ortamla açılmıyorsa `None`.
+///
+/// `run` ile aynı kuralları uygular: token `Auth::new`'den geçmeli, `WEB_BIND` IP olmalı.
+/// Tüm arayüzlerde dinleniyorsa (`0.0.0.0`) aynı aile geri döngü adresi yoklanır.
+pub fn ready_url(token: &str, bind: Option<&str>, port: Option<&str>) -> Option<String> {
+    auth::Auth::new(token.to_string(), false, None).ok()?;
+    let bind: std::net::IpAddr = bind.unwrap_or("127.0.0.1").parse().ok()?;
+    let host = match bind {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    // `Config::from_env` ile aynı: geçersiz ya da eksik port 3000'e düşer.
+    let port = port.and_then(|raw| raw.trim().parse().ok()).unwrap_or(3000);
+    Some(format!(
+        "http://{}/api/ready",
+        SocketAddr::from((host, port))
+    ))
+}
+
 async fn health_check() -> impl IntoResponse {
     (StatusCode::OK, "OK")
 }
@@ -665,6 +685,31 @@ async fn app_js_handler() -> impl IntoResponse {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ready_url_follows_webui_startup_rules() {
+        let token = "x".repeat(32);
+        assert_eq!(
+            ready_url(&token, None, None).as_deref(),
+            Some("http://127.0.0.1:3000/api/ready")
+        );
+        assert_eq!(
+            ready_url(&token, Some("0.0.0.0"), Some(" 8080 ")).as_deref(),
+            Some("http://127.0.0.1:8080/api/ready")
+        );
+        assert_eq!(
+            ready_url(&token, Some("::"), Some("yanlış")).as_deref(),
+            Some("http://[::1]:3000/api/ready")
+        );
+        assert_eq!(
+            ready_url(&token, Some("192.168.1.5"), None).as_deref(),
+            Some("http://192.168.1.5:3000/api/ready")
+        );
+        // WebUI açılmayacaksa yoklanacak uç yok.
+        assert_eq!(ready_url("", None, None), None);
+        assert_eq!(ready_url("kısa", None, None), None);
+        assert_eq!(ready_url(&token, Some("bozuk"), None), None);
+    }
     use super::*;
 
     fn config() -> Config {

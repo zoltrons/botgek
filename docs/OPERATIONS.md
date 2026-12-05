@@ -79,7 +79,8 @@ Geri yüklemede güncel ayar dosyasını `BOTGEK_SETTINGS_PATH` ile gösterilen 
 
 `/api/health` tek başına botun Discord'a bağlı olduğunu kanıtlamaz; orkestrasyon readiness için
 `/api/ready` kullanmalıdır. İmajdaki `HEALTHCHECK` bunu `botgek --healthcheck` ile yapar: WebUI açıksa
-`127.0.0.1:WEB_PORT/api/ready` yoklanır, kapalıysa (`ADMIN_TOKEN` boş) container sağlıklı sayılır.
+`WEB_BIND` adresindeki (`0.0.0.0` ise `127.0.0.1`) `WEB_PORT/api/ready` yoklanır. WebUI açılmıyorsa
+(`ADMIN_TOKEN` boş ya da geçersiz, `WEB_BIND` bozuk) container sağlıklı sayılır.
 Durum `docker ps`'te görünür; `restart: unless-stopped` sağlıksız container'ı kendiliğinden yeniden başlatmaz.
 
 ### Loglama
