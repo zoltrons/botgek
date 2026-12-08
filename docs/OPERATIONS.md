@@ -115,12 +115,11 @@ Gerçek Raspberry Pi üzerinde aynı sürüm ve derleyiciyle şu senaryoları ay
 RSS/CPU, upstream istek sayısı, timeout sonrası aktif iş ve p95 değerlerini değişiklik öncesi/sonrası
 karşılaştırın. Donanım üzerinde ölçülmeden hızlanma veya bellek tasarrufu yüzdesi iddia edilmez.
 
-X kaynak birleştirmesinin (Fx önceliği, syndication yedeği, çeviri bütçesi) kararlarını ve canlı
+X kaynak birleştirmesinin (Fx önceliği, vxTwitter yedeği, çeviri bütçesi) kararlarını ve canlı
 gecikmesini tekrarlamak için:
 
 ```sh
 cargo test --locked converters::builtin::twitter
-cargo test --locked twitter::benchmarks -- --ignored --nocapture
 cargo test --locked live_fetch_main_and_alternative_sources -- --ignored --nocapture
 ```
 

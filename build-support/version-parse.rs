@@ -153,7 +153,7 @@ fn is_semver(value: &str) -> bool {
 ///
 /// `build.rs` bunu üretimde kullanır; kütüphane tarafında damga zaten gömülü geldiği için
 /// yalnızca testler çağırır (çevirim bilinen tarihlerle doğrulanır).
-#[allow(dead_code)]
+#[allow(dead_code, reason = "build.rs uses it; the binary calls it only from tests")]
 pub fn format_unix_utc(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let rem = seconds.rem_euclid(86_400);

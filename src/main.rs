@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::too_many_lines,
+        clippy::type_complexity,
+        reason = "table-driven tests are long by design"
+    )
+)]
 mod ai;
 mod alerts;
 #[cfg(test)]
@@ -72,20 +80,15 @@ fn parse_cli_arg(arg: Option<&str>) -> CliAction {
 /// Kart gönderiminde/veri çekiminde kullanılan uçlar. Her biri için DNS + TCP + TLS
 /// el sıkışması bir kez ödenir; bağlantı havuzu atıl kalırsa **her dönüşüm** bu maliyeti
 /// yeniden öder (ölçülen: Discord POST'unda ~150-250 ms).
-const KEEPALIVE_TARGETS: [(&str, &str); 9] = [
+const KEEPALIVE_TARGETS: [(&str, &str); 8] = [
     // X verisi (FxTwitter API) — açıkça FxTwitter seçildiyse kullanılan yol
     (
         "https://api.fxtwitter.com/i/status/20",
         converters::builtin::USER_AGENT,
     ),
-    // X verisi (vxTwitter API) — varsayılan çeviri kaynağı
+    // X verisi (vxTwitter API) — veri ve geç çeviri yedeği
     (
         "https://api.vxtwitter.com/i/status/20",
-        converters::builtin::USER_AGENT,
-    ),
-    // X'in kendi syndication ucu — hızlı kart verisi ve hedge yedeği
-    (
-        "https://cdn.syndication.twimg.com/",
         converters::builtin::USER_AGENT,
     ),
     // Discord REST — kart gönderimi (serenity'den ayrı istemci kullanılır)
@@ -416,11 +419,6 @@ mod tests {
             KEEPALIVE_TARGETS
                 .iter()
                 .any(|(url, _)| url.contains("vxtwitter"))
-        );
-        assert!(
-            KEEPALIVE_TARGETS
-                .iter()
-                .any(|(url, _)| url.contains("syndication"))
         );
     }
 

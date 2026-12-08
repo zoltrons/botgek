@@ -125,8 +125,8 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 
 | Dosya | Platform / not |
 | --- | --- |
-| `src/converters/builtin/twitter.rs` | X: FxTwitter + syndication yarışı, çeviri, alıntı. (~2830) |
-| `src/converters/builtin/twitter/benchmarks.rs` | X canlı ölçümü (`--ignored`). |
+| `src/converters/builtin/twitter.rs` | X: FxTwitter + vxTwitter yedeği, çeviri, alıntı. (~1050) |
+| `src/converters/builtin/twitter/tests.rs` | X tablo tabanlı testleri (sanal zaman). |
 | `src/converters/builtin/reddit.rs` | Reddit JSON. (~1850) |
 | `src/converters/builtin/reddit_gql.rs` | Reddit GraphQL yorum bağlamı. |
 | `src/converters/builtin/reddit_video.rs` | v.redd.it video+ses ─► tek MP4. (~1030) |
@@ -184,4 +184,4 @@ Bunlardan birine dokunan hepsine bakar:
 | `EngineSettings` / `GuildSettings` | Bir mesaj için çözümlenmiş etkin ayar. |
 | Etkileşim akışı | `/dönüştür` ve mesaj komutu: bekleyerek çalışır, modül kapalıyken de dönüştürür. |
 | Taklit (impersonation) | Kartı kullanıcının adı/avatarıyla webhook üzerinden göndermek. |
-| Yedek kaynak | X için syndication (FxTwitter yanıt vermezse) ya da elle seçilen vxTwitter. |
+| Yedek kaynak | X için vxTwitter (FxTwitter yanıt vermezse ya da çeviri döndürmezse). |

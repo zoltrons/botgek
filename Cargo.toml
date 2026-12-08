@@ -73,6 +73,7 @@ time = { version = "0.3", features = ["parsing", "formatting"] }
 
 [dev-dependencies]
 proptest = "1"
+tokio = { version = "1.38", features = ["test-util"] }
 
 # Serenity 0.12'nin Rustls gateway arka ucu savunmasız rustls-webpki 0.102'yi sabitler; upstream
 # güncellenene kadar native-TLS kullanılır. Botun kendi HTTP istemcileri Rustls 0.23'te kalır.
@@ -100,3 +101,38 @@ lto = "thin"
 codegen-units = 16
 # Panik = unwind: tek bir görev paniği süreci (gateway + panel) öldürmesin.
 strip = true
+
+# Simplicity and AI-slop guards: keep functions small, forbid silencing lints without a reason.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
+too_many_lines = "warn"
+excessive_nesting = "warn"
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+unnecessary_wraps = "warn"
+unwrap_used = "warn"
+todo = "warn"
+dbg_macro = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+# Pedantic noise that does not change structure.
+doc_markdown = "allow"
+unreadable_literal = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+cast_precision_loss = "allow"
+cast_lossless = "allow"
+format_push_string = "allow"
+large_futures = "allow"
+similar_names = "allow"
+items_after_statements = "allow"

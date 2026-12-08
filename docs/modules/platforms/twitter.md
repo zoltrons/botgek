@@ -11,7 +11,7 @@ X gönderisini, ilk seviye alıntısını, medyasını, metriklerini ve topluluk
 | --- | --- |
 | `builtin/twitter.rs` | Kaynaklar, paralel çekim, birleştirme, bağlantı önizlemesi, GIF bağlantıları. |
 | `builtin/translate.rs` | Yalnızca "hangi gönderi çevrilir" kararı ve Türkçe çeviri notu. Ağ isteği yoktur. |
-| `builtin/twitter/benchmarks.rs` | Canlı süre ölçümü (`#[ignore]`). |
+| `builtin/twitter/tests.rs` | Tablo tabanlı testler; zaman `start_paused` ile sanal. |
 
 ## Girdi ve çıktı
 
@@ -26,14 +26,13 @@ Kaynaklar:
 | Kaynak | Uç | Rol |
 | --- | --- | --- |
 | FxTwitter | `api.fxtwitter.com` | Ana kaynak. Tam metin, medya, alıntı, görüntülenme dahil metrikler, topluluk notu. |
-| Syndication | `cdn.syndication.twimg.com/tweet-result` | X'in kendi ucu. Yedek. Görüntülenme ve çeviri yok, uzun metin kesik. |
-| vxTwitter | `api.vxtwitter.com` | Yalnızca `/dönüştür kaynak:vxTwitter (yedek)` ile elle seçilir. |
+| vxTwitter | `api.vxtwitter.com` | Tek yedek: veri ve geç çeviri. Görüntülenme yok, uzun metin kesik. `/dönüştür kaynak:vxTwitter` ile ana kaynak olur (o zaman yedek FxTwitter'dır). |
 
 Akış (`acquire`, `first_data`):
 
-1. FxTwitter ve syndication baştan **paralel** istenir.
+1. Ana kaynak ve yedek baştan **paralel** istenir (`Source::get`).
 2. Çeviri açıksa dil ekli FxTwitter ucu (`/tr` gibi) düz yanıtla paralel istenir.
-3. FxTwitter `PRIMARY_PATIENCE` (800 ms) içinde yanıt vermez ya da hata verirse syndication verisi kullanılır
+3. Ana kaynak `PRIMARY_PATIENCE` (800 ms) içinde yanıt vermez ya da hata verirse yedek veri kullanılır
    ve sonuç önbelleğe yazılmaz.
 4. Yabancı dilli gönderide çeviri için `TRANSLATION_BUDGET` (1,2 sn) beklenir. Dolarsa (ya da FxTwitter
    Grok çevirisi döndürmezse) kart gecikmeden orijinal metinle gider; ardından arka planda (`enrich`,
@@ -45,7 +44,7 @@ Akış (`acquire`, `first_data`):
    (500 ms), başlık 180, açıklama 400 karakter. İstek `safe_http` üzerinden gider
    ([preview.md](../preview.md)).
 
-7. Yanıtsa `replying_to` / `replying_to_status` (syndication: `in_reply_to_*`) `reply_to`'ya yalnızca
+7. Yanıtsa `replying_to` / `replying_to_status` `reply_to`'ya yalnızca
    kullanıcı adı ve bağlantıyla girer. Yalnızca kendi tweet'ine yanıt (thread'in devamı) `thread_lookup`
    işaretlenir; yanıt olmayan tweet (thread'in ilki dahil) hiç düzenlenmez. Kart gönderildikten sonra
    `enrich` yanıtlanan tweet'i (`/i/status`) ve iplik konumunu (`/2/thread`, ~1 sn) paralel çeker
@@ -63,7 +62,7 @@ gibi, dil adı için tablo vardır).
 
 ## Değişmezler
 
-- X verisi FxTwitter'dan gelir; vxTwitter yalnızca `/dönüştür kaynak:` ile seçilir.
+- X verisi FxTwitter'dan gelir; vxTwitter yedektir ya da `/dönüştür kaynak:` ile ana kaynak olur.
 - Eksik sonuç önbelleğe yazılmaz: sonraki paylaşım ana kaynağı yeniden dener.
 - Alıntı zinciri tek seviyedir.
 - Çeviri yalnızca X'in kendi çevirisidir (sağlayıcı alanı ör. `grok`).
@@ -73,12 +72,11 @@ gibi, dil adı için tablo vardır).
 - Yeni bütçe: sabiti `twitter.rs` başında tutun ve [ARCHITECTURE.md](../../ARCHITECTURE.md) zaman bütçeleri
   tablosunu güncelleyin.
 - Yeni dil adı: `TURKISH_LANGUAGE_NAMES` tablosuna ekleyin, ünlü uyumu testini genişletin.
-- vxTwitter yolu: `from_vxtwitter`, `vx_to_post`, `vx_media`.
+- Kaynak uçları: `Source::get`; dönüştürme `fx_to_post`, `vx_to_post`.
 
 ## Testler
 
 ```sh
 cargo test --locked twitter
 cargo test --locked translate
-cargo test --locked twitter::benchmarks -- --ignored --nocapture
 ```

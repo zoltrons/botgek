@@ -78,7 +78,7 @@ işteki panik yalnızca o kartı düşürür. Reddit birleştirmeye çağıran t
 
 - Gönderi önbelleği **600 saniye / 512 girdi** ile sınırlıdır. Anahtara kaynak, çeviri, alıntı ve video
   bütçesi dâhildir.
-- Eksik X sonucu (çeviri gerekiyordu ama gelmedi ya da yedek syndication verisi kullanıldı) önbelleğe
+- Eksik X sonucu (çeviri gerekiyordu ama gelmedi ya da yedek vxTwitter verisi kullanıldı) önbelleğe
   yazılmaz: sonraki paylaşım ana kaynağı yeniden dener.
 - Aynı anahtara gelen eşzamanlı istekler tek çekimde birleştirilir.
 - Başarısız kaynak denemeleri kısa ömürlü (30 sn) bir hata önbelleğinde tutulur.
@@ -95,11 +95,11 @@ X verisi **her zaman FxTwitter'dan** çekilir; kart gönderimi veya webhook takl
   gelmeden bilinmez, dil ekli yanıt ise düz yanıtın tamamını içerir. İngilizce/Türkçe gönderide beklenmez
   ve bırakılır; yabancı dilde (kök ya da alıntı) isteklerin başından itibaren **1,2 sn** beklenir, dolarsa
   kart orijinal metinle gider. Yalnızca X'in Grok çevirisi kullanılır.
-- X'in kendi syndication ucu da baştan paralel istenir. FxTwitter **800 ms** içinde yanıt vermez ya da
-  hata verirse kart syndication verisiyle (görüntülenmesiz, çevirisiz, uzun metin kesik) gider.
+- Yedek vxTwitter da baştan paralel istenir. FxTwitter **800 ms** içinde yanıt vermez ya da hata
+  verirse kart vxTwitter verisiyle (görüntülenmesiz, uzun metin kesik) gider.
 - Hiçbir kaynak ilk veriyi vermezse 3 sn sonra vazgeçilir ve orijinal mesaj korunur.
-- vxTwitter yalnızca `/dönüştür kaynak:vxTwitter (yedek)` ile elle seçilir (FxTwitter'ın medyayı, ör.
-  GIF'i bozduğu gönderiler için); aynı birleştirme kuralları uygulanır.
+- `/dönüştür kaynak:vxTwitter` vxTwitter'ı ana kaynak yapar (FxTwitter'ın medyayı, ör. GIF'i bozduğu
+  gönderiler için); yedek o zaman FxTwitter'dır.
 - X bağlantı önizlemesi veriden sonra çalışır ve 500 ms ile sınırlıdır.
 
 ## Platform motorları
@@ -247,6 +247,6 @@ Kurulum, istemci kaydı ve çağrı örnekleri: [MCP.md](MCP.md).
   yeniden gönderilmez; orijinal korunur ve hata loglanır.
 - 429 bekleme süresi kısaltılmaz.
 - Kapasite dolduğunda orijinal mesaj korunur.
-- Kaynak yavaşladığında kart mevcut syndication verisiyle gönderilir.
+- Kaynak yavaşladığında kart mevcut yedek veriyle gönderilir.
 - Reddit video birleştirme başarısız olursa sessiz uzak video korunur.
 - Başarısız veya eksik önkoşullu testler başarılı gibi gösterilmez.

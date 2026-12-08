@@ -1,6 +1,6 @@
 //! Bot içi (native) link dönüştürme motoru: botun tek dönüştürme yolu.
 //!
-//! Gönderi verisi doğrudan kaynaktan (X syndication/fxtwitter, Reddit JSON, Bluesky XRPC,
+//! Gönderi verisi doğrudan kaynaktan (X fxtwitter/vxtwitter, Reddit JSON, Bluesky XRPC,
 //! TikTok sayfası, Spotify, Pixiv, YouTube, Facebook ...) çekilir; başlık, metin, metrikler,
 //! alıntı ve medya Components V2 kartı olarak gönderilir.
 
@@ -60,7 +60,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 pub const LATENCY_TARGET: Duration = Duration::from_millis(1_000);
 /// Hiçbir kaynak ilk veriyi vermezse, kart büsbütün düşmesin diye beklenecek üst sınır.
 ///
-/// Bu sınıra ancak **tüm** kaynaklar yavaş/hatalıysa gelinir (X'te yedek syndication da gecikmiş).
+/// Bu sınıra ancak **tüm** kaynaklar yavaş/hatalıysa gelinir (X'te yedek vxTwitter da gecikmiş).
 /// Tek istek zaten [`REQUEST_TIMEOUT`] ile sınırlıdır; bu bütçe, seri kalan zincirlerin
 /// 6 saniyeye kadar uzamasını engeller. Süre dolarsa orijinal mesaj korunur.
 pub const FETCH_FIRST_DATA_BUDGET: Duration = Duration::from_millis(3_000);
