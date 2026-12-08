@@ -94,8 +94,7 @@ pub fn truncate_chars(text: &str, max: usize) -> String {
     let cut = text
         .char_indices()
         .nth(max - 1)
-        .map(|(index, _)| index)
-        .unwrap_or(text.len());
+        .map_or(text.len(), |(index, _)| index);
     let mut out = text[..cut].to_string();
     // Sondaki boşlukları at, kesildiğini `…` ile belli et (toplam uzunluk `max`'ı aşmaz).
     out.truncate(out.trim_end().len());

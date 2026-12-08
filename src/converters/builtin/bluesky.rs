@@ -273,8 +273,10 @@ fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPos
             .by
             .as_ref()
             .and_then(|profile| profile.handle.as_deref())
-            .map(|handle| format!("@{handle}"))
-            .unwrap_or_else(|| "başka kullanıcı".to_string());
+            .map_or_else(
+                || "başka kullanıcı".to_string(),
+                |handle| format!("@{handle}"),
+            );
         let repost_label = format!("Repost • {by}");
         built.extra_label = Some(if thread.parent.is_some() {
             match built.extra_label.take() {
@@ -370,7 +372,7 @@ fn has_adult_label(labels: Option<&[Label]>) -> bool {
     labels.unwrap_or_default().iter().any(|label| {
         matches!(
             label.val.as_deref(),
-            Some("porn") | Some("sexual") | Some("nudity") | Some("graphic-media")
+            Some("porn" | "sexual" | "nudity" | "graphic-media")
         )
     })
 }

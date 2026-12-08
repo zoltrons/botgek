@@ -70,8 +70,8 @@ enum CliAction {
 fn parse_cli_arg(arg: Option<&str>) -> CliAction {
     match arg {
         None => CliAction::Run,
-        Some("--version") | Some("-V") => CliAction::Version,
-        Some("--help") | Some("-h") => CliAction::Help,
+        Some("--version" | "-V") => CliAction::Version,
+        Some("--help" | "-h") => CliAction::Help,
         Some("--healthcheck") => CliAction::Healthcheck,
         Some(other) => CliAction::Unknown(other.to_string()),
     }

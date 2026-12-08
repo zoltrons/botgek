@@ -866,8 +866,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
     let component_count = payload
         .get("components")
         .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
+        .map_or(0, Vec::len);
 
     let send_started = Instant::now();
     let message_id = builtin::raw::send_channel_message(

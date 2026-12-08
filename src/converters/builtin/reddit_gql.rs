@@ -190,7 +190,7 @@ fn rich_media(asset: &serde_json::Value) -> Option<Media> {
     let (kind, url) = match text("__typename")? {
         "VideoAsset" => {
             let playlist = text("hlsUrl")?;
-            let folder = &playlist[..playlist.find("/HLSPlaylist")? + 1];
+            let folder = &playlist[..=playlist.find("/HLSPlaylist")?];
             // Reddit varyantları kısa kenara göre adlandırır (720×786 → CMAF_720).
             // shortcut: kalite adı tahmin; yalnız birleştirme başarısızsa uzaktan oynar.
             // 404 görülürse adı HLS listesinden okuyun.

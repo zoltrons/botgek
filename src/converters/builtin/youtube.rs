@@ -98,18 +98,17 @@ async fn fetch_video(
     let key = source.clone();
     let reused =
         crate::store::blocking(move || crate::store::hosted_video(&key, now - REUSE_SECS)).await;
-    let url = match reused {
-        Some(url) => url,
-        None => {
-            // Zipline'ın dosya sınırını (200 MB) aşan nadir videoda hata döner; Discord'un oynatıcısı kalır.
-            let url = host_video(client, cobalt, id).await?;
-            let stored = url.clone();
-            crate::store::blocking(move || {
-                crate::store::remember_hosted_video(&source, &stored, now, now - REUSE_SECS)
-            })
-            .await;
-            url
-        }
+    let url = if let Some(url) = reused {
+        url
+    } else {
+        // Zipline'ın dosya sınırını (200 MB) aşan nadir videoda hata döner; Discord'un oynatıcısı kalır.
+        let url = host_video(client, cobalt, id).await?;
+        let stored = url.clone();
+        crate::store::blocking(move || {
+            crate::store::remember_hosted_video(&source, &stored, now, now - REUSE_SECS);
+        })
+        .await;
+        url
     };
     post.media.push(Media {
         alt: None,
@@ -198,12 +197,12 @@ fn video_from_html(id: &str, html: &str) -> Result<(BuiltinPost, u64), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     });
-    author.profile_url = if !handle.is_empty() {
+    author.profile_url = if handle.is_empty() {
+        channel_id.map(|channel| format!("{YOUTUBE}/channel/{channel}"))
+    } else {
         url::Url::parse(&format!("{YOUTUBE}/@{handle}"))
             .ok()
             .map(String::from)
-    } else {
-        channel_id.map(|channel| format!("{YOUTUBE}/channel/{channel}"))
     };
     let data = initial_data(html);
     author.avatar = data

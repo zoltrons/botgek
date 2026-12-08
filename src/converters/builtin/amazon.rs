@@ -192,8 +192,10 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     let host = AMAZON_HOST
         .captures(source_url)
         .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
-        .unwrap_or_else(|| "www.amazon.com.tr".to_string());
+        .map_or_else(
+            || "www.amazon.com.tr".to_string(),
+            |m| m.as_str().to_string(),
+        );
     let clean_url = format!("https://{host}/dp/{asin}");
     let store = host
         .trim_start_matches("www.")
@@ -626,13 +628,13 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
     /// markasız; önce gelen "Ürün özeti" başlığı link biçimindedir.
     #[test]
     fn brandless_page_title_matches_branded_meta_and_image() {
-        let md = r#"Markdown Content:
+        let md = r"Markdown Content:
 title: Fashcolle Dynamic Black Masajlı Oyuncu Koltuğu : Amazon.com.tr: Ev ve Yaşam
 # [ Ürün özeti, temel ürün bilgilerini sunar ](#)
 ![](https://m.media-amazon.com/images/I/31ygo11zySL._AC_US40_.jpg)
 ![Fashcolle Dynamic Black Masajlı Oyuncu Koltuğu](https://m.media-amazon.com/images/I/71CNvM0zR3L._AC_SY879_.jpg)
 # Dynamic Black Masajlı Oyuncu Koltuğu
-"#;
+";
         let p = parse_product(md, "https://www.amazon.com.tr/dp/B0HHDWB1JY").unwrap();
         assert_eq!(p.title, "Dynamic Black Masajlı Oyuncu Koltuğu");
         assert_eq!(

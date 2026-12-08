@@ -88,21 +88,18 @@ static FAILURES: LazyLock<Cache<String, String>> = LazyLock::new(|| {
 
 /// Önbellekten gönderiyi döndürür (süresi dolmuşsa siler).
 pub async fn get(key: &str) -> Option<Arc<BuiltinPost>> {
-    match CACHE.get(key) {
-        Some(post) => {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Post,
-                crate::telemetry::Cache::Hit,
-            );
-            Some(post)
-        }
-        None => {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Post,
-                crate::telemetry::Cache::Miss,
-            );
-            None
-        }
+    if let Some(post) = CACHE.get(key) {
+        crate::telemetry::cache(
+            crate::telemetry::CacheKind::Post,
+            crate::telemetry::Cache::Hit,
+        );
+        Some(post)
+    } else {
+        crate::telemetry::cache(
+            crate::telemetry::CacheKind::Post,
+            crate::telemetry::Cache::Miss,
+        );
+        None
     }
 }
 

@@ -211,10 +211,7 @@ pub async fn download_video(
     poster: Option<&str>,
     max_bytes: u64,
 ) -> Option<MediaFile> {
-    if url::Url::parse(url)
-        .ok()
-        .is_some_and(|url| url.host_str() == Some("v.redd.it"))
-    {
+    if url::Url::parse(url).is_ok_and(|url| url.host_str() == Some("v.redd.it")) {
         return super::reddit_video::merge(client, url, max_bytes).await;
     }
     if super::spotify_video::is_preview_url(url) {

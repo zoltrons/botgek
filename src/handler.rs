@@ -155,7 +155,7 @@ impl EventHandler for Handler {
 
         // Global slash + mesaj komutları: DM'ler dâhil her yerde görünür. Kayıt ağ isteği
         // olduğu için gateway olay döngüsü bekletilmez.
-        let http = ctx.http.clone();
+        let http = ctx.http;
         let dev_guild = self.config.dev_guild_id;
         tokio::spawn(async move { crate::commands::register(http, dev_guild).await });
     }
@@ -433,13 +433,12 @@ async fn referenced_message_info(
     bot_id: UserId,
 ) -> Option<ReferencedMessage> {
     let fetched;
-    let referenced = match msg.referenced_message.as_deref() {
-        Some(referenced) => referenced,
-        None => {
-            let id = msg.message_reference.as_ref()?.message_id?;
-            fetched = msg.channel_id.message(&ctx.http, id).await.ok()?;
-            &fetched
-        }
+    let referenced = if let Some(referenced) = msg.referenced_message.as_deref() {
+        referenced
+    } else {
+        let id = msg.message_reference.as_ref()?.message_id?;
+        fetched = msg.channel_id.message(&ctx.http, id).await.ok()?;
+        &fetched
     };
     Some(ReferencedMessage {
         converted: crate::converters::builtin::is_card_message(referenced, bot_id).await,

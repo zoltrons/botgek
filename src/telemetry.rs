@@ -528,14 +528,16 @@ pub fn snapshot() -> Value {
 
 /// Linux `/proc` ve cgroup v2'den süreç/kaynak özeti. Diğer platformlarda yalnızca temel alanlar.
 pub fn process_snapshot() -> Value {
-    let out = json!({
+    linux_process(json!({
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "pid": std::process::id(),
         "uptime_seconds": STARTED.get().map_or(0, |started| started.elapsed().as_secs()),
-    });
-    #[cfg(target_os = "linux")]
-    let out = linux_process(out);
+    }))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_process(out: Value) -> Value {
     out
 }
 

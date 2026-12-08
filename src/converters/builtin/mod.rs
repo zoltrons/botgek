@@ -463,8 +463,7 @@ pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
         return 0;
     };
     time::Date::from_calendar_date(year, month, day)
-        .map(|d| d.midnight().assume_utc().unix_timestamp() / 86_400)
-        .unwrap_or(0)
+        .map_or(0, |d| d.midnight().assume_utc().unix_timestamp() / 86_400)
 }
 
 /// `raw` kimlik bilgisi taşımayan bir `https` adresiyse ve alan adı `domains` köklerinden biri ya
@@ -933,7 +932,7 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     for (start, _) in haystack_lower.match_indices(&needle_lower) {
         result.push_str(&haystack[last_end..start]);
         let matched = &haystack[start..start + needle.len()];
-        if matched.chars().next().is_some_and(|c| c.is_uppercase()) {
+        if matched.chars().next().is_some_and(char::is_uppercase) {
             let mut rep_chars = replacement.chars();
             if let Some(first) = rep_chars.next() {
                 result.extend(first.to_uppercase());
@@ -963,7 +962,7 @@ pub async fn remember_author(
     source_url: String,
 ) {
     crate::store::blocking(move || {
-        crate::store::remember_card(message_id, channel_id, author, &source_url)
+        crate::store::remember_card(message_id, channel_id, author, &source_url);
     })
     .await;
 }
@@ -984,7 +983,7 @@ pub async fn remember_card_for_source(
             author,
             source_id,
             &source_url,
-        )
+        );
     })
     .await;
 }
@@ -1155,7 +1154,7 @@ async fn resolve_webhook(
 
     // Yalnızca bu botun oluşturduğu, token'ı olan gelen (incoming) webhook'lar yeniden kullanılır.
     let existing = hooks.iter().find(|hook| {
-        hook.get("type").and_then(|kind| kind.as_u64()) == Some(1)
+        hook.get("type").and_then(serde_json::Value::as_u64) == Some(1)
             && hook
                 .get("user")
                 .and_then(|user| user.get("id"))
@@ -1164,18 +1163,13 @@ async fn resolve_webhook(
     });
 
     let created;
-    let value = match existing {
-        Some(hook) => hook,
-        None => {
-            created = raw::create_channel_webhook(
-                client,
-                &config.discord_token,
-                channel_id,
-                WEBHOOK_NAME,
-            )
-            .await?;
-            &created
-        }
+    let value = if let Some(hook) = existing {
+        hook
+    } else {
+        created =
+            raw::create_channel_webhook(client, &config.discord_token, channel_id, WEBHOOK_NAME)
+                .await?;
+        &created
     };
 
     match raw::webhook_credentials(value) {
@@ -1201,43 +1195,39 @@ async fn send_via_webhook(
 ) -> Result<MessageId, raw::DiscordError> {
     let _webhook_send = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::WebhookSend);
     let mut last_error = raw::DiscordError::Unavailable;
-    let (target, mut warmed) = match warmup {
-        Some(warmup) => {
-            let wait_started = std::time::Instant::now();
-            let result = tokio::time::timeout(wait, warmup).await;
-            crate::telemetry::record_phase(
-                crate::telemetry::Phase::WebhookWait,
-                wait_started.elapsed(),
-            );
-            match result {
-                Ok(Ok(result)) => result,
-                Ok(Err(err)) => {
-                    warn!(
-                        "Webhook warmup görevi başarısız oldu: {err}; gönderim sırasında yeniden çözümlenecek"
-                    );
-                    let target = webhook_target(ctx, msg).await;
-                    let webhook =
-                        channel_webhook(ctx, client, config, target.channel_id, false).await;
-                    (target, webhook)
-                }
-                Err(_) => {
-                    // Veri hazır ama webhook hâlâ çözümleniyor: kartı bekletmek yerine bot adına
-                    // gönder. Warmup görevi arka planda sürer ve sonucu önbelleğe yazar, böylece
-                    // sonraki kart yeniden çözümleme maliyeti ödemez.
-                    info!(
-                        "Taklit webhook'u {} ms içinde hazır olmadı; kart bot adına gönderilecek ({})",
-                        wait.as_millis(),
-                        msg.id
-                    );
-                    return Err(raw::DiscordError::Unavailable);
-                }
+    let (target, mut warmed) = if let Some(warmup) = warmup {
+        let wait_started = std::time::Instant::now();
+        let result = tokio::time::timeout(wait, warmup).await;
+        crate::telemetry::record_phase(
+            crate::telemetry::Phase::WebhookWait,
+            wait_started.elapsed(),
+        );
+        match result {
+            Ok(Ok(result)) => result,
+            Ok(Err(err)) => {
+                warn!(
+                    "Webhook warmup görevi başarısız oldu: {err}; gönderim sırasında yeniden çözümlenecek"
+                );
+                let target = webhook_target(ctx, msg).await;
+                let webhook = channel_webhook(ctx, client, config, target.channel_id, false).await;
+                (target, webhook)
+            }
+            Err(_) => {
+                // Veri hazır ama webhook hâlâ çözümleniyor: kartı bekletmek yerine bot adına
+                // gönder. Warmup görevi arka planda sürer ve sonucu önbelleğe yazar, böylece
+                // sonraki kart yeniden çözümleme maliyeti ödemez.
+                info!(
+                    "Taklit webhook'u {} ms içinde hazır olmadı; kart bot adına gönderilecek ({})",
+                    wait.as_millis(),
+                    msg.id
+                );
+                return Err(raw::DiscordError::Unavailable);
             }
         }
-        None => {
-            let target = webhook_target(ctx, msg).await;
-            let webhook = channel_webhook(ctx, client, config, target.channel_id, false).await;
-            (target, webhook)
-        }
+    } else {
+        let target = webhook_target(ctx, msg).await;
+        let webhook = channel_webhook(ctx, client, config, target.channel_id, false).await;
+        (target, webhook)
     };
 
     for attempt in 0..2 {
@@ -1501,18 +1491,18 @@ pub async fn handle(
     debug!(
         "Hazırlık: veri {} ms, medya {} ms ({})",
         fetched.as_millis(),
-        (media_done - fetched).as_millis(),
+        media_done.checked_sub(fetched).unwrap().as_millis(),
         parsed.original_url
     );
 
     // Hedefe uymak için veri fazı, gönderime ayrılan payı yememeli. Yiyorsa nedeni
     // log'da görünsün: kaynak yavaş mı, yoksa medya mı bekledi?
-    if media_done > LATENCY_TARGET - SEND_RESERVE {
+    if media_done > LATENCY_TARGET.checked_sub(SEND_RESERVE).unwrap() {
         warn!(
             "Veri fazı {} ms sürdü (veri {} ms, medya {} ms; gönderime kalan pay {} ms): {}",
             media_done.as_millis(),
             fetched.as_millis(),
-            (media_done - fetched).as_millis(),
+            media_done.checked_sub(fetched).unwrap().as_millis(),
             LATENCY_TARGET.saturating_sub(media_done).as_millis(),
             parsed.original_url
         );
@@ -1569,8 +1559,8 @@ pub async fn handle(
                 parsed.platform,
                 impersonated,
                 fetched.as_millis(),
-                (media_done - fetched).as_millis(),
-                (total - media_done).as_millis(),
+                media_done.checked_sub(fetched).unwrap().as_millis(),
+                total.checked_sub(media_done).unwrap().as_millis(),
                 total.as_millis(),
                 if total > LATENCY_TARGET {
                     " — hedef 1 sn aşıldı"
@@ -1659,8 +1649,7 @@ fn card_source(card: &serde_json::Value, stored: Option<&str>) -> Option<ParsedP
     parsed.is_spoiler = hidden;
     parsed.user_comment = top
         .iter()
-        .filter_map(|component| component.get("content")?.as_str())
-        .next()
+        .find_map(|component| component.get("content")?.as_str())
         .map(str::to_string);
     Some(parsed)
 }
@@ -1681,7 +1670,7 @@ fn embed_card_source(
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
-        .flat_map(|row| row.get("components").and_then(serde_json::Value::as_array))
+        .filter_map(|row| row.get("components").and_then(serde_json::Value::as_array))
         .flatten()
         .find_map(|component| component.get("url")?.as_str());
     let url = stored.filter(|url| !url.is_empty()).or(button)?;
@@ -1956,53 +1945,49 @@ pub async fn regenerate(
         allowed_mentions: Some(serde_json::json!({ "parse": [] })),
     });
 
-    let resent = match webhook_id {
-        Some(webhook_id) => {
-            let target = webhook_target(ctx, &msg).await;
-            let hook = channel_webhook(ctx, client, config, target.channel_id, false)
-                .await
-                .filter(|hook| hook.id == webhook_id);
-            let edited = match hook {
-                Some(hook) => {
-                    let url = webhook_message_url(&hook, message_id, target.thread_id);
-                    raw::edit_message(
-                        client,
-                        &url,
-                        None,
-                        format!("hook_exec:{webhook_id}"),
-                        &payload,
-                        &resolved.attachments,
-                    )
-                    .await
-                }
-                // Kartı gönderen webhook silinmiş ya da yenilenmiş: o mesajı artık kimse düzenleyemez.
-                None => Err(raw::DiscordError::Rejected(404)),
-            };
-            match edited {
-                Ok(_) => false,
-                Err(err) if err.expired_webhook() => {
-                    let mut payload = payload;
-                    impersonate_like(&mut payload, card, webhook_id);
-                    resend_card(ctx, client, config, target, message_id, &payload, &resolved)
-                        .await?;
-                    true
-                }
-                Err(err) => return Err(format!("Kart düzenlenemedi: {err}")),
-            }
-        }
-        None => {
-            raw::edit_message(
-                client,
-                &channel_message_url(channel_id, message_id),
-                Some(&config.discord_token),
-                format!("channel:{channel_id}"),
-                &payload,
-                &resolved.attachments,
-            )
+    let resent = if let Some(webhook_id) = webhook_id {
+        let target = webhook_target(ctx, &msg).await;
+        let hook = channel_webhook(ctx, client, config, target.channel_id, false)
             .await
-            .map_err(|err| format!("Kart düzenlenemedi: {err}"))?;
-            false
+            .filter(|hook| hook.id == webhook_id);
+        let edited = match hook {
+            Some(hook) => {
+                let url = webhook_message_url(&hook, message_id, target.thread_id);
+                raw::edit_message(
+                    client,
+                    &url,
+                    None,
+                    format!("hook_exec:{webhook_id}"),
+                    &payload,
+                    &resolved.attachments,
+                )
+                .await
+            }
+            // Kartı gönderen webhook silinmiş ya da yenilenmiş: o mesajı artık kimse düzenleyemez.
+            None => Err(raw::DiscordError::Rejected(404)),
+        };
+        match edited {
+            Ok(_) => false,
+            Err(err) if err.expired_webhook() => {
+                let mut payload = payload;
+                impersonate_like(&mut payload, card, webhook_id);
+                resend_card(ctx, client, config, target, message_id, &payload, &resolved).await?;
+                true
+            }
+            Err(err) => return Err(format!("Kart düzenlenemedi: {err}")),
         }
+    } else {
+        raw::edit_message(
+            client,
+            &channel_message_url(channel_id, message_id),
+            Some(&config.discord_token),
+            format!("channel:{channel_id}"),
+            &payload,
+            &resolved.attachments,
+        )
+        .await
+        .map_err(|err| format!("Kart düzenlenemedi: {err}"))?;
+        false
     };
     info!(message = %message_id, resent, "Kart yeniden üretildi: {}", parsed.original_url);
     Ok((parsed.platform, resent))

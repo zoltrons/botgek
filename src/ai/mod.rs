@@ -485,19 +485,18 @@ fn extract_reply(body_text: &str) -> Result<String, AiError> {
         ));
     }
 
-    match text {
-        Some(text) => Ok(truncate_chars(&text, MAX_REPLY_CHARS)),
-        None => {
-            if let Some(refusal) = message.and_then(|m| m.refusal.as_deref())
-                && !refusal.trim().is_empty()
-            {
-                return Ok(truncate_chars(refusal.trim(), MAX_REPLY_CHARS));
-            }
-            if choice.finish_reason.as_deref() == Some("length") {
-                Err(AiError::Truncated)
-            } else {
-                Err(AiError::Empty)
-            }
+    if let Some(text) = text {
+        Ok(truncate_chars(&text, MAX_REPLY_CHARS))
+    } else {
+        if let Some(refusal) = message.and_then(|m| m.refusal.as_deref())
+            && !refusal.trim().is_empty()
+        {
+            return Ok(truncate_chars(refusal.trim(), MAX_REPLY_CHARS));
+        }
+        if choice.finish_reason.as_deref() == Some("length") {
+            Err(AiError::Truncated)
+        } else {
+            Err(AiError::Empty)
         }
     }
 }

@@ -824,65 +824,62 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
 
     let mut accent = 0x5865F2;
     let mut rows = Vec::new();
-    match duel.result {
-        Some(result) => {
-            let line = match result {
-                DuelResult::Winner {
-                    index,
-                    forfeit: false,
-                } => {
-                    accent = 0x57F287;
-                    format!("## 🏆 <@{}> düelloyu kazandı!", duel.players[index])
-                }
-                DuelResult::Winner {
-                    index,
-                    forfeit: true,
-                } => {
-                    accent = 0xFEE75C;
-                    format!(
-                        "## 🏳️ <@{}> pes etti, <@{}> kazandı!",
-                        duel.players[1 - index],
-                        duel.players[index]
-                    )
-                }
-                DuelResult::Draw => {
-                    accent = 0x99AAB5;
-                    "## 🤝 Berabere! Kimse pes etmedi, kimse kazanmadı.".to_string()
-                }
-            };
-            children.push(separator(true));
-            children.push(text(line));
-            rows.push(row(vec![button(
-                STYLE_PRIMARY,
-                "Rövanş",
-                "🔁",
-                &format!("fun:tkm:rematch:{a}:{b}"),
-            )]));
-        }
-        None => {
-            children.push(text(format!(
-                "-# Seçimler gizlidir; ikiniz de seçince tur açılır • <t:{}:R> sona erer",
-                duel.expires_at
-            )));
-            let mut buttons: Vec<Value> = Move::ALL
-                .into_iter()
-                .map(|mv| {
-                    button(
-                        STYLE_SECONDARY,
-                        mv.label(),
-                        mv.emoji(),
-                        &format!("fun:tkm:{id}:{}", mv.code()),
-                    )
-                })
-                .collect();
-            buttons.push(button(
-                STYLE_DANGER,
-                "Pes et",
-                "🏳️",
-                &format!("fun:tkm:{id}:x"),
-            ));
-            rows.push(row(buttons));
-        }
+    if let Some(result) = duel.result {
+        let line = match result {
+            DuelResult::Winner {
+                index,
+                forfeit: false,
+            } => {
+                accent = 0x57F287;
+                format!("## 🏆 <@{}> düelloyu kazandı!", duel.players[index])
+            }
+            DuelResult::Winner {
+                index,
+                forfeit: true,
+            } => {
+                accent = 0xFEE75C;
+                format!(
+                    "## 🏳️ <@{}> pes etti, <@{}> kazandı!",
+                    duel.players[1 - index],
+                    duel.players[index]
+                )
+            }
+            DuelResult::Draw => {
+                accent = 0x99AAB5;
+                "## 🤝 Berabere! Kimse pes etmedi, kimse kazanmadı.".to_string()
+            }
+        };
+        children.push(separator(true));
+        children.push(text(line));
+        rows.push(row(vec![button(
+            STYLE_PRIMARY,
+            "Rövanş",
+            "🔁",
+            &format!("fun:tkm:rematch:{a}:{b}"),
+        )]));
+    } else {
+        children.push(text(format!(
+            "-# Seçimler gizlidir; ikiniz de seçince tur açılır • <t:{}:R> sona erer",
+            duel.expires_at
+        )));
+        let mut buttons: Vec<Value> = Move::ALL
+            .into_iter()
+            .map(|mv| {
+                button(
+                    STYLE_SECONDARY,
+                    mv.label(),
+                    mv.emoji(),
+                    &format!("fun:tkm:{id}:{}", mv.code()),
+                )
+            })
+            .collect();
+        buttons.push(button(
+            STYLE_DANGER,
+            "Pes et",
+            "🏳️",
+            &format!("fun:tkm:{id}:x"),
+        ));
+        rows.push(row(buttons));
     }
 
     let mut components = vec![container(Some(accent), children)];
@@ -1447,71 +1444,68 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
 
     let mut accent = 0xE67E22;
     let mut rows = Vec::new();
-    match game.result {
-        Some(result) => {
-            let line = match result {
-                BombResult::Exploded { loser } => {
-                    accent = 0xED4245;
-                    format!(
-                        "## 💥 BOOM! <@{}> bombayı patlattı, <@{}> kazandı!",
-                        game.players[loser],
-                        game.players[1 - loser]
-                    )
-                }
-                BombResult::Forfeit { loser } => {
-                    accent = 0xFEE75C;
-                    format!(
-                        "## 🏳️ <@{}> kaçtı, <@{}> kazandı!\n-# Bomba {} {} kablodaydı.",
-                        game.players[loser],
-                        game.players[1 - loser],
-                        WIRES[game.bomb].0,
-                        WIRES[game.bomb].1
-                    )
-                }
-            };
-            children.push(separator(true));
-            children.push(text(line));
-            rows.push(row(vec![button(
-                STYLE_PRIMARY,
-                "Rövanş",
-                "🔁",
-                &format!("fun:bomba:rematch:{a}:{b}"),
-            )]));
-        }
-        None => {
-            let last = if WIRES.len() - game.cuts.len() == 1 {
-                " • Son kablo kaldı… 😰"
-            } else {
-                ""
-            };
-            children.push(text(format!(
-                "### ✂️ Sıra: <@{}>{last}\n-# <t:{}:R> sona erer",
-                game.players[game.turn], game.expires_at
-            )));
-            let mut buttons: Vec<Value> = WIRES
-                .iter()
-                .enumerate()
-                .map(|(wire, (emoji, _))| {
-                    let cut = game.is_cut(wire);
-                    json!({
-                        "type": components::BUTTON,
-                        "style": STYLE_SECONDARY,
-                        "emoji": { "name": if cut { "✂️" } else { *emoji } },
-                        "custom_id": format!("fun:bomba:{id}:{wire}"),
-                        "disabled": cut,
-                    })
+    if let Some(result) = game.result {
+        let line = match result {
+            BombResult::Exploded { loser } => {
+                accent = 0xED4245;
+                format!(
+                    "## 💥 BOOM! <@{}> bombayı patlattı, <@{}> kazandı!",
+                    game.players[loser],
+                    game.players[1 - loser]
+                )
+            }
+            BombResult::Forfeit { loser } => {
+                accent = 0xFEE75C;
+                format!(
+                    "## 🏳️ <@{}> kaçtı, <@{}> kazandı!\n-# Bomba {} {} kablodaydı.",
+                    game.players[loser],
+                    game.players[1 - loser],
+                    WIRES[game.bomb].0,
+                    WIRES[game.bomb].1
+                )
+            }
+        };
+        children.push(separator(true));
+        children.push(text(line));
+        rows.push(row(vec![button(
+            STYLE_PRIMARY,
+            "Rövanş",
+            "🔁",
+            &format!("fun:bomba:rematch:{a}:{b}"),
+        )]));
+    } else {
+        let last = if WIRES.len() - game.cuts.len() == 1 {
+            " • Son kablo kaldı… 😰"
+        } else {
+            ""
+        };
+        children.push(text(format!(
+            "### ✂️ Sıra: <@{}>{last}\n-# <t:{}:R> sona erer",
+            game.players[game.turn], game.expires_at
+        )));
+        let mut buttons: Vec<Value> = WIRES
+            .iter()
+            .enumerate()
+            .map(|(wire, (emoji, _))| {
+                let cut = game.is_cut(wire);
+                json!({
+                    "type": components::BUTTON,
+                    "style": STYLE_SECONDARY,
+                    "emoji": { "name": if cut { "✂️" } else { *emoji } },
+                    "custom_id": format!("fun:bomba:{id}:{wire}"),
+                    "disabled": cut,
                 })
-                .collect();
-            buttons.push(button(
-                STYLE_DANGER,
-                "Kaç",
-                "🏳️",
-                &format!("fun:bomba:{id}:x"),
-            ));
-            let second = buttons.split_off(5);
-            rows.push(row(buttons));
-            rows.push(row(second));
-        }
+            })
+            .collect();
+        buttons.push(button(
+            STYLE_DANGER,
+            "Kaç",
+            "🏳️",
+            &format!("fun:bomba:{id}:x"),
+        ));
+        let second = buttons.split_off(5);
+        rows.push(row(buttons));
+        rows.push(row(second));
     }
 
     let mut components = vec![container(Some(accent), children)];
@@ -1875,7 +1869,10 @@ impl<T: Expiring> GameStore<T> {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, T>> {
         // Zehirli kilit (panik eden bir tıklama) oyunların tamamını kilitlemesin.
-        let mut games = self.games.lock().unwrap_or_else(|err| err.into_inner());
+        let mut games = self
+            .games
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = unix_secs();
         games.retain(|_, game| game.expires_at() > now);
         games
@@ -1954,7 +1951,7 @@ fn v2_message(components: Vec<Value>) -> Value {
 fn allowed_users(users: &[UserId]) -> Value {
     json!({
         "parse": [],
-        "users": users.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        "users": users.iter().map(std::string::ToString::to_string).collect::<Vec<_>>(),
     })
 }
 

@@ -211,13 +211,12 @@ fn playlist_bytes(text: &str) -> Option<u64> {
         .lines()
         .filter_map(|line| {
             let line = line.trim();
-            let range = match line.strip_prefix("#EXT-X-BYTERANGE:") {
-                Some(range) => range,
-                None => {
-                    let map = line.strip_prefix("#EXT-X-MAP:")?;
-                    let (_, rest) = map.split_once("BYTERANGE=\"")?;
-                    rest.split('"').next()?
-                }
+            let range = if let Some(range) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+                range
+            } else {
+                let map = line.strip_prefix("#EXT-X-MAP:")?;
+                let (_, rest) = map.split_once("BYTERANGE=\"")?;
+                rest.split('"').next()?
             };
             range.split('@').next()?.trim().parse().ok()
         })
@@ -718,12 +717,11 @@ async fn merge_inner(
         );
         // Üst kalite bütçeyi tüketirse hiç ses kalmaz: en küçük varyanta süre bırakılır.
         let rendered = if index < last {
-            match tokio::time::timeout(UPPER_VARIANT_BUDGET, render).await {
-                Ok(rendered) => rendered,
-                Err(_) => {
-                    debug!("Reddit varyantı süresine sığmadı, küçüğü deneniyor: {video_uri}");
-                    continue;
-                }
+            if let Ok(rendered) = tokio::time::timeout(UPPER_VARIANT_BUDGET, render).await {
+                rendered
+            } else {
+                debug!("Reddit varyantı süresine sığmadı, küçüğü deneniyor: {video_uri}");
+                continue;
             }
         } else {
             render.await
@@ -898,7 +896,7 @@ mod tests {
         trun.extend_from_slice(&200i32.to_be_bytes()); // data_offset must remain unchanged
         let trun = mp4_box(b"trun", &trun);
         let group = mp4_box(b"sbgp", &[0; 4]);
-        let track = mp4_box(b"traf", &[trun.clone(), group.clone()].concat());
+        let track = mp4_box(b"traf", &[trun.clone(), group].concat());
         let other = mp4_box(b"traf", &trun);
         let moof = mp4_box(b"moof", &[track, other].concat());
         let data = [moof.clone(), mp4_box(b"mdat", &[42; 8])].concat();

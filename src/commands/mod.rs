@@ -89,20 +89,21 @@ pub async fn register(http: impl AsRef<Http>, dev_guild: Option<GuildId>) {
         };
         match registered {
             Ok(commands) => {
-                match dev_guild {
-                    Some(guild) => info!(
+                if let Some(guild) = dev_guild {
+                    info!(
                         count = commands.len(),
                         guild = %guild,
                         "Geliştirme sunucusuna komutlar kaydedildi (DEV_GUILD_ID); anında görünür, \
                          global kayda dokunulmadı"
-                    ),
-                    None => info!(
+                    );
+                } else {
+                    info!(
                         count = commands.len(),
                         "Global komutlar kaydedildi (/{} ve mesaj komutu {}); Discord istemcilerine \
-                         yayılması birkaç dakika sürebilir",
+                     yayılması birkaç dakika sürebilir",
                         CONVERT_COMMAND,
                         CONVERT_MESSAGE_COMMAND
-                    ),
+                    );
                 }
                 return;
             }

@@ -174,7 +174,7 @@ fn comment_text(html: &str) -> String {
         let target = href
             .strip_prefix("/jump.php?")
             .and_then(|raw| urlencoding::decode(raw).ok())
-            .map(|url| url.into_owned())
+            .map(std::borrow::Cow::into_owned)
             .unwrap_or(href);
         if target.starts_with("https://") || target.starts_with("http://") {
             target

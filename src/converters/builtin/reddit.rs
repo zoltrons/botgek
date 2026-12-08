@@ -966,20 +966,19 @@ fn gallery(post: &RedditPost) -> Vec<(Media, String)> {
     let Some(metadata) = post.media_metadata.as_ref() else {
         return Vec::new();
     };
-    let order: Vec<(&str, Option<&str>)> = match post
+    let order: Vec<(&str, Option<&str>)> = if let Some(items) = post
         .gallery_data
         .as_ref()
         .and_then(|data| data.items.as_ref())
     {
-        Some(items) => items
+        items
             .iter()
             .filter_map(|item| Some((item.media_id.as_deref()?, item.caption.as_deref())))
-            .collect(),
-        None => {
-            let mut ids: Vec<&str> = metadata.keys().map(String::as_str).collect();
-            ids.sort_unstable();
-            ids.into_iter().map(|id| (id, None)).collect()
-        }
+            .collect()
+    } else {
+        let mut ids: Vec<&str> = metadata.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        ids.into_iter().map(|id| (id, None)).collect()
     };
 
     order

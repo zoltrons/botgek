@@ -96,10 +96,10 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
             caps[3].split(" | ").next().unwrap_or("").trim(),
             MAX_TITLE_CHARS,
         ),
-        clean_url: CANONICAL
-            .captures(markdown)
-            .map(|c| format!("https://www.trendyol.com/{}", &c[1]))
-            .unwrap_or_else(|| source_url.to_string()),
+        clean_url: CANONICAL.captures(markdown).map_or_else(
+            || source_url.to_string(),
+            |c| format!("https://www.trendyol.com/{}", &c[1]),
+        ),
         store: "Trendyol".to_string(),
         brand: Some(truncate_chars(
             caps.get(1).or(caps.get(2))?.as_str().trim(),
@@ -198,7 +198,7 @@ mod tests {
     use crate::converters::builtin::shop::{build_card, description};
 
     /// Gerçek bir Trendyol ürün sayfasının datacat çıktısından kısaltılmış örnek.
-    const SAMPLE: &str = r#"URL Source: https://www.trendyol.com/apple/iphone-16-pro-max-256gb-siyah-titanyum-p-857296077
+    const SAMPLE: &str = r"URL Source: https://www.trendyol.com/apple/iphone-16-pro-max-256gb-siyah-titanyum-p-857296077
 Markdown Content:
 [![marketing info](https://cdn.dsmcdn.com/ty1000506/1795422012547-eg_4.gun.gif)](https://www.trendyol.com/sr)
 
@@ -259,7 +259,7 @@ Ekran Boyutu
 ## Ürünün Kampanyaları
 
 [Elpafix](https://www.trendyol.com/magaza/elpafix-m-451060)
-"#;
+";
 
     fn sample() -> Product {
         parse_product(SAMPLE, "https://www.trendyol.com/apple/x-p-857296077").unwrap()

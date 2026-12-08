@@ -64,8 +64,7 @@ static ENCODE_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
 /// Spotify önizleme CDN'i mi? (`https://p.scdn.co/mp3-preview/...`)
 pub fn is_preview_url(url: &str) -> bool {
     url::Url::parse(url)
-        .ok()
-        .is_some_and(|url| url.scheme() == "https" && url.host_str() == Some("p.scdn.co"))
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("p.scdn.co"))
 }
 
 /// Önizleme ve kapağı indirip MP4 üretir. Herhangi bir adım başarısızsa ya da sonuç
@@ -267,6 +266,10 @@ fn decode_mp3(mp3: &[u8]) -> Result<(Vec<f32>, u32, u16), String> {
         .ok_or("MP3 ses parametreleri yok")?
         .clone();
     let sample_rate = params.sample_rate.ok_or("örnekleme hızı yok")?;
+    #[allow(
+        clippy::redundant_closure_for_method_calls,
+        reason = "suggested path is private in symphonia"
+    )]
     let channels = params
         .channels
         .as_ref()

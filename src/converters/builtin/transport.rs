@@ -68,13 +68,12 @@ pub async fn send(
     let class = RouteClass::classify(&route);
     telemetry::rest(class, telemetry::Rest::Request);
     let total_started = Instant::now();
-    let request = match request.build() {
-        Ok(request) => request,
-        Err(_) => {
-            telemetry::rest(class, telemetry::Rest::Invalid);
-            telemetry::rest_time(class, telemetry::Rest::Total, total_started.elapsed());
-            return Err(Error::InvalidPayload);
-        }
+    let request = if let Ok(request) = request.build() {
+        request
+    } else {
+        telemetry::rest(class, telemetry::Rest::Invalid);
+        telemetry::rest_time(class, telemetry::Rest::Total, total_started.elapsed());
+        return Err(Error::InvalidPayload);
     };
     // Sıra beklemek de süre sınırına dahildir: önündeki istek takılırsa bu istek sonsuza dek beklemez.
     let outcome = tokio::time::timeout(Duration::from_secs(90), async {
@@ -99,15 +98,14 @@ pub async fn send(
             }
             tokio::time::sleep(wait).await;
             let attempt_started = Instant::now();
-            let mut response = match client
+            let mut response = if let Ok(response) = client
                 .execute(request.try_clone().ok_or(Error::InvalidPayload)?)
                 .await
             {
-                Ok(response) => response,
-                Err(_) => {
-                    telemetry::rest_attempt(class, attempt_started.elapsed(), None);
-                    return Err(Error::Ambiguous);
-                }
+                response
+            } else {
+                telemetry::rest_attempt(class, attempt_started.elapsed(), None);
+                return Err(Error::Ambiguous);
             };
             let status = response.status().as_u16();
             let headers = response.headers().clone();
@@ -128,19 +126,17 @@ pub async fn send(
                     }
                 }
             }
-            let body = match String::from_utf8(bytes) {
-                Ok(body) => body,
-                Err(_) => {
-                    telemetry::rest_attempt(class, attempt_started.elapsed(), None);
-                    return Err(Error::Ambiguous);
-                }
+            let body = if let Ok(body) = String::from_utf8(bytes) {
+                body
+            } else {
+                telemetry::rest_attempt(class, attempt_started.elapsed(), None);
+                return Err(Error::Ambiguous);
             };
             telemetry::rest_attempt(class, attempt_started.elapsed(), Some(status));
             if status == 429 {
                 let wait = retry_after(&headers, &body);
                 let global = serde_json::from_str::<serde_json::Value>(&body)
-                    .ok()
-                    .is_some_and(|v| v["global"] == true);
+                    .is_ok_and(|v| v["global"] == true);
                 let key = if global {
                     "global".into()
                 } else {
@@ -182,12 +178,11 @@ pub async fn send(
         Err(Error::Ambiguous)
     })
     .await;
-    let result = match outcome {
-        Ok(result) => result,
-        Err(_) => {
-            telemetry::rest(class, telemetry::Rest::Timeout);
-            Err(Error::Ambiguous)
-        }
+    let result = if let Ok(result) = outcome {
+        result
+    } else {
+        telemetry::rest(class, telemetry::Rest::Timeout);
+        Err(Error::Ambiguous)
     };
     telemetry::rest_time(class, telemetry::Rest::Total, total_started.elapsed());
     match &result {

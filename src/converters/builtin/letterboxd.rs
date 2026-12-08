@@ -1400,7 +1400,9 @@ fn review_body(review: &Review) -> Option<String> {
     match review.body.as_deref() {
         Some(body) if review.spoiler => {
             let (body, cut) = spoiler_body(body);
-            if !body.is_empty() {
+            if body.is_empty() {
+                None
+            } else {
                 let mut content = format!(
                     "{} **Spoiler içerir**\n||{}||",
                     EMOJI_SPOILER.tag(),
@@ -1410,8 +1412,6 @@ fn review_body(review: &Review) -> Option<String> {
                     content.push_str(&format!(" [Devamını oku]({})", review.url));
                 }
                 Some(content)
-            } else {
-                None
             }
         }
         Some(body) => {
@@ -1819,8 +1819,7 @@ fn film_ref(html: &str, slug: String) -> FilmRef {
         },
         Err(_) => FilmRef {
             title: first_capture(&OG_TITLE_REGEX, html)
-                .map(|title| unescape_html(&title))
-                .unwrap_or_else(|| slug.clone()),
+                .map_or_else(|| slug.clone(), |title| unescape_html(&title)),
             slug,
             year: None,
             url,
@@ -2157,7 +2156,7 @@ mod tests {
         </body></html>"##;
 
     /// Canlı profil sayfasından kısaltılmış örnek (rozet, bio, istatistik, favoriler, etkinlik).
-    const PROFILE_HTML: &str = r##"<html><head>
+    const PROFILE_HTML: &str = r#"<html><head>
         <meta property="og:image" content="https://a.ltrbxd.com/resized/avatar/upload/1/8/3/2/2/6/shard/avtr-0-1000-0-1000-crop.jpg?v=6791db69be">
         </head><body>
         <div class="profile-header js-profile-header -is-not-mini-nav" data-person="hollieamanda">
@@ -2203,14 +2202,14 @@ mod tests {
             <li class="griditem"><div class="viewing-poster-container" data-owner="hollieamanda"><div class="react-component" data-item-name="You Can See Everything (2026)" data-item-slug="you-can-see-everything" data-item-link="/film/you-can-see-everything/" data-target-link="/hollieamanda/film/you-can-see-everything/"></div><p class="poster-viewingdata"><span class="rating rated-9"> ★★★★½ </span><a href="/hollieamanda/film/you-can-see-everything/" class="has-icon icon-review review-small icon-16 tooltip" title="Review"></a></p></div></li>
         </ul></div></section>
         </div></div>
-        </body></html>"##;
+        </body></html>"#;
 
     /// Biyografisi, istatistiği, favorisi ve etkinliği olmayan asgari profil.
-    const MINIMAL_PROFILE_HTML: &str = r##"<html><head></head><body>
+    const MINIMAL_PROFILE_HTML: &str = r#"<html><head></head><body>
         <div class="profile-header js-profile-header" data-person="yeniuye">
             <h1 class="person-display-name js-display-name"><span class="displayname tooltip" title="yeniuye"><span class="label">Yeni Üye</span></span></h1>
         </div>
-        </body></html>"##;
+        </body></html>"#;
 
     fn review_target() -> Target {
         Target::Review {
@@ -2908,7 +2907,7 @@ mod tests {
             "{long_text}"
         );
 
-        let mut heart_only = review.clone();
+        let mut heart_only = review;
         heart_only.rating = None;
         let heart_text = contents(&review_card(&heart_only));
         assert!(!heart_text.contains("### ★"), "{heart_text}");
@@ -2937,22 +2936,22 @@ mod tests {
     #[test]
     fn custom_poster_is_read_only_for_the_reviewed_film() {
         // Kullanıcının başka filmi önce gelir; varsayılan posterli kayıt özel poster sayılmaz.
-        let html = r#"
+        let html = r"
             <div data-resolvable-poster-path='{&quot;preferredAlternativePosterId&quot;:&quot;665014&quot;,&quot;posteredBaseLink&quot;:&quot;/film/hoard/&quot;,&quot;hasDefaultPoster&quot;:true,&quot;cacheBustingKey&quot;:&quot;571a9ff2&quot;}'></div>
             <div data-resolvable-poster-path='{&quot;preferredAlternativePosterId&quot;:&quot;333479&quot;,&quot;postered&quot;:{&quot;uid&quot;:&quot;film:710352&quot;},&quot;posteredBaseLink&quot;:&quot;/film/poor-things-2023/&quot;,&quot;hasDefaultPoster&quot;:true,&quot;cacheBustingKey&quot;:&quot;70debc79&quot;}'></div>
-        "#;
+        ";
         assert_eq!(
             custom_poster_path(html, "poor-things-2023").as_deref(),
             Some("/film/poor-things-2023/poster/std/333479/600/?k=70debc79")
         );
         assert_eq!(custom_poster_path(html, "barbie"), None);
 
-        let default_only = r#"<div data-resolvable-poster-path='{&quot;posteredBaseLink&quot;:&quot;/film/parasite-2019/&quot;,&quot;hasDefaultPoster&quot;:true}'></div>"#;
+        let default_only = r"<div data-resolvable-poster-path='{&quot;posteredBaseLink&quot;:&quot;/film/parasite-2019/&quot;,&quot;hasDefaultPoster&quot;:true}'></div>";
         assert_eq!(custom_poster_path(default_only, "parasite-2019"), None);
         assert_eq!(custom_poster_path(REVIEW_HTML, "parasite-2019"), None);
 
         // Kimlik yalnızca rakam olabilir: yol enjeksiyonu kabul edilmez.
-        let hostile = r#"<div data-resolvable-poster-path='{&quot;preferredAlternativePosterId&quot;:&quot;1/../../x&quot;,&quot;posteredBaseLink&quot;:&quot;/film/barbie/&quot;}'></div>"#;
+        let hostile = r"<div data-resolvable-poster-path='{&quot;preferredAlternativePosterId&quot;:&quot;1/../../x&quot;,&quot;posteredBaseLink&quot;:&quot;/film/barbie/&quot;}'></div>";
         assert_eq!(custom_poster_path(hostile, "barbie"), None);
     }
 

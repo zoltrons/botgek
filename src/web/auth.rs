@@ -290,7 +290,7 @@ mod tests {
         auth.sessions
             .lock()
             .await
-            .insert(session, Instant::now() - SESSION_TTL);
+            .insert(session, Instant::now().checked_sub(SESSION_TTL).unwrap());
         assert!(!auth.valid(&headers).await);
         let cookie = auth.cookie("test", 1);
         assert!(

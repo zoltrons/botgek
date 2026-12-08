@@ -52,7 +52,7 @@ pub fn spawn(client: reqwest::Client, token: String) {
                     }
                     Err(DiaryError::NotFound) => debug!("Letterboxd hesabı yok: {user}"),
                     Err(DiaryError::Failed(reason)) => {
-                        debug!("Letterboxd akışı okunamadı ({user}): {reason}")
+                        debug!("Letterboxd akışı okunamadı ({user}): {reason}");
                     }
                 }
                 tokio::time::sleep(gap).await;

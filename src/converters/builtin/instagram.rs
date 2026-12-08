@@ -42,7 +42,7 @@ static USERNAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// `alt="Instagram post shared by @kullanici"` (kullanıcı adı için yedek kaynak).
 static ALT_USERNAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)Instagram post shared by (?:&#0?64;|@)([A-Za-z0-9_.]+)"#)
+    Regex::new(r"(?is)Instagram post shared by (?:&#0?64;|@)([A-Za-z0-9_.]+)")
         .expect("geçerli alt kullanıcı adı regex")
 });
 static VERIFIED_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -62,7 +62,7 @@ static LIKES_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("geçerli beğeni regex")
 });
 static COMMENTS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)View all ([0-9][0-9.,]*[KkMmBb]?) comments"#).expect("geçerli yorum regex")
+    Regex::new(r"(?is)View all ([0-9][0-9.,]*[KkMmBb]?) comments").expect("geçerli yorum regex")
 });
 static CAPTION_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<div class="Caption">(.*?)<div class="CaptionComments""#)
@@ -77,11 +77,11 @@ static CAPTION_USERNAME_TAG_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("geçerli caption kullanıcı regex")
 });
 static BR_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)<br\s*/?>"#).expect("geçerli br regex"));
+    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("geçerli br regex"));
 static ANCHOR_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?is)<a[^>]*>(.*?)</a>"#).expect("geçerli anchor regex"));
+    LazyLock::new(|| Regex::new(r"(?is)<a[^>]*>(.*?)</a>").expect("geçerli anchor regex"));
 static TAG_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?is)<[^>]+>"#).expect("geçerli etiket regex"));
+    LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("geçerli etiket regex"));
 
 // OpenGraph açıklaması: `975K likes, 16K comments - kullanici on August 26, 2022: "..."`.
 static OG_LIKES_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -190,15 +190,16 @@ async fn fetch_session_media(
 ) -> Option<SessionMedia> {
     let token = sessionid.map(str::trim).filter(|t| !t.is_empty())?;
     let pk = shortcode_to_pk(code)?;
-    match tokio::time::timeout(SESSION_TOTAL_TIMEOUT, try_session_bases(client, pk, token)).await {
-        Ok(session) => session,
-        Err(_) => {
-            debug!(
-                "Instagram oturum verisi {} sn içinde gelmedi",
-                SESSION_TOTAL_TIMEOUT.as_secs()
-            );
-            None
-        }
+    if let Ok(session) =
+        tokio::time::timeout(SESSION_TOTAL_TIMEOUT, try_session_bases(client, pk, token)).await
+    {
+        session
+    } else {
+        debug!(
+            "Instagram oturum verisi {} sn içinde gelmedi",
+            SESSION_TOTAL_TIMEOUT.as_secs()
+        );
+        None
     }
 }
 
@@ -330,13 +331,14 @@ async fn session_attempt(
         None
     };
     let attempt = classify_session_response(status, body.as_deref());
-    match &attempt {
-        SessionAttempt::Found(session) => debug!(
+    if let SessionAttempt::Found(session) = &attempt {
+        debug!(
             "Instagram oturum verisi alındı ({url}): {} medya, video: {}",
             session.media.len(),
             session.has_video()
-        ),
-        _ => debug!("Instagram oturum yanıtı kullanılamadı ({status}): {url}"),
+        );
+    } else {
+        debug!("Instagram oturum yanıtı kullanılamadı ({status}): {url}");
     }
     attempt
 }

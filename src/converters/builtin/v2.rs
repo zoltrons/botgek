@@ -92,16 +92,13 @@ fn sum_text_displays(top: &[Value], children: &[Value], measure: fn(&str) -> usi
             if comp["type"] == TEXT_DISPLAY {
                 comp["content"].as_str().map_or(0, measure)
             } else if comp["type"] == SECTION {
-                comp["components"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter(|c| c["type"] == TEXT_DISPLAY)
-                            .filter_map(|c| c["content"].as_str())
-                            .map(measure)
-                            .sum()
-                    })
-                    .unwrap_or(0)
+                comp["components"].as_array().map_or(0, |arr| {
+                    arr.iter()
+                        .filter(|c| c["type"] == TEXT_DISPLAY)
+                        .filter_map(|c| c["content"].as_str())
+                        .map(measure)
+                        .sum()
+                })
             } else {
                 0
             }
@@ -386,7 +383,7 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
     match preview.title.as_deref() {
         // Başlık yalnızca yazar adını tekrarlıyorsa (ör. Tumblr blog adı) atlanır.
         Some(title) if own && title.trim() != card.post.author.name.trim() => {
-            lines.push(format!("**{}**", escape_markdown(title)))
+            lines.push(format!("**{}**", escape_markdown(title)));
         }
         _ if own => {}
         title => lines.push(format!(
@@ -1145,18 +1142,15 @@ fn meta_line(card: &V2Card<'_>) -> String {
         Platform::Twitter => card
             .emojis
             .twitter()
-            .map(str::to_string)
-            .unwrap_or_else(|| post.platform.display_name().to_string()),
+            .map_or_else(|| post.platform.display_name().to_string(), str::to_string),
         Platform::Instagram => card
             .emojis
             .instagram()
-            .map(str::to_string)
-            .unwrap_or_else(|| post.platform.display_name().to_string()),
+            .map_or_else(|| post.platform.display_name().to_string(), str::to_string),
         Platform::Reddit => card
             .emojis
             .reddit()
-            .map(str::to_string)
-            .unwrap_or_else(|| post.platform.display_name().to_string()),
+            .map_or_else(|| post.platform.display_name().to_string(), str::to_string),
         Platform::Bluesky => "<:bluesky:1558392427729920100>".to_string(),
         Platform::Xbox => "<:xbox:1572717280398282752>".to_string(),
         Platform::YouTube => "<:youtube:1563861929447923843>".to_string(),
@@ -1732,7 +1726,7 @@ mod tests {
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
-        let author = texts(&payload)[0].to_string();
+        let author = texts(&payload)[0].clone();
 
         assert!(
             author.contains("world_record_egg"),
@@ -2101,7 +2095,7 @@ mod tests {
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
-        let meta = texts(&payload).last().unwrap().to_string();
+        let meta = texts(&payload).last().unwrap().clone();
 
         assert!(
             meta.contains("<:reddit:1558112156195495956>"),
@@ -2319,7 +2313,7 @@ mod tests {
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
-        let meta = texts(&payload).last().unwrap().to_string();
+        let meta = texts(&payload).last().unwrap().clone();
 
         assert!(meta.contains("TikTok"), "platform adı: {meta}");
         assert!(meta.contains("3 yanıt"), "ek bilgi: {meta}");
@@ -2340,7 +2334,7 @@ mod tests {
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
-        let meta = texts(&payload).last().unwrap().to_string();
+        let meta = texts(&payload).last().unwrap().clone();
 
         // Tek satır: platform emojisi en solda, saat ve hemen yanında **kod biçimli** çeviri
         // notu (`Portekizce'den çevrildi`). Blok alıntı kullanılmaz.

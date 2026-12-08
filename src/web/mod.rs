@@ -133,7 +133,7 @@ fn parse_trusted_proxies(raw: &str) -> Vec<std::net::IpAddr> {
             entry
                 .parse()
                 .inspect_err(|_| {
-                    warn!("WEB_TRUSTED_PROXIES içinde geçersiz adres atlandı: {entry:?}")
+                    warn!("WEB_TRUSTED_PROXIES içinde geçersiz adres atlandı: {entry:?}");
                 })
                 .ok()
         })
@@ -169,15 +169,14 @@ pub async fn start_web_server(
     } else {
         info!("MCP endpoint kapalı: MCP_TOKEN tanımlı değil");
     }
-    let bind = match std::env::var("WEB_BIND")
+    let bind = if let Ok(bind) = std::env::var("WEB_BIND")
         .unwrap_or_else(|_| "127.0.0.1".into())
         .parse::<std::net::IpAddr>()
     {
-        Ok(bind) => bind,
-        Err(_) => {
-            error!("WebUI disabled: invalid WEB_BIND");
-            return;
-        }
+        bind
+    } else {
+        error!("WebUI disabled: invalid WEB_BIND");
+        return;
     };
     let state = WebState {
         settings,
@@ -416,7 +415,7 @@ async fn get_settings(State(state): State<WebState>) -> impl IntoResponse {
 
 /// Panelin başlık bilgileri: sürüm, gerçek WebUI portu ve `.env` kaynaklı alan adları.
 async fn get_info(State(state): State<WebState>) -> impl IntoResponse {
-    Json(state.info.clone())
+    Json(state.info)
 }
 
 async fn get_discord_roles(State(state): State<WebState>) -> impl IntoResponse {
@@ -764,7 +763,7 @@ mod tests {
         assert!(page_ids.len() > 50, "panel alanları eksik görünüyor");
 
         // 1) İstemci yalnızca sayfada var olan kimliklere erişir.
-        let looked_up = capture(APP_JS, r#"\$\('([^']+)'\)"#);
+        let looked_up = capture(APP_JS, r"\$\('([^']+)'\)");
         assert!(!looked_up.is_empty(), "istemci mantığı alanları bulmalı");
         let missing_ids: Vec<&String> = looked_up.difference(&page_ids).collect();
         assert!(
@@ -774,8 +773,8 @@ mod tests {
 
         // 2) İstemcinin değiştirdiği her sınıfın stili vardır (bölme sırasında stil kaybı
         //    sessizce bozuk görünüme yol açıyordu).
-        let toggled = capture(APP_JS, r#"classList\.(?:add|remove|toggle)\(\s*'([\w-]+)'"#);
-        let styled = capture(APP_CSS, r#"\.([A-Za-z][\w-]*)"#);
+        let toggled = capture(APP_JS, r"classList\.(?:add|remove|toggle)\(\s*'([\w-]+)'");
+        let styled = capture(APP_CSS, r"\.([A-Za-z][\w-]*)");
         let unstyled: Vec<&String> = toggled.difference(&styled).collect();
         assert!(unstyled.is_empty(), "stili olmayan sınıflar: {unstyled:?}");
 
@@ -849,7 +848,7 @@ mod tests {
         .iter()
         .map(|path| (*path).to_string())
         .collect();
-        let called = capture(APP_JS, r#"'(/api/[a-z/]*[a-z])'"#);
+        let called = capture(APP_JS, r"'(/api/[a-z/]*[a-z])'");
         assert!(!called.is_empty(), "panel API uçlarını çağırmalı");
         let unrouted: Vec<&String> = called.difference(&routed).collect();
 

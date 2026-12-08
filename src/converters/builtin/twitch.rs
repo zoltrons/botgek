@@ -260,7 +260,7 @@ fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
     let mut byline = Vec::new();
     match (&clip.broadcaster, &post.author.profile_url) {
         (Some(b), Some(channel)) => {
-            byline.push(format!("[{}]({channel})", escape_markdown(&b.display_name)))
+            byline.push(format!("[{}]({channel})", escape_markdown(&b.display_name)));
         }
         (Some(b), None) => byline.push(escape_markdown(&b.display_name)),
         _ => {}

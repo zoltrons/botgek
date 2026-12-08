@@ -440,20 +440,17 @@ async fn attach_pixiv_images(post: &BuiltinPost, resolved: &mut ResolvedMedia) {
     let urls = std::mem::take(&mut resolved.images);
     for (url, handle) in urls.into_iter().zip(handles) {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match within(remaining, handle).await {
-            Some(file) => {
-                let name = attachment_name(&file.filename, post.sensitive);
-                resolved
-                    .attachments
-                    .push(media::to_attachment(file, post.sensitive));
-                resolved.images.push(format!("attachment://{name}"));
-            }
-            None => {
-                debug!("Pixiv görseli indirilemedi, aynadan gösteriliyor: {url}");
-                resolved
-                    .images
-                    .push(super::pixiv::mirror(&url).unwrap_or(url));
-            }
+        if let Some(file) = within(remaining, handle).await {
+            let name = attachment_name(&file.filename, post.sensitive);
+            resolved
+                .attachments
+                .push(media::to_attachment(file, post.sensitive));
+            resolved.images.push(format!("attachment://{name}"));
+        } else {
+            debug!("Pixiv görseli indirilemedi, aynadan gösteriliyor: {url}");
+            resolved
+                .images
+                .push(super::pixiv::mirror(&url).unwrap_or(url));
         }
     }
 }

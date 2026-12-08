@@ -885,8 +885,7 @@ fn value_to_json(
         ValueRef::Null => serde_json::Value::Null,
         ValueRef::Integer(number) => serde_json::Value::from(number),
         ValueRef::Real(number) => serde_json::Number::from_f64(number)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
         ValueRef::Text(text) => {
             serde_json::Value::String(String::from_utf8_lossy(text).into_owned())
         }

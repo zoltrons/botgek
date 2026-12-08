@@ -75,7 +75,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         .and_then(|i| buy.get(i + 1))
         .filter(|l| PRICE_LINE.is_match(l))
         .filter(|l| value(l) > price_now.as_deref().map_or(f64::MAX, value))
-        .map(|l| l.to_string());
+        .map(std::string::ToString::to_string);
 
     Some(Product {
         title: truncate_chars(caps[2].trim(), MAX_TITLE_CHARS),

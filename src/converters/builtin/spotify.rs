@@ -683,7 +683,7 @@ fn best_image(entity: &Value) -> Option<String> {
     for image in images {
         if let Some(url) = image.get("url").and_then(Value::as_str) {
             let width = image.get("maxWidth").and_then(Value::as_u64).unwrap_or(0);
-            let better = best.as_ref().map(|(w, _)| width > *w).unwrap_or(true);
+            let better = best.as_ref().is_none_or(|(w, _)| width > *w);
             if better {
                 best = Some((width, url.to_string()));
             }
@@ -960,7 +960,7 @@ mod tests {
             &view,
             "https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3",
         );
-        let components = Value::Array(card.components.clone());
+        let components = Value::Array(card.components);
         assert!(component_with_id(&components, TRACK_LIST_COMPONENT_ID).is_some());
         assert!(component_with_id(&components, PAGER_COMPONENT_ID).is_none());
 
@@ -1008,7 +1008,7 @@ mod tests {
             &view,
             "https://open.spotify.com/playlist/0ej4YNptsYtdPEYN5y4bvc",
         );
-        let mut children = card.components.clone();
+        let mut children = card.components;
         // Gönderimde spoiler uygulanmış liste metni.
         children[2]["content"] = json!(format!("||{}||", children[2]["content"].as_str().unwrap()));
         let mut message = json!([

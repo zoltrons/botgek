@@ -75,12 +75,11 @@ impl Pseudonyms {
         if user == self.asker {
             return "Kullanıcı".to_string();
         }
-        let index = match self.others.iter().position(|other| *other == user) {
-            Some(index) => index,
-            None => {
-                self.others.push(user);
-                self.others.len() - 1
-            }
+        let index = if let Some(index) = self.others.iter().position(|other| *other == user) {
+            index
+        } else {
+            self.others.push(user);
+            self.others.len() - 1
         };
         match u8::try_from(index).ok().filter(|i| *i < 26) {
             Some(i) => format!("Kişi {}", char::from(b'A' + i)),
@@ -161,14 +160,13 @@ fn message_text(msg: &Message, names: &mut Pseudonyms) -> String {
 }
 
 fn is_image(attachment: &serenity::all::Attachment) -> bool {
-    match attachment.content_type.as_deref() {
-        Some(kind) => kind.starts_with("image/"),
-        None => {
-            let name = attachment.filename.to_ascii_lowercase();
-            [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-                .iter()
-                .any(|ext| name.ends_with(ext))
-        }
+    if let Some(kind) = attachment.content_type.as_deref() {
+        kind.starts_with("image/")
+    } else {
+        let name = attachment.filename.to_ascii_lowercase();
+        [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
     }
 }
 

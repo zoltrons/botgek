@@ -186,18 +186,15 @@ fn meta_key_and_content(tag: &str) -> (Option<&str>, Option<&str>) {
             let q = bytes[i];
             i += 1;
             let vstart = i;
-            match memchr::memchr(q, &bytes[i..end]) {
-                Some(rel) => {
-                    i += rel + 1;
-                    &tag[vstart..vstart + rel]
+            if let Some(rel) = memchr::memchr(q, &bytes[i..end]) {
+                i += rel + 1;
+                &tag[vstart..vstart + rel]
+            } else {
+                // Eşleşmeyen tırnak: sonraki boşluğa/etiket sonuna kadar oku.
+                while i < end && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
                 }
-                None => {
-                    // Eşleşmeyen tırnak: sonraki boşluğa/etiket sonuna kadar oku.
-                    while i < end && !bytes[i].is_ascii_whitespace() {
-                        i += 1;
-                    }
-                    &tag[vstart..i]
-                }
+                &tag[vstart..i]
             }
         } else {
             let vstart = i;

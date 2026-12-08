@@ -417,7 +417,7 @@ mod tests {
         for html in [
             r#"<title>Log in</title><meta property="og:title" content="Log in">"#,
             r#"<meta property="og:title" content="YouTube"><meta property="og:image" content="https://cdn.example.test/logo.jpg">"#,
-            r#"<title>Before you continue</title>"#,
+            r"<title>Before you continue</title>",
         ] {
             assert!(
                 from_html(

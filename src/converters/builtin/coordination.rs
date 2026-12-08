@@ -10,17 +10,18 @@ static LOCKS: LazyLock<Locks> = LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 pub async fn lock(key: String) -> OwnedMutexGuard<()> {
     let lock = {
-        let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut locks = LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if locks.len() >= 64 {
             locks.retain(|_, value| value.strong_count() > 0);
         }
-        match locks.get(&key).and_then(Weak::upgrade) {
-            Some(lock) => lock,
-            None => {
-                let lock = Arc::new(Mutex::new(()));
-                locks.insert(key, Arc::downgrade(&lock));
-                lock
-            }
+        if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+            lock
+        } else {
+            let lock = Arc::new(Mutex::new(()));
+            locks.insert(key, Arc::downgrade(&lock));
+            lock
         }
     };
     lock.lock_owned().await
