@@ -97,7 +97,9 @@ impl Source {
                 let tweet = response
                     .tweet
                     .ok_or_else(|| format!("fxtwitter yanıtında gönderi yok: {id}"))?;
-                Ok(fx_to_post(&tweet, url, engine))
+                let mut post = fx_to_post(&tweet, url, engine);
+                hide_reply_mentions(&mut post);
+                Ok(post)
             }
             Self::Vx => {
                 // vx yoldaki kullanıcı adını yalnızca biçim için ister; her segment çalışır.
@@ -394,6 +396,8 @@ fn apply_translation_from(
         }
     };
     copy(target, candidate);
+    // vx yanıt bilgisini vermez: çevirisi baştaki bahsetmeleri geri getirmesin.
+    hide_reply_mentions(target);
     // Link kartı adresi taşıyor: çeviriyle sondaki çıplak adres geri dönmesin.
     if target.link_preview.is_some()
         && let Some(url) = external_link(&target.text)
@@ -611,22 +615,71 @@ pub fn find_tweet_url(text: &str) -> Option<String> {
         .map(|caps| format!("https://x.com/{}/status/{}", &caps[1], &caps[2]))
 }
 
+/// `/gif-yap` sonucu bulunamadığında nedeni.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GifError {
+    /// Gönderi okunamadı (silinmiş, gizli, servis hatası).
+    Unreadable(String),
+    /// FxEmbed GIF servisi yanıt vermiyor ve gönderideki videoların vx yedeği yok.
+    ServiceDown,
+}
+
+/// FxEmbed GIF servisinin ayakta olup olmadığına bakılan süre. Dönüşüm uzun sürebilir: süre
+/// dolarsa servis çalışıyor sayılır, yalnızca hata yanıtı (ör. 530) yedeğe geçirir.
+const GIF_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
 /// `/gif-yap`: tweet'in (yoksa alıntının) videoları için 480p kaynaklı FxEmbed GIF bağlantıları.
-pub async fn gif_links(client: &reqwest::Client, url: &str) -> Result<Vec<String>, String> {
-    let id = extract_tweet_id(url).ok_or("Geçerli bir X/Twitter gönderi bağlantısı değil.")?;
-    let response: FxResponse =
-        super::get_json(client, &format!("{FXTWITTER_URL}/i/status/{id}")).await?;
+/// FxEmbed GIF servisi hata verirse X GIF'leri vxTwitter'ın AVIF dönüştürücüsüne düşer.
+pub async fn gif_links(client: &reqwest::Client, url: &str) -> Result<Vec<String>, GifError> {
+    let id = extract_tweet_id(url).ok_or_else(|| {
+        GifError::Unreadable("Geçerli bir X/Twitter gönderi bağlantısı değil.".into())
+    })?;
+    let response: FxResponse = super::get_json(client, &format!("{FXTWITTER_URL}/i/status/{id}"))
+        .await
+        .map_err(GifError::Unreadable)?;
     let tweet = response
         .tweet
-        .ok_or_else(|| format!("fxtwitter yanıtında gönderi yok: {id}"))?;
-    let links = fx_gif_links(&tweet);
-    match tweet.quote.as_deref() {
-        Some(quote) if links.is_empty() => Ok(fx_gif_links(quote)),
-        _ => Ok(links),
+        .ok_or_else(|| GifError::Unreadable(format!("fxtwitter yanıtında gönderi yok: {id}")))?;
+    let mut videos = gif_sources(&tweet);
+    if videos.is_empty()
+        && let Some(quote) = tweet.quote.as_deref()
+    {
+        videos = gif_sources(quote);
+    }
+    let fx: Vec<String> = videos
+        .iter()
+        .filter_map(|video| super::media::fx_gif_url(video))
+        .collect();
+    let Some(first) = fx.first() else {
+        return Ok(Vec::new());
+    };
+    if fx_gif_service_up(client, first).await {
+        return Ok(fx);
+    }
+    let vx: Vec<String> = videos
+        .iter()
+        .filter_map(|video| super::media::vx_gif_url(video))
+        .collect();
+    if vx.is_empty() {
+        Err(GifError::ServiceDown)
+    } else {
+        Ok(vx)
     }
 }
 
-fn fx_gif_links(tweet: &FxTweet) -> Vec<String> {
+async fn fx_gif_service_up(client: &reqwest::Client, link: &str) -> bool {
+    match client.get(link).timeout(GIF_PROBE_TIMEOUT).send().await {
+        Ok(response) => response.status().is_success(),
+        Err(err) if err.is_timeout() => true,
+        Err(err) => {
+            debug!("FxEmbed GIF servisine ulaşılamadı: {err}");
+            false
+        }
+    }
+}
+
+/// GIF'e çevrilecek videoların kaynak mp4'leri: her video için 480p'ye en yakın sürüm.
+fn gif_sources(tweet: &FxTweet) -> Vec<String> {
     tweet
         .media
         .videos
@@ -636,7 +689,7 @@ fn fx_gif_links(tweet: &FxTweet) -> Vec<String> {
                 .min_by_key(|format| gif_variant_rank(format))
                 .and_then(|format| format.url.as_deref())
                 .or(video.url.as_deref())
-                .and_then(super::media::fx_gif_url)
+                .map(str::to_string)
         })
         .collect()
 }
@@ -851,14 +904,18 @@ fn fx_to_post(tweet: &FxTweet, fallback_url: &str, engine: &EngineSettings) -> B
         Some(Box::new(fx_to_post(quoted, &url, engine)))
     });
     fx_translation(&mut post, tweet.translation.as_ref(), engine);
-    if post.reply_to.is_some() {
-        post.text = strip_reply_mentions(&post.text);
-    }
     post
 }
 
 /// Yanıtın başındaki `@kullanıcı` dizisi X'te gösterilmez; kimin yanıtlandığını kartın
-/// "Yanıtlanan" satırı söyler. Yalnızca bahsetmeden oluşan yanıt olduğu gibi kalır.
+/// "Yanıtlanan" satırı söyler. Yalnızca ana gönderide: alıntı bloğunda o satır yoktur.
+fn hide_reply_mentions(post: &mut BuiltinPost) {
+    if post.reply_to.is_some() {
+        post.text = strip_reply_mentions(&post.text);
+    }
+}
+
+/// Baştaki `@kullanıcı` dizisini atar; yalnızca bahsetmeden oluşan metin olduğu gibi kalır.
 fn strip_reply_mentions(text: &str) -> String {
     let mut rest = text.trim_start();
     while let Some(after) = rest.strip_prefix('@') {

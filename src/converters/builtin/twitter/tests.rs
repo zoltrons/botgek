@@ -598,13 +598,14 @@ async fn live_fetch_main_and_alternative_sources() {
 #[test]
 fn reply_hides_the_leading_mentions_like_x() {
     let reply = |text: &str| {
-        fx(&json!({
+        let mut post = fx(&json!({
             "url": "https://x.com/StadiaTime/status/2",
             "text": text,
             "author": { "screen_name": "StadiaTime" },
             "replying_to": "BNGServerStatus", "replying_to_status": "1",
-        }))
-        .text
+        }));
+        hide_reply_mentions(&mut post);
+        post.text
     };
     assert_eq!(
         reply("@BNGServerStatus @Bungie If we can't play, we'll do it ourselves!"),
@@ -619,13 +620,35 @@ fn reply_hides_the_leading_mentions_like_x() {
         "@BNGServerStatus",
         "yalnızca bahsetme kalır"
     );
-    let standalone = fx(&json!({
+
+    let mut standalone = fx(&json!({
         "url": "https://x.com/a/status/3",
         "text": "@Bungie fix it",
         "author": { "screen_name": "a" },
+        "quote": {
+            "url": "https://x.com/b/status/4",
+            "text": "@elonmusk you're wrong",
+            "author": { "screen_name": "b" },
+            "replying_to": "elonmusk", "replying_to_status": "5",
+        },
     }));
+    hide_reply_mentions(&mut standalone);
     assert_eq!(
         standalone.text, "@Bungie fix it",
         "yanıt değilse dokunulmaz"
     );
+    assert_eq!(
+        standalone.quote.unwrap().text,
+        "@elonmusk you're wrong",
+        "alıntıda Yanıtlanan satırı yok: kime yazıldığı metinde kalır"
+    );
+}
+
+#[test]
+fn late_vx_translation_keeps_reply_mentions_hidden() {
+    let mut target = post("en", "If we can't play");
+    target.reply_to = reply_parent(Some("BNGServerStatus"), Some("1"));
+    let candidate = translated("en", "@BNGServerStatus Oynayamıyorsak kendimiz yaparız");
+    apply_translation_from(&mut target, &candidate, &engine());
+    assert_eq!(target.text, "Oynayamıyorsak kendimiz yaparız");
 }

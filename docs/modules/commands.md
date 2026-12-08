@@ -78,7 +78,9 @@ Bileşen/modal etiketleri `custom_id`nin ilk parçasıdır (oyun durumu loga sı
 ### `/gif-yap`
 
 X gönderisindeki videoyu ya da GIF'i FxEmbed GIF servisine (`gif.fxtwitter.com`) yönlendiren bir bağlantı
-gönderir (`media::fx_gif_url`). Hedef gönderi sırayla: verilen `link`, linksiz komutta kanaldaki son 25
+gönderir (`media::fx_gif_url`). FxEmbed GIF servisi ilk bağlantıya 4 sn içinde hata dönerse (ör. Cloudflare 530)
+X GIF'leri (`tweet_video`) vxTwitter dönüştürücüsüne (`gifconvert.vxtwitter.com/tweet_video/{id}.avif`,
+`media::vx_gif_url`) düşer; gerçek videoların yedeği yoktur, kullanıcıya servisin çalışmadığı söylenir. Hedef gönderi sırayla: verilen `link`, linksiz komutta kanaldaki son 25
 mesajda bulunan en yeni X bağlantısı ya da bot kartı, mesaj komutunda hedef mesaj. Bot kartında bağlantı
 Components V2 metninde durur ve serenity modelinde tutulmadığı için mesaj REST'ten ham JSON olarak okunur.
 

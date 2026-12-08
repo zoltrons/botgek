@@ -1,9 +1,10 @@
 //! `/gif-yap` ve mesaja sağ tık → **Apps → GIF yap**: X gönderisindeki videoyu (veya GIF'i)
 //! FxEmbed'in GIF servisine (`gif.fxtwitter.com`) yönlendiren bağlantıyı gönderir.
 //!
-//! vxTwitter gifconvert yalnızca X GIF'lerini (`tweet_video`) dönüştürür; gerçek videolar
-//! orijinal mp4'e geri yönlendirilir. FxEmbed servisi videoları da GIF'e çevirdiği için bu
-//! komut onu kullanır (bkz. [`media::fx_gif_url`]).
+//! vxTwitter gifconvert yalnızca X GIF'lerini (`tweet_video`) animasyonlu AVIF'e dönüştürür;
+//! gerçek videolar için karşılığı yoktur. FxEmbed servisi videoları da GIF'e çevirdiği için
+//! komut onu kullanır; FxEmbed hata verirse (ör. Cloudflare 530) X GIF'leri vxTwitter'a düşer
+//! (bkz. `twitter::gif_links`).
 //!
 //! Hedef gönderi şu sırayla bulunur:
 //! - `/gif-yap link:<bağlantı>`: verilen bağlantı.
@@ -35,6 +36,8 @@ const USAGE: &str = "Videolu bir X gönderisi bulamadım. Bağlantı ver: \
 `/gif-yap link:https://x.com/kullanici/status/123`\n\
 Ya da karta/mesaja sağ tık → **Apps → GIF yap**.";
 const NO_VIDEO: &str = "Bu gönderide video ya da GIF yok.";
+const SERVICE_DOWN: &str = "GIF servisi (FxEmbed) şu an çalışmıyor. X GIF'leri yedek servisle \
+çevrilebiliyor ama videolar için yedek yok; biraz sonra yeniden dene.";
 
 pub fn definitions() -> Vec<CreateCommand> {
     vec![
@@ -84,7 +87,11 @@ pub async fn handle(
         Some(url) => match twitter::gif_links(http_client, &url).await {
             Ok(links) if links.is_empty() => Err(NO_VIDEO.to_string()),
             Ok(links) => Ok(links.join("\n")),
-            Err(err) => {
+            Err(twitter::GifError::ServiceDown) => {
+                warn!(%url, "FxEmbed GIF servisi yanıt vermiyor; videonun yedeği yok");
+                Err(SERVICE_DOWN.to_string())
+            }
+            Err(twitter::GifError::Unreadable(err)) => {
                 warn!(%url, "GIF için gönderi okunamadı: {err}");
                 Err("Gönderi okunamadı; silinmiş ya da gizli olabilir.".to_string())
             }
