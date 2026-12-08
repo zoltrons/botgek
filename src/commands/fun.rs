@@ -35,7 +35,7 @@ use serenity::all::{
 use tracing::warn;
 
 use super::{everywhere, string_option};
-use crate::converters::builtin::components::{self, row, text};
+use crate::converters::builtin::components::{self, container, row, text};
 use crate::converters::builtin::render::escape_markdown;
 use crate::converters::builtin::v2::COMPONENTS_V2_FLAG;
 use crate::utils::{truncate_chars, unix_millis, unix_secs};
@@ -508,17 +508,15 @@ fn compat_card(a: &Profile, b: &Profile) -> Value {
         a.id, b.id
     )));
 
-    let picker = json!({
-        "type": 1,
-        "components": [{
-            "type": 5,
-            "custom_id": "fun:uyum:pick",
-            "placeholder": "💘 Sen de birini dene…",
-            "min_values": 1,
-            "max_values": 1
-        }]
-    });
-    v2_message(vec![container(accent, children), picker])
+    // 5 = kullanıcı seçici.
+    let picker = row(vec![json!({
+        "type": 5,
+        "custom_id": "fun:uyum:pick",
+        "placeholder": "💘 Sen de birini dene…",
+        "min_values": 1,
+        "max_values": 1
+    })]);
+    v2_message(vec![container(Some(accent), children), picker])
 }
 
 /// Kullanıcı seçiciden gelen uyum isteği: tıklayan kişi × seçilen kişi, yeni mesaj olarak.
@@ -887,7 +885,7 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
         }
     }
 
-    let mut components = vec![container(accent, children)];
+    let mut components = vec![container(Some(accent), children)];
     components.extend(rows);
     v2_message(components)
 }
@@ -1000,19 +998,17 @@ fn guess_modal(id: &str) -> Value {
         "data": {
             "custom_id": format!("fun:tahmin:{id}:m"),
             "title": "🎯 Tahminin ne?",
-            "components": [{
-                "type": 1,
-                "components": [{
-                    "type": 4,
-                    "custom_id": GUESS_INPUT,
-                    "style": 1,
-                    "label": format!("1 ile {max} arasında bir sayı"),
-                    "placeholder": format!("örn. {}", max / 2),
-                    "min_length": 1,
-                    "max_length": 4,
-                    "required": true
-                }]
-            }]
+            // 4 = metin girişi.
+            "components": [row(vec![json!({
+                "type": 4,
+                "custom_id": GUESS_INPUT,
+                "style": 1,
+                "label": format!("1 ile {max} arasında bir sayı"),
+                "placeholder": format!("örn. {}", max / 2),
+                "min_length": 1,
+                "max_length": 4,
+                "required": true
+            })])]
         }
     })
 }
@@ -1136,7 +1132,7 @@ fn guess_card(id: u64, game: &Guessing) -> Value {
         ]));
     }
 
-    let mut components = vec![container(accent, children)];
+    let mut components = vec![container(Some(accent), children)];
     components.extend(rows);
     v2_message(components)
 }
@@ -1181,7 +1177,7 @@ fn eight_ball_response(asker: UserId, question: &str) -> Value {
     let (answer, accent) = EIGHT_BALL[(random_u64() % EIGHT_BALL.len() as u64) as usize];
     let question = escape_markdown(&truncate_chars(question, 200)).replace('\n', " ");
     let card = container(
-        accent,
+        Some(accent),
         vec![
             text(format!("## 🎱 Sihirli 8 Top\n> {question}")),
             separator(true),
@@ -1498,7 +1494,7 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
                 .map(|(wire, (emoji, _))| {
                     let cut = game.is_cut(wire);
                     json!({
-                        "type": 2,
+                        "type": components::BUTTON,
                         "style": STYLE_SECONDARY,
                         "emoji": { "name": if cut { "✂️" } else { *emoji } },
                         "custom_id": format!("fun:bomba:{id}:{wire}"),
@@ -1518,7 +1514,7 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
         }
     }
 
-    let mut components = vec![container(accent, children)];
+    let mut components = vec![container(Some(accent), children)];
     components.extend(rows);
     v2_message(components)
 }
@@ -1737,7 +1733,7 @@ fn reflex_card(id: u64, game: &Reflex) -> Value {
         children.push(text(format!("🚫 Erken basanlar: {names}")));
     }
 
-    v2_message(vec![container(accent, children), row(vec![action])])
+    v2_message(vec![container(Some(accent), children), row(vec![action])])
 }
 
 // ─── Kahve falı ───────────────────────────────────────────────────────────────
@@ -1815,7 +1811,7 @@ fn fortune_response(user: UserId, asker: UserId, day: u64) -> Value {
         footer.push_str(&format!(" • <@{asker}> baktı"));
     }
     let card = container(
-        0x6F4E37,
+        Some(0x6F4E37),
         vec![
             text(format!(
                 "## ☕ Kahve Falı\n<@{user}> fincanını kapattı, soğuttu, çevirdi…"
@@ -1972,12 +1968,6 @@ fn gallery(urls: &[&str]) -> Value {
         .map(|url| json!({ "media": { "url": url } }))
         .collect();
     json!({ "type": components::MEDIA_GALLERY, "items": items })
-}
-
-fn container(accent: u32, children: Vec<Value>) -> Value {
-    let mut container = components::container(children);
-    container["accent_color"] = json!(accent);
-    container
 }
 
 fn button(style: u8, label: &str, emoji: &str, custom_id: &str) -> Value {

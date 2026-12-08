@@ -17,7 +17,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use super::components::{self, row, section, separator, text, thumbnail};
+use super::components::{self, action_button, row, section, separator, text, thumbnail};
 use super::render::{escape_markdown, format_count};
 use super::{Author, BuiltinPost, CustomCard, MAX_BODY_BYTES, Media, MediaKind};
 use crate::converters::parser::{ParsedPost, Platform};
@@ -520,18 +520,13 @@ fn track_page(
             "type": components::ACTION_ROW,
             "id": PAGER_COMPONENT_ID,
             "components": [
-                page_button("◀", &target(page.saturating_sub(1)), page == 0),
-                page_button(&format!("{}/{pages}", page + 1), PAGE_INDICATOR_CUSTOM_ID, true),
-                page_button("▶", &target(page + 1), page + 1 >= pages),
+                action_button("◀", target(page.saturating_sub(1)), page == 0),
+                action_button(&format!("{}/{pages}", page + 1), PAGE_INDICATOR_CUSTOM_ID, true),
+                action_button("▶", target(page + 1), page + 1 >= pages),
             ],
         })
     });
     Some((list, pager))
-}
-
-/// `{"type": 2, "style": 2, ...}` — gri (secondary) sayfa butonu.
-fn page_button(label: &str, custom_id: &str, disabled: bool) -> Value {
-    json!({ "type": 2, "style": 2, "label": label, "custom_id": custom_id, "disabled": disabled })
 }
 
 /// Sayfa butonu tıklaması: `custom_id`'den hedefi ve sayfayı okur, parça listesini yeniden

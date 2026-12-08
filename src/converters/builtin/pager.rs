@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 
-use super::components::ACTION_ROW;
+use super::components::{ACTION_ROW, action_button};
 use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown};
 use crate::config::Config;
 use crate::converters::parser::{Platform, parse_message};
@@ -56,13 +56,12 @@ pub fn pager_row(post: &BuiltinPost, page: usize) -> Option<Value> {
 
 /// ◀ n/N ▶ satırı; `target` sayfa düğmesinin `custom_id`'sini, `indicator` ortadaki pasif düğmeninkini verir.
 fn nav_row(page: usize, pages: usize, target: impl Fn(usize) -> String, indicator: &str) -> Value {
-    let button = |label: &str, id: String, disabled: bool| json!({ "type": 2, "style": 2, "label": label, "custom_id": id, "disabled": disabled });
     json!({
         "type": ACTION_ROW,
         "components": [
-            button("◀", target(page.saturating_sub(1)), page == 0),
-            button(&format!("{}/{pages}", page + 1), indicator.to_string(), true),
-            button("▶", target((page + 1).min(pages - 1)), page + 1 >= pages),
+            action_button("◀", target(page.saturating_sub(1)), page == 0),
+            action_button(&format!("{}/{pages}", page + 1), indicator.to_string(), true),
+            action_button("▶", target((page + 1).min(pages - 1)), page + 1 >= pages),
         ],
     })
 }
@@ -122,10 +121,11 @@ pub fn read_more_row(post: &BuiltinPost, hidden: bool) -> Option<Value> {
     let flag = if hidden { 's' } else { 'a' };
     Some(json!({
         "type": ACTION_ROW,
-        "components": [{
-            "type": 2, "style": 2, "label": "Devamını oku",
-            "custom_id": format!("{TEXT_CUSTOM_ID_PREFIX}0:{flag}:{path}"),
-        }],
+        "components": [action_button(
+            "Devamını oku",
+            format!("{TEXT_CUSTOM_ID_PREFIX}0:{flag}:{path}"),
+            false,
+        )],
     }))
 }
 

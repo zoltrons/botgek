@@ -16,11 +16,19 @@ pub const CONTAINER: u64 = 17;
 pub const STYLE_LINK: u64 = 5;
 
 pub fn text(content: impl Into<String>) -> Value {
-    json!({ "type": TEXT_DISPLAY, "content": content.into() })
+    with(
+        json!({ "type": TEXT_DISPLAY }),
+        "content",
+        Value::String(content.into()),
+    )
 }
 
 pub fn row(components: Vec<Value>) -> Value {
-    json!({ "type": ACTION_ROW, "components": components })
+    with(
+        json!({ "type": ACTION_ROW }),
+        "components",
+        Value::Array(components),
+    )
 }
 
 /// `emoji`: `{"name": ..., "id": ...}` ya da `null`.
@@ -32,8 +40,18 @@ pub fn link_button(label: &str, url: &str, emoji: Option<Value>) -> Value {
     button
 }
 
+/// Gri eylem butonu (sayfa, "Devamını oku"); tıklaması `custom_id` ile bota döner.
+pub fn action_button(label: &str, custom_id: impl Into<String>, disabled: bool) -> Value {
+    json!({ "type": BUTTON, "style": 2, "label": label, "custom_id": custom_id.into(), "disabled": disabled })
+}
+
 pub fn section(components: Vec<Value>, accessory: Value) -> Value {
-    json!({ "type": SECTION, "components": components, "accessory": accessory })
+    let section = with(
+        json!({ "type": SECTION }),
+        "components",
+        Value::Array(components),
+    );
+    with(section, "accessory", accessory)
 }
 
 pub fn thumbnail(url: &str, description: &str) -> Value {
@@ -45,6 +63,21 @@ pub fn separator(divider: bool, spacing: u8) -> Value {
     json!({ "type": SEPARATOR, "divider": divider, "spacing": spacing })
 }
 
-pub fn container(components: Vec<Value>) -> Value {
-    json!({ "type": CONTAINER, "components": components })
+/// `accent`: kartın sol kenar rengi.
+pub fn container(accent: Option<u32>, components: Vec<Value>) -> Value {
+    let mut container = with(
+        json!({ "type": CONTAINER }),
+        "components",
+        Value::Array(components),
+    );
+    if let Some(accent) = accent {
+        container["accent_color"] = json!(accent);
+    }
+    container
+}
+
+/// Değeri kopyalamadan alana taşır (`json!` gömülen her değeri kopyalar).
+fn with(mut object: Value, key: &str, value: Value) -> Value {
+    object[key] = value;
+    object
 }

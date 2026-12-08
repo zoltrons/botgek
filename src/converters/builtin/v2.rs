@@ -30,9 +30,7 @@
 use serde_json::{Value, json};
 use serenity::all::UserId;
 
-use super::components::{
-    self, CONTAINER, MEDIA_GALLERY, SECTION, SEPARATOR, TEXT_DISPLAY, THUMBNAIL, section,
-};
+use super::components::{self, MEDIA_GALLERY, SECTION, TEXT_DISPLAY, THUMBNAIL, section};
 use super::pager;
 use super::render::{RenderOptions, ResolvedMedia, escape_markdown, format_count};
 use super::{BuiltinPost, Impersonation};
@@ -300,14 +298,7 @@ fn components_payload(card: &V2Card<'_>) -> Value {
     enforce_cumulative_text_limit(&mut top, &mut children);
 
     // Kart her zaman son bileşendir: kullanıcı metni (varsa) onun üstünde durur.
-    let mut container = json!({
-        "type": CONTAINER,
-        "components": children,
-    });
-    if let Some(color) = accent {
-        container["accent_color"] = json!(color);
-    }
-    top.push(container);
+    top.push(components::container(accent, children));
     // Platformun bağlantı butonları kartın dışında, hemen altında durur.
     if let Some(custom) = &card.post.custom_card {
         top.extend(custom.buttons.iter().cloned());
@@ -1375,6 +1366,7 @@ fn attachments_json(resolved: &ResolvedMedia) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::converters::builtin::components::{CONTAINER, SEPARATOR};
     use crate::converters::builtin::{Author, LinkPreview, Media, MediaKind, Stats, Translation};
     use crate::settings::EngineSettings;
 

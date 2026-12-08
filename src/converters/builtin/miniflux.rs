@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::components::{link_button, row, section, separator, text, thumbnail};
+use super::components::{action_button, link_button, row, section, separator, text, thumbnail};
 use super::pager::paginate;
 use super::{Author, BuiltinPost, CustomCard, render::escape_markdown, unescape_html};
 use crate::converters::parser::{ParsedPost, Platform};
@@ -524,10 +524,11 @@ enum View {
 }
 
 fn nav_button(label: &str, action: &str, code: &str, host: &str, disabled: bool) -> Value {
-    json!({
-        "type": 2, "style": 2, "label": label, "disabled": disabled,
-        "custom_id": format!("{CUSTOM_ID_PREFIX}{action}:{code}:{host}"),
-    })
+    action_button(
+        label,
+        format!("{CUSTOM_ID_PREFIX}{action}:{code}:{host}"),
+        disabled,
+    )
 }
 
 /// Gövde bileşeni ve buton satırı. `PREVIEW_CHARS`'a kadar makale tam gösterilir ve yalnızca

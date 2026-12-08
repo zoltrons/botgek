@@ -143,8 +143,6 @@ const MAX_FAVORITES: usize = 4;
 const MAX_RECENT: usize = 4;
 const MAX_PROFILE_LINKS: usize = 2;
 
-// Components V2 bileşen türleri (yalnızca burada kullanılanlar).
-
 static TARGET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https://letterboxd\.com/(?:film/([a-z0-9-]+)/|([A-Za-z0-9_]+)/film/([a-z0-9-]+)/(?:([0-9]{1,6})/)?)")
         .expect("geçerli Letterboxd hedef regex")
@@ -1160,7 +1158,12 @@ fn link_button(label: &str, url: &str, icon: Option<Emoji>) -> Value {
 }
 
 /// Posterli bölüm; poster yoksa erişilebilirlik bir bağlantı butonu olur.
-fn section(children: Vec<Value>, poster: Option<&str>, fallback_url: &str, alt: &str) -> Value {
+fn poster_section(
+    children: Vec<Value>,
+    poster: Option<&str>,
+    fallback_url: &str,
+    alt: &str,
+) -> Value {
     let accessory = match poster {
         Some(url) => thumbnail(url, alt),
         None => link_button("Letterboxd", fallback_url, Some(EMOJI_LOGO)),
@@ -1284,7 +1287,7 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
             review.url
         )));
     }
-    components.push(section(
+    components.push(poster_section(
         section_children,
         film.poster.as_deref(),
         &film.url,
@@ -1348,7 +1351,7 @@ fn review_card(review: &Review) -> CustomCard {
         header.push_str(&format!("\n{verdict}"));
     }
 
-    let mut components = vec![section(
+    let mut components = vec![poster_section(
         vec![text(header)],
         review.poster.as_deref(),
         &review.url,
@@ -1602,7 +1605,7 @@ fn profile_card(profile: &Profile) -> CustomCard {
     }
 
     // Discord'da Section aksesuarı zorunludur: avatar yoksa profil bağlantı butonu konur.
-    let mut components = vec![section(
+    let mut components = vec![poster_section(
         section_children,
         profile.avatar.as_deref(),
         &profile.url,
@@ -2029,15 +2032,14 @@ pub fn who_watched_card(
     json!({
         "flags": COMPONENTS_V2_FLAG,
         "allowed_mentions": { "parse": [] },
-        "components": [{
-            "type": components::CONTAINER,
-            "accent_color": LETTERBOXD_GREEN,
-            "components": [
-                section(vec![text(header)], film.poster.as_deref(), &film.url, &alt),
-                { "type": components::SEPARATOR, "spacing": 1 },
+        "components": [components::container(
+            Some(LETTERBOXD_GREEN),
+            vec![
+                poster_section(vec![text(header)], film.poster.as_deref(), &film.url, &alt),
+                separator(true, 1),
                 text(list.trim_end()),
             ],
-        }],
+        )],
     })
 }
 

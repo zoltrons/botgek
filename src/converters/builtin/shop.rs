@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::json;
 
+use super::components::{link_button, row};
 use super::render::escape_markdown as escape;
 use super::{Author, BuiltinPost, CustomCard};
 use crate::converters::parser::Platform;
@@ -184,10 +185,7 @@ pub(super) fn build_card(p: &Product, fetched_at: u64) -> CustomCard {
         accent_color: Some(p.accent),
         video_components: None,
         // Kartın altında tek bağlantı butonu (izleme parametresiz temiz link).
-        buttons: vec![json!({
-            "type": 1,
-            "components": [{ "type": 2, "style": 5, "label": p.button_label, "url": p.clean_url }],
-        })],
+        buttons: vec![row(vec![link_button(p.button_label, &p.clean_url, None)])],
         embed: Some(embed),
     }
 }
