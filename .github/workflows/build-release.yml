@@ -107,6 +107,10 @@ jobs:
     # glibc'yi (2.36) verir; çapraz derleme ve QEMU yoktur.
     runs-on: ubuntu-24.04-arm
     container: rust:1.99.1-bookworm
+    # Container'da varsayılan kabuk `sh`'tir; adımlar `set -o pipefail` gibi bash özellikleri kullanır.
+    defaults:
+      run:
+        shell: bash
     # Soğuk cache'te derleme (vendored OpenSSL/SQLite + LTO) uzun sürebilir;
     # üst sınır yalnızca asılı kalan işleri keser.
     timeout-minutes: 60
