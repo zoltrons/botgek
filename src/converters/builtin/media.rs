@@ -184,30 +184,14 @@ pub fn gif_convert_url(url: &str) -> Option<String> {
     ))
 }
 
-/// FxEmbed'in GIF dönüştürme servisi (`gif.fxtwitter.com`): `/gif-yap` komutu için.
-///
-/// vxTwitter gifconvert yalnızca `tweet_video` (X GIF'i) kabul eder; FxEmbed'in servisi ise
-/// gerçek videoları (`ext_tw_video`, `amplify_video`) da `image/gif`'e çevirir. Servis
-/// `video.twimg.com` yolunu aynen alır, uzantı `.gif` olarak verilir:
-/// `https://video.twimg.com/ext_tw_video/<id>/pu/vid/480x270/<ad>.mp4?tag=14`
-///   → `https://gif.fxtwitter.com/ext_tw_video/<id>/pu/vid/480x270/<ad>.gif`
-pub fn fx_gif_url(url: &str) -> Option<String> {
-    let clean = url.split(['?', '#']).next()?.trim();
-    let path = clean.strip_prefix("https://video.twimg.com/")?;
-    let stem = path.strip_suffix(".mp4")?;
-    (!stem.is_empty()).then(|| format!("https://gif.fxtwitter.com/{stem}.gif"))
-}
-
-/// vxTwitter yedeği: yalnızca X GIF'lerini (`tweet_video`) animasyonlu AVIF'e çevirir; gerçek
-/// videolar için karşılığı yoktur.
-/// `https://video.twimg.com/tweet_video/<id>.mp4` → `https://gifconvert.vxtwitter.com/tweet_video/<id>.avif`
-pub fn vx_gif_url(url: &str) -> Option<String> {
-    let clean = url.split(['?', '#']).next()?.trim();
-    let id = clean
-        .strip_prefix("https://video.twimg.com/tweet_video/")?
-        .strip_suffix(".mp4")?;
-    (!id.is_empty() && !id.contains('/'))
-        .then(|| format!("https://gifconvert.vxtwitter.com/tweet_video/{id}.avif"))
+/// `/gif-yap` kaynağı olabilecek X videosu mu: `video.twimg.com` üzerindeki MP4 (X GIF'i
+/// `tweet_video` ya da gerçek video `ext_tw_video`/`amplify_video`; HLS listeleri değil).
+pub fn is_twimg_mp4(url: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .and_then(|clean| clean.trim().strip_prefix("https://video.twimg.com/"))
+        .and_then(|path| path.strip_suffix(".mp4"))
+        .is_some_and(|stem| !stem.is_empty())
 }
 
 /// Videoyu indirir. **Reddit (v.redd.it)** gönderilerinde önce video ve sesi **sesli tek MP4**'e
@@ -437,28 +421,16 @@ mod tests {
     }
 
     #[test]
-    fn fx_gif_urls_accept_real_videos_and_gifs() {
-        assert_eq!(
-            fx_gif_url("https://video.twimg.com/ext_tw_video/1/pu/vid/480x270/a.mp4?tag=14")
-                .as_deref(),
-            Some("https://gif.fxtwitter.com/ext_tw_video/1/pu/vid/480x270/a.gif")
-        );
-        assert_eq!(
-            fx_gif_url("https://video.twimg.com/tweet_video/HTEtNFcXEAAY4Dv.mp4").as_deref(),
-            Some("https://gif.fxtwitter.com/tweet_video/HTEtNFcXEAAY4Dv.gif")
-        );
-        assert!(fx_gif_url("https://video.twimg.com/ext_tw_video/1/pu/pl/x.m3u8").is_none());
-        assert!(fx_gif_url("https://cdn.example/video.mp4").is_none());
-    }
-
-    #[test]
-    fn vx_gif_urls_cover_only_x_gifs() {
-        assert_eq!(
-            vx_gif_url("https://video.twimg.com/tweet_video/DL6zB4ZXkAAT89o.mp4?tag=1").as_deref(),
-            Some("https://gifconvert.vxtwitter.com/tweet_video/DL6zB4ZXkAAT89o.avif")
-        );
-        assert!(
-            vx_gif_url("https://video.twimg.com/amplify_video/1/vid/avc1/640x480/a.mp4").is_none()
-        );
+    fn gif_sources_are_x_mp4s_only() {
+        assert!(is_twimg_mp4(
+            "https://video.twimg.com/ext_tw_video/1/pu/vid/480x270/a.mp4?tag=14"
+        ));
+        assert!(is_twimg_mp4(
+            "https://video.twimg.com/tweet_video/HTEtNFcXEAAY4Dv.mp4"
+        ));
+        assert!(!is_twimg_mp4(
+            "https://video.twimg.com/ext_tw_video/1/pu/pl/x.m3u8"
+        ));
+        assert!(!is_twimg_mp4("https://cdn.example/video.mp4"));
     }
 }

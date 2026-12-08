@@ -9,7 +9,7 @@ X gönderisini, ilk seviye alıntısını, medyasını, metriklerini ve topluluk
 
 | Dosya | İçerik |
 | --- | --- |
-| `builtin/twitter.rs` | Kaynaklar, paralel çekim, birleştirme, bağlantı önizlemesi, GIF bağlantıları. |
+| `builtin/twitter.rs` | Kaynaklar, paralel çekim, birleştirme, bağlantı önizlemesi, `/gif-yap` kaynakları. |
 | `builtin/translate.rs` | Yalnızca "hangi gönderi çevrilir" kararı ve Türkçe çeviri notu. Ağ isteği yoktur. |
 | `builtin/twitter/tests.rs` | Tablo tabanlı testler; zaman `start_paused` ile sanal. |
 
@@ -17,7 +17,7 @@ X gönderisini, ilk seviye alıntısını, medyasını, metriklerini ve topluluk
 
 - `twitter::fetch(client, &ParsedPost, &EngineSettings) -> Result<Fetched, String>`
 - `Fetched { post: BuiltinPost, cacheable: bool }`. `cacheable` eksik sonuçta `false`'tur.
-- Yardımcılar: `find_tweet_url(text)`, `gif_links(client, url)` (`/gif-yap` için).
+- Yardımcılar: `find_tweet_url(text)`, `gif_sources_for(client, url)` (`/gif-yap` için kaynak MP4'ler).
 
 ## Nasıl çalışır
 

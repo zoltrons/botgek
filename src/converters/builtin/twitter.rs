@@ -620,17 +620,13 @@ pub fn find_tweet_url(text: &str) -> Option<String> {
 pub enum GifError {
     /// Gönderi okunamadı (silinmiş, gizli, servis hatası).
     Unreadable(String),
-    /// FxEmbed GIF servisi yanıt vermiyor ve gönderideki videoların vx yedeği yok.
-    ServiceDown,
+    /// Gönderinin bütün videoları `animated_webp::MAX_DURATION_MS`'den uzun.
+    TooLong,
 }
 
-/// FxEmbed GIF servisinin ayakta olup olmadığına bakılan süre. Dönüşüm uzun sürebilir: süre
-/// dolarsa servis çalışıyor sayılır, yalnızca hata yanıtı (ör. 530) yedeğe geçirir.
-const GIF_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
-
-/// `/gif-yap`: tweet'in (yoksa alıntının) videoları için 480p kaynaklı FxEmbed GIF bağlantıları.
-/// FxEmbed GIF servisi hata verirse X GIF'leri vxTwitter'ın AVIF dönüştürücüsüne düşer.
-pub async fn gif_links(client: &reqwest::Client, url: &str) -> Result<Vec<String>, GifError> {
+/// `/gif-yap`: tweet'in (yoksa alıntının) videolarının kaynak MP4'leri (480p'ye en yakın).
+/// Bot bunları kendisi animasyonlu WebP'ye çevirir (`animated_webp`).
+pub async fn gif_sources_for(client: &reqwest::Client, url: &str) -> Result<Vec<String>, GifError> {
     let id = extract_tweet_id(url).ok_or_else(|| {
         GifError::Unreadable("Geçerli bir X/Twitter gönderi bağlantısı değil.".into())
     })?;
@@ -646,49 +642,28 @@ pub async fn gif_links(client: &reqwest::Client, url: &str) -> Result<Vec<String
     {
         videos = gif_sources(quote);
     }
-    let Some(first) = videos
-        .first()
-        .and_then(|video| super::media::fx_gif_url(video))
-    else {
-        return Ok(Vec::new());
-    };
-    let fx_up = fx_gif_service_up(client, &first).await;
-    pick_gif_links(&videos, fx_up)
+    let found = videos.len();
+    let short = short_enough(videos);
+    if found > 0 && short.is_empty() {
+        return Err(GifError::TooLong);
+    }
+    Ok(short)
 }
 
-/// FxEmbed ayaktaysa onun GIF'leri; değilse X GIF'lerinin vx AVIF'leri, o da yoksa hata.
-fn pick_gif_links(videos: &[String], fx_up: bool) -> Result<Vec<String>, GifError> {
-    if fx_up {
-        return Ok(videos
-            .iter()
-            .filter_map(|video| super::media::fx_gif_url(video))
-            .collect());
-    }
-    let vx: Vec<String> = videos
-        .iter()
-        .filter_map(|video| super::media::vx_gif_url(video))
-        .collect();
-    if vx.is_empty() {
-        Err(GifError::ServiceDown)
-    } else {
-        Ok(vx)
-    }
-}
-
-async fn fx_gif_service_up(client: &reqwest::Client, link: &str) -> bool {
-    match client.get(link).timeout(GIF_PROBE_TIMEOUT).send().await {
-        Ok(response) => response.status().is_success(),
-        Err(err) if err.is_timeout() => true,
-        Err(err) => {
-            debug!("FxEmbed GIF servisine ulaşılamadı: {err}");
-            false
-        }
-    }
+/// Süresi sınırı aşan videoları atar (süre bilinmiyorsa dönüşüm sırasında denetlenir).
+fn short_enough(videos: Vec<(String, Option<f64>)>) -> Vec<String> {
+    let max_secs = super::animated_webp::MAX_DURATION_MS as f64 / 1000.0;
+    videos
+        .into_iter()
+        .filter(|(_, duration)| duration.is_none_or(|secs| secs <= max_secs))
+        .map(|(url, _)| url)
+        .collect()
 }
 
 /// GIF'e çevrilecek videoların kaynak mp4'leri (`video.twimg.com`): her video için 480p'ye en
-/// yakın sürüm. Çevrilemeyen video sayılmaz: yalnızca onu taşıyan tweet'te alıntıya bakılır.
-fn gif_sources(tweet: &FxTweet) -> Vec<String> {
+/// yakın sürüm ve saniye cinsinden süresi. Çevrilemeyen video sayılmaz: yalnızca onu taşıyan
+/// tweet'te alıntıya bakılır.
+fn gif_sources(tweet: &FxTweet) -> Vec<(String, Option<f64>)> {
     tweet
         .media
         .videos
@@ -698,8 +673,8 @@ fn gif_sources(tweet: &FxTweet) -> Vec<String> {
                 .min_by_key(|format| gif_variant_rank(format))
                 .and_then(|format| format.url.as_deref())
                 .or(video.url.as_deref())
-                .filter(|url| super::media::fx_gif_url(url).is_some())
-                .map(str::to_string)
+                .filter(|url| super::media::is_twimg_mp4(url))
+                .map(|url| (url.to_string(), video.duration))
         })
         .collect()
 }

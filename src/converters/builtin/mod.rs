@@ -5,6 +5,7 @@
 //! alıntı ve medya Components V2 kartı olarak gönderilir.
 
 pub mod amazon;
+pub mod animated_webp;
 pub mod bluesky;
 pub mod cache;
 pub mod components;

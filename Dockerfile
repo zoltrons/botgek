@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM debian:bookworm-slim
 
 # HTTPS istekleri için CA sertifikaları ve zaman dilimi paketi
-# ffmpeg yolu yoktur: Reddit birleştirme Rust, GIF gösterimi uzak CDN kullanır.
+# ffmpeg yolu yoktur: Reddit birleştirme Rust, kart GIF'leri uzak CDN, /gif-yap OpenH264 + libwebp (ikiliye gömülü).
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates tzdata && \
     rm -rf /var/lib/apt/lists/*

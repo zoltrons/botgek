@@ -51,6 +51,10 @@ less-avc = "0.1.5"
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 rusty_aac = "2.0.1"
 shiguredo_mp4 = "2026.5.0"
+# `/gif-yap`: MP4 → H.264 çözme (OpenH264, kaynaktan derlenir; B-kareli Main profil test edildi) → animasyonlu WebP (libwebp, `static` ile kaynaktan derlenir,
+# sistem kütüphanesi gerekmez). GIF/APNG/AVIF ölçüldü; WebP en iyi hız/boyut/bellek dengesi.
+openh264 = "0.9.10"
+webp-animation = { version = "0.10", features = ["static"] }
 zune-jpeg = "0.5.15"
 zune-core = "0.5"
 url = "2"

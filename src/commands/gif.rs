@@ -1,10 +1,6 @@
-//! `/gif-yap` ve mesaja sağ tık → **Apps → GIF yap**: X gönderisindeki videoyu (veya GIF'i)
-//! FxEmbed'in GIF servisine (`gif.fxtwitter.com`) yönlendiren bağlantıyı gönderir.
-//!
-//! vxTwitter gifconvert yalnızca X GIF'lerini (`tweet_video`) animasyonlu AVIF'e dönüştürür;
-//! gerçek videolar için karşılığı yoktur. FxEmbed servisi videoları da GIF'e çevirdiği için
-//! komut onu kullanır; FxEmbed hata verirse (ör. Cloudflare 530) X GIF'leri vxTwitter'a düşer
-//! (bkz. `twitter::gif_links`).
+//! `/gif-yap` ve mesaja sağ tık → **Apps → GIF yap**: X gönderisindeki videoları (veya
+//! GIF'leri) bot kendisi animasyonlu WebP'ye çevirip Discord'a dosya olarak yükler
+//! (`animated_webp`). Dış GIF servisi (FxEmbed, vxTwitter) kullanılmaz.
 //!
 //! Hedef gönderi şu sırayla bulunur:
 //! - `/gif-yap link:<bağlantı>`: verilen bağlantı.
@@ -15,14 +11,14 @@
 //!   Serenity modelinde korunmadığından mesaj REST üzerinden ham JSON olarak okunur.
 
 use serenity::all::{
-    CommandInteraction, CommandOptionType, CommandType, Context, CreateCommand,
+    CommandInteraction, CommandOptionType, CommandType, Context, CreateAttachment, CreateCommand,
     CreateCommandOption, CreateInteractionResponseFollowup, EditInteractionResponse, MessageId,
 };
 use tracing::{error, warn};
 
 use super::{everywhere, string_option};
 use crate::config::Config;
-use crate::converters::builtin::{raw, twitter};
+use crate::converters::builtin::{animated_webp, media, raw, twitter};
 
 /// Sohbet girdisi komutunun adı.
 pub const GIF_COMMAND: &str = "gif-yap";
@@ -36,8 +32,8 @@ const USAGE: &str = "Videolu bir X gönderisi bulamadım. Bağlantı ver: \
 `/gif-yap link:https://x.com/kullanici/status/123`\n\
 Ya da karta/mesaja sağ tık → **Apps → GIF yap**.";
 const NO_VIDEO: &str = "Bu gönderide video ya da GIF yok.";
-const SERVICE_DOWN: &str = "GIF servisi (FxEmbed) şu an çalışmıyor. X GIF'leri yedek servisle \
-çevrilebiliyor ama videolar için yedek yok; biraz sonra yeniden dene.";
+const TOO_LONG: &str = "Video 10 saniyeden uzun; yalnızca kısa videolar GIF'e çevrilir.";
+const CONVERT_FAILED: &str = "Video GIF'e çevrilemedi; biraz sonra yeniden dene.";
 
 pub fn definitions() -> Vec<CreateCommand> {
     vec![
@@ -84,13 +80,10 @@ pub async fn handle(
     }
 
     let result = match find_tweet(command, http_client, config).await {
-        Some(url) => match twitter::gif_links(http_client, &url).await {
-            Ok(links) if links.is_empty() => Err(NO_VIDEO.to_string()),
-            Ok(links) => Ok(links.join("\n")),
-            Err(twitter::GifError::ServiceDown) => {
-                warn!(%url, "FxEmbed GIF servisi yanıt vermiyor; videonun yedeği yok");
-                Err(SERVICE_DOWN.to_string())
-            }
+        Some(url) => match twitter::gif_sources_for(http_client, &url).await {
+            Ok(sources) if sources.is_empty() => Err(NO_VIDEO.to_string()),
+            Ok(sources) => convert_all(&url, sources).await,
+            Err(twitter::GifError::TooLong) => Err(TOO_LONG.to_string()),
             Err(twitter::GifError::Unreadable(err)) => {
                 warn!(%url, "GIF için gönderi okunamadı: {err}");
                 Err("Gönderi okunamadı; silinmiş ya da gizli olabilir.".to_string())
@@ -100,11 +93,12 @@ pub async fn handle(
     };
 
     match result {
-        Ok(content) => {
-            if let Err(err) = command
-                .edit_response(&ctx.http, EditInteractionResponse::new().content(content))
-                .await
-            {
+        Ok(files) => {
+            let mut response = EditInteractionResponse::new();
+            for file in files {
+                response = response.new_attachment(file);
+            }
+            if let Err(err) = command.edit_response(&ctx.http, response).await {
                 error!(interaction = %command.id, "GIF yanıtı gönderilemedi: {err:?}");
             }
         }
@@ -117,6 +111,31 @@ pub async fn handle(
                 error!(interaction = %command.id, "GIF hata yanıtı gönderilemedi: {err:?}");
             }
         }
+    }
+}
+
+/// Videoları sırayla WebP'ye çevirir; çevrilemeyen ya da Discord sınırını aşan atlanır.
+/// Hiçbiri çevrilemezse kullanıcıya gösterilecek hata döner.
+async fn convert_all(url: &str, sources: Vec<String>) -> Result<Vec<CreateAttachment>, String> {
+    let mut files = Vec::new();
+    let mut too_long = false;
+    for source in sources {
+        match animated_webp::from_url(&source).await {
+            Ok(webp) if webp.len() as u64 <= media::DISCORD_FILE_LIMIT => {
+                let name = format!("gif-{}.webp", files.len() + 1);
+                files.push(CreateAttachment::bytes(webp, name));
+            }
+            Ok(webp) => warn!(%url, bytes = webp.len(), "WebP Discord sınırını aşıyor"),
+            Err(animated_webp::ConvertError::TooLong) => too_long = true,
+            Err(animated_webp::ConvertError::Failed(err)) => {
+                warn!(%url, %source, "Video WebP'ye çevrilemedi: {err}");
+            }
+        }
+    }
+    if files.is_empty() {
+        Err(if too_long { TOO_LONG } else { CONVERT_FAILED }.to_string())
+    } else {
+        Ok(files)
     }
 }
 

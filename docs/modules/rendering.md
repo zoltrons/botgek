@@ -11,7 +11,7 @@ kartıdır: `CustomCard.embed` doluysa gövde klasik embed + buton satırıdır 
 | --- | --- |
 | `builtin/render.rs` | `RenderOptions`, `plan_media`, `resolve_media`, görünürlük kararı (`apply_visibility`), sayı biçimleme, markdown kaçışı. |
 | `builtin/v2.rs` | `V2Card` ve bileşen ağacı: metin, ayraç, bölüm, küçük görsel, medya galerisi, konteyner. |
-| `builtin/media.rs` | Medya indirme, dosya adı ve MIME çıkarımı, Discord dosya sınırı, `fx_gif_url`. |
+| `builtin/media.rs` | Medya indirme, dosya adı ve MIME çıkarımı, Discord dosya sınırı, `is_twimg_mp4`. |
 
 ## Girdi ve çıktı
 

@@ -73,7 +73,7 @@ Ortam değişkenleri ve ayrıntılar: [docs/CONFIGURATION.md](docs/CONFIGURATION
 | --- | --- |
 | `/dönüştür link:<bağlantı>` | Bağlantıyı dönüştürür. DM'lerde de çalışır. |
 | Mesaja sağ tık, Apps, Dönüştür | O mesajdaki bağlantıyı dönüştürür. |
-| `/gif-yap link:<bağlantı>` | X gönderisindeki videoyu GIF'e çeviren bağlantıyı gönderir. |
+| `/gif-yap link:<bağlantı>` | X gönderisindeki videoyu (en çok 10 sn) animasyonlu WebP'ye çevirip yükler. |
 | `/uyum kişi:<@biri>` | İki kişinin uyum kartı. |
 | `/düello rakip:<@biri>` | Taş kağıt makas. |
 | `/sayı-tahmini` | Sayı tahmin oyunu. |
@@ -86,7 +86,7 @@ Karta sağ tık → **Apps → Sil** ile kartı paylaşan kişi ya da Manage Mes
 
 ## Teşekkürler
 
-- [FxEmbed](https://github.com/FxEmbed/FxEmbed): X verisi FxTwitter API'sinden gelir, GIF dönüştürme FxEmbed servisini kullanır.
+- [FxEmbed](https://github.com/FxEmbed/FxEmbed): X verisi FxTwitter API'sinden gelir.
 - [vxTwitter](https://github.com/dylanpdx/BetterTwitFix): FxTwitter'ın medyayı bozduğu gönderiler için yedek veri kaynağı.
 
 ## Belgeler

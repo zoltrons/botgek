@@ -142,8 +142,8 @@ X verisi **her zaman FxTwitter'dan** çekilir; kart gönderimi veya webhook takl
   istekler Discord'un bağlantı botu tanıtıcısıyla (sonuna botun kendi adı eklenerek) yapılır.
   Sayfa yine okunamazsa inceleme kartı, sahibini bağlantısıyla belirten film kartına düşer.
   `boxd.it` kısa linkleri varılan adresten hedefe çözülür.
-- X GIF'leri vxTwitter gifconvert üzerinden animasyonlu AVIF bağlantısına dönüştürülür; yerel ffmpeg yolu
-  yoktur. Görseller ve GIF'ler doğrudan CDN bağlantılarıdır; X görsellerinde `name=orig` kullanılır.
+- Kartta X GIF'leri vxTwitter gifconvert üzerinden animasyonlu AVIF bağlantısına dönüştürülür; ffmpeg
+  yoktur. `/gif-yap` ise videoyu bot içinde (OpenH264 + libwebp) animasyonlu WebP'ye çevirip yükler. Görseller ve GIF'ler doğrudan CDN bağlantılarıdır; X görsellerinde `name=orig` kullanılır.
 - Reddit videolarında video ve ses saf Rust ile MP4'e birleştirilir. Başarısızlıkta uzak, sessiz video
   korunur.
 
