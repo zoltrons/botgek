@@ -12,8 +12,9 @@
 //! │    (Reddit: `**[r/alt](subreddit)** • flair • Posted by [u/kullanici](profil)`)   ← profil resmi yok
 //! │ gönderi metni
 //! │ ────────────────────── (varsa) ince ayraç çizgisi ─────────
-//! │ > <:quote:...> [Alıntılanan](link): **Ad** ([**@kullanici**](profil))
+//! │ > **Ad** [@kullanici](alıntı linki) · <t:…:R>   ← yanında (varsa) küçük görsel
 //! │ > alıntılanan metin            ← başlıkla aynı hizada (blok alıntı)
+//! │ (alıntının topluluk notu) ve çizgisiz küçük boşluk
 //! │ -# <:comment:...> 6  <:rt:...> 27  <:like:...> 386  <:metric:...> 12.3K
 //! │ -# <:twitter:...> • <t:1714998896:R> • [Link](https://x.com/kullanici/status/1)
 //! └────────────────────────────────────────────────────────────┘
@@ -475,6 +476,8 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         children.push(preview);
     }
     let mut nested_has_thumbnail = false;
+    let mut quote_shown = false;
+    let mut quote_note = None;
     // Gönderinin kendi medyası alıntının üstünde durur (X düzeni); alıntının medyası altında kalır.
     let mut quote_start = children.len();
     if card.options.show_quote
@@ -502,21 +505,40 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             && card.resolved.images.len() == 1)
             .then(|| card.resolved.images.first())
             .flatten();
-        if let Some(component) = quote_component(quote, card.emojis, !hidden && quote_hidden) {
+        // Gönderinin kendi medyası galeriyi doldurduğunda alıntının medyası galeriye girmez; X gibi
+        // alıntının yanında küçük görsel (videoda kapak) ve altında soluk tür/süre etiketi olur.
+        let quote_preview = (!hidden && !quote_hidden && !card.post.media.is_empty())
+            .then(|| quote_media_preview(quote))
+            .flatten();
+        if let Some(component) =
+            quote_component(quote, card.emojis, card.options, !hidden && quote_hidden)
+        {
             if hidden {
                 body.push(unquote(&content_of(&component)));
             } else {
                 // Hiyerarşi: alıntı bloğundan önce ince bir ayraç çizgisi ve büyük bir dikey
                 // boşluk bırakılır, böylece alıntı kartın gövdesinden ayrı okunur.
                 children.push(separator());
-                match quote_image {
-                    Some(image_url) => {
-                        children.push(section(vec![component], thumbnail(image_url, false)));
-                        nested_has_thumbnail = true;
-                    }
-                    None => children.push(component),
-                }
+                quote_shown = true;
+                nested_has_thumbnail = quote_image.is_some();
+                children.push(quote_with_media(
+                    component,
+                    quote_image.map(|url| (url, card.post)),
+                    quote_preview,
+                    quote,
+                ));
             }
+        }
+        // Alıntının topluluk notu alıntıya (ve galerideki medyasına) aittir: galeri yerleştikten sonra eklenir.
+        if card.options.show_community_note
+            && let Some(note) = quote
+                .community_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+        {
+            let content = community_note_content(quote.platform, note);
+            quote_note = Some(text(spoiler_wrap(&content, hidden || quote_hidden)));
         }
         let is_nested_image = card.post.media.is_empty()
             && quote.media.is_empty()
@@ -531,6 +553,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             && let Some(component) = quote_component(
                 nested,
                 card.emojis,
+                card.options,
                 !fold_nested && (hidden || quote_hidden || nested.sensitive),
             )
         {
@@ -538,14 +561,16 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
                 body.push(unquote(&content_of(&component)));
             } else {
                 // İç içe alıntı kendi ayracıyla ayrılır: iki farklı gönderi olduğu
-                // başlık satırından (`[Alıntılanan](link): **Ad**`) anlaşılır.
+                // başlık satırından (`**Ad** [@kullanıcı](link)`) anlaşılır.
                 children.push(separator());
 
                 // 3'lü alıntıda medya en alttaki orijinal tweete ait tek bir görselse
                 // ayrı bir büyük galeri yerine alıntı metninin yanında küçük görsel (Section
                 // Thumbnail aksesuarı) olarak gösterilir (X'in arayüz düzeni).
                 if is_nested_image && let Some(image_url) = card.resolved.images.first() {
-                    let accessory = thumbnail(image_url, hidden);
+                    // Gizli kartta alt metin içeriği açığa verir.
+                    let alt_source = (!hidden).then_some(card.post);
+                    let accessory = with_alt(thumbnail(image_url, hidden), alt_source, image_url);
                     children.push(section(vec![component], accessory));
                     nested_has_thumbnail = true;
                 } else {
@@ -610,6 +635,11 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             at += 1;
             children.insert(at, row);
         }
+    }
+    children.extend(quote_note);
+    // Alıntıdan sonra çizgisiz küçük boşluk: metrik satırı alıntının metriği gibi okunmasın.
+    if quote_shown {
+        children.push(components::separator(false, 1));
     }
     if let Some(metrics) = metrics_line(card.post, card.options, card.emojis) {
         children.push(text(metrics));
@@ -896,50 +926,61 @@ fn author_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
     format!("**{}**{verified} {handle}", escape_markdown(name))
 }
 
-/// Alıntılanan gönderi: tek satırlık başlık
-/// `[Alıntılanan](link): **Ad** ([**@kullanici**](profil))` ve alıntılanan metin, **aynı blok
-/// alıntının** içinde ve başlığın hemen ardından gelir (X/fxembed düzeni).
-fn quote_component(quote: &BuiltinPost, emojis: &EmojiSettings, spoiler: bool) -> Option<Value> {
+/// Alıntılanan gönderi: tek satırlık başlık `**Ad** ✓ [@kullanici](alıntı linki) · <t:…:R>`
+/// ve alıntılanan metin, **aynı blok alıntının** içinde ve başlığın hemen ardından gelir (X düzeni:
+/// ad, kullanıcı adı, zaman; alıntı olduğu sol şeritten ve ayraçtan anlaşılır).
+fn quote_component(
+    quote: &BuiltinPost,
+    emojis: &EmojiSettings,
+    options: &RenderOptions,
+    spoiler: bool,
+) -> Option<Value> {
     let body = quote.text.trim();
     let has_media = !quote.media.is_empty();
     if body.is_empty() && !has_media {
         return None;
     }
 
-    // Başlık: alıntı emojisi + `[Alıntılanan](alıntı linki): **Ad** ([**@kullanici**](profil))`
-    // (fxembed düzeni). Alıntılanan gönderide medya varsa galeride gösterilir.
     let author = quote.author.name.trim();
     let author = if author.is_empty() {
         quote.author.handle.trim().to_string()
     } else {
         escape_markdown(author)
     };
-
-    let profile = quote
-        .author
-        .profile_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|url| !url.is_empty());
-    let handle = quote.author.handle.trim();
-    // Ad kalın, kullanıcı adı normal: yazar satırıyla aynı hiyerarşi. Ad kullanıcı adıyla aynıysa
-    // tekrar yazılmaz.
-    let same = quote.author.name.trim().eq_ignore_ascii_case(handle);
-    let from = match (handle.is_empty() || same, profile) {
-        (false, Some(profile)) => {
-            format!("**{author}** [@{}]({profile})", escape_markdown(handle))
-        }
-        (false, None) => format!("**{author}** @{}", escape_markdown(handle)),
-        (true, Some(profile)) => format!("**[{author}]({profile})**"),
-        (true, None) => format!("**{author}**"),
-    };
-
-    let url = quote.url.trim();
-    let quote_link = if url.is_empty() {
-        "Alıntılanan".to_string()
+    // Yazar satırıyla aynı hiyerarşi: ad beyaz kalın, yanında tek mavi bağlantı. Bağlantı alıntının
+    // kendisini açar (X'te alıntıya tıklamak onu açar); adres yoksa profile gider.
+    let url = Some(quote.url.trim())
+        .filter(|url| !url.is_empty())
+        .or_else(|| {
+            quote
+                .author
+                .profile_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+        });
+    let verified = if quote.author.verified {
+        format!(" {}", emojis.verified())
     } else {
-        format!("[Alıntılanan]({url})")
+        String::new()
     };
+    let handle = quote.author.handle.trim();
+    // Ad kullanıcı adıyla aynıysa (ya da kullanıcı adı yoksa) tekrar yazılmaz; bağlantı adın kendisidir.
+    let same = handle.is_empty() || quote.author.name.trim().eq_ignore_ascii_case(handle);
+    let mut header = match (same, url) {
+        (true, Some(url)) => format!("**[{author}]({url})**{verified}"),
+        (true, None) => format!("**{author}**{verified}"),
+        (false, Some(url)) => format!(
+            "**{author}**{verified} [@{}]({url})",
+            escape_markdown(handle)
+        ),
+        (false, None) => format!("**{author}**{verified} @{}", escape_markdown(handle)),
+    };
+    if options.show_timestamp
+        && let Some(created_at) = quote.created_at
+    {
+        header.push_str(&format!(" · <t:{created_at}:R>"));
+    }
 
     // Başlık da alıntı bloğunun **içinde** durur: böylece başlık ile alıntılanan metin aynı
     // hizada başlar ve alıntının tamamı tek bir sol şeritle gruplanır (X/fxembed düzeni).
@@ -948,8 +989,7 @@ fn quote_component(quote: &BuiltinPost, emojis: &EmojiSettings, spoiler: bool) -
     // girinti/boşluk karakteri ve `-# ` alt metin işareti de kullanılmaz, çünkü Discord
     // blok alıntı içindeki satırları yalnızca satır içi kurallarla işler (`-# ` işareti
     // alıntı içinde düz metin olarak görünürdü).
-    // "Alıntılanan: Ad" yönü açık söyler; "Quote from Ad" alıntılayanın Ad olduğunu düşündürüyordu.
-    let mut lines = vec![format!("> {} {quote_link}: {from}", emojis.quote())];
+    let mut lines = vec![format!("> {header}")];
     // Boş satırlar atlanır (alıntı kısa ve tek blok kalır); uzun alıntı `…` ile kısaltılır.
     let filled: Vec<&str> = body
         .lines()
@@ -967,6 +1007,28 @@ fn quote_component(quote: &BuiltinPost, emojis: &EmojiSettings, spoiler: bool) -
     // Discord `||...||` içinde blok alıntı çizmez; gizli alıntı öneksiz yazılır.
     let content = if spoiler { unquote(&content) } else { content };
     Some(text(spoiler_wrap(&content, spoiler)))
+}
+
+/// Alıntının ilk medyasının küçük görseli (videoda kapak; Thumbnail video almaz) ve soluk etiketi:
+/// `Video · 1:34`, `GIF`, birden çoksa `4 medya`.
+fn quote_media_preview(quote: &BuiltinPost) -> Option<(String, Option<String>)> {
+    let first = quote.media.first()?;
+    let image = match first.kind {
+        super::MediaKind::Image => Some(first.url.as_str()),
+        _ => first.poster.as_deref(),
+    }
+    .map(str::trim)
+    .filter(|url| url.starts_with("http"))?;
+    let label = match (quote.media.len(), &first.kind, first.duration) {
+        (n, _, _) if n > 1 => Some(format!("{n} medya")),
+        (_, super::MediaKind::Video, Some(secs)) => {
+            Some(format!("Video · {}:{:02}", secs / 60, secs % 60))
+        }
+        (_, super::MediaKind::Video, None) => Some("Video".to_string()),
+        (_, super::MediaKind::Gif, _) => Some("GIF".to_string()),
+        _ => None,
+    };
+    Some((image.to_string(), label))
 }
 
 /// İnce ayraç çizgisi + büyük dikey boşluk: alıntı bloğu kartın gövdesinden ayrı bir bölüm
@@ -1042,6 +1104,38 @@ fn alt_text(post: &BuiltinPost, url: &str) -> Option<String> {
         current = post.quote.as_deref();
     }
     None
+}
+
+/// Alıntı bileşeni, varsa yanında küçük görselle: gönderinin medyası yokken alıntının tek görseli
+/// (`image`, galeriden alınır) ya da gönderinin medyası varken alıntının ilk medyası (`preview`,
+/// videoda kapak ve soluk tür/süre etiketi).
+fn quote_with_media(
+    component: Value,
+    image: Option<(&String, &BuiltinPost)>,
+    preview: Option<(String, Option<String>)>,
+    quote: &BuiltinPost,
+) -> Value {
+    match (image, preview) {
+        (Some((url, post)), _) => section(
+            vec![component],
+            with_alt(thumbnail(url, false), Some(post), url),
+        ),
+        (None, Some((url, label))) => {
+            let mut parts = vec![component];
+            parts.extend(label.map(|label| text(format!("-# {label}"))));
+            section(parts, with_alt(thumbnail(&url, false), Some(quote), &url))
+        }
+        (None, None) => component,
+    }
+}
+
+/// Küçük görsele platformun alt metnini (`description`) ekler; galeriyle aynı kural. Gizli kartta
+/// (`post` yok) eklenmez.
+fn with_alt(mut thumbnail: Value, post: Option<&BuiltinPost>, url: &str) -> Value {
+    if let Some(alt) = post.and_then(|post| alt_text(post, url)) {
+        thumbnail["description"] = json!(alt);
+    }
+    thumbnail
 }
 
 /// Küçük görsel aksesuarı (Thumbnail).
@@ -2564,11 +2658,7 @@ mod tests {
         let gallery = all.iter().position(|c| c["type"] == MEDIA_GALLERY).unwrap();
         let quote = all
             .iter()
-            .position(|c| {
-                c["content"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("[Alıntılanan]"))
-            })
+            .position(|c| c["content"].as_str().is_some_and(|t| t.starts_with("> **")))
             .unwrap();
         assert!(gallery < quote, "gönderinin görseli alıntıdan önce gelmeli");
         assert_eq!(all[gallery - 1]["content"], post.text.as_str());
@@ -2592,7 +2682,7 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let quote_text = texts(&payload)
             .into_iter()
-            .find(|text| text.contains("[Alıntılanan]"))
+            .find(|text| text.starts_with("> **"))
             .unwrap();
         let lines: Vec<&str> = quote_text.lines().collect();
         assert_eq!(lines.len(), 1 + QUOTE_LINES + 1, "{quote_text}");
@@ -2765,19 +2855,15 @@ mod tests {
 
         let quote_text = texts(&payload)
             .into_iter()
-            .find(|text| text.contains("<:quote:"))
+            .find(|text| text.starts_with("> **"))
             .expect("alıntı bileşeni");
         assert!(
             quote_text.contains("> alıntı"),
             "alıntı blok alıntı olmalı: {quote_text}"
         );
-        assert!(
-            quote_text.contains("[Alıntılanan](https://x.com/diger/status/2): **Diğer** @diger"),
-            "alıntı başlığı fxembed düzeninde olmalı: {quote_text}"
-        );
         assert_eq!(
             quote_text.lines().next().unwrap(),
-            "> <:quote:1572273095950213192> [Alıntılanan](https://x.com/diger/status/2): **Diğer** @diger"
+            "> **Diğer** [@diger](https://x.com/diger/status/2)"
         );
     }
 
@@ -2817,8 +2903,61 @@ mod tests {
         );
     }
 
+    /// Gönderinin kendi medyası varken alıntının videosu kaybolmaz: kapak küçük görsel, süre soluk
+    /// etiket olur; alıntının topluluk notu alıntıdan sonra, metrikten önce çizgisiz boşluk gelir.
     #[test]
-    fn quote_header_links_the_handle_when_the_profile_is_known() {
+    fn quote_media_and_note_survive_when_the_post_has_media() {
+        let mut post = sample_post();
+        post.media = vec![image("https://cdn/own.jpg")];
+        let mut quote = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/diger/status/2",
+            Author::new("Diğer", "diger"),
+        );
+        quote.created_at = Some(1_714_990_000);
+        quote.media = vec![video("https://video/q.mp4", "https://cdn/q-poster.jpg")];
+        quote.media[0].duration = Some(94);
+        quote.community_note = Some("bağlam".to_string());
+        post.quote = Some(Box::new(quote));
+        let resolved = ResolvedMedia {
+            images: vec!["https://cdn/own.jpg".to_string()],
+            ..ResolvedMedia::default()
+        };
+        let options = options();
+        let emojis = emojis();
+        let payload = build_payload(&card(&post, &options, &resolved, &emojis));
+        let all = components(&payload);
+
+        let section = all
+            .iter()
+            .find(|c| c["type"] == SECTION)
+            .expect("alıntı küçük görselli bölüm olmalı");
+        assert_eq!(
+            section["accessory"]["media"]["url"],
+            "https://cdn/q-poster.jpg"
+        );
+        assert_eq!(
+            section["components"][0]["content"],
+            "> **Diğer** [@diger](https://x.com/diger/status/2) · <t:1714990000:R>"
+        );
+        assert_eq!(section["components"][1]["content"], "-# Video · 1:34");
+        assert_eq!(gallery_urls(&payload), vec!["https://cdn/own.jpg"]);
+
+        let note = all
+            .iter()
+            .position(|c| {
+                c["content"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("> bağlam"))
+            })
+            .expect("alıntının notu gösterilmeli");
+        assert!(all.iter().position(|c| c["type"] == SECTION).unwrap() < note);
+        assert_eq!(all[note + 1]["type"], SEPARATOR);
+        assert_eq!(all[note + 1]["divider"], false);
+    }
+
+    #[test]
+    fn quote_header_links_the_handle_to_the_quote() {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
@@ -2835,13 +2974,13 @@ mod tests {
 
         let quote_text = texts(&payload)
             .into_iter()
-            .find(|text| text.contains("<:quote:"))
+            .find(|text| text.starts_with("> **"))
             .expect("alıntı bileşeni");
 
         assert_eq!(
             quote_text.lines().next().unwrap(),
-            "> <:quote:1572273095950213192> [Alıntılanan](https://x.com/Daykerpriest/status/2103751786901144035): \
-             **Daykerpriest🐉** [@Daykerpriest](https://x.com/daykerpriest)"
+            "> **Daykerpriest🐉** \
+             [@Daykerpriest](https://x.com/Daykerpriest/status/2103751786901144035)"
         );
         assert!(
             quote_text.contains("> alıntılanan metin"),
@@ -2875,7 +3014,7 @@ mod tests {
                     && component["content"]
                         .as_str()
                         .unwrap_or_default()
-                        .contains("<:quote:")
+                        .starts_with("> **")
             })
             .expect("alıntı bileşeni");
 
@@ -2892,7 +3031,7 @@ mod tests {
             "başlık + iki alıntı satırı bekleniyordu (arada boş `>` satırı olmamalı): {quote_text}"
         );
         assert!(
-            lines[0].starts_with("> ") && lines[0].contains("[Alıntılanan]"),
+            lines[0].starts_with("> ") && lines[0].starts_with("> **"),
             "başlık blok alıntının ilk satırı olmalı: {}",
             lines[0]
         );
@@ -2957,13 +3096,13 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let quote_text = texts(&payload)
             .into_iter()
-            .find(|text| text.contains("<:quote:"))
+            .find(|text| text.starts_with("> **"))
             .expect("alıntı bileşeni");
 
         assert_eq!(
             quote_text,
-            "> <:quote:1572273095950213192> [Alıntılanan](https://x.com/gerginimhelll/status/2104000000000000000): \
-             **durusal** [@gerginimhelll](https://x.com/gerginimhelll)\n\
+            "> **durusal** \
+             [@gerginimhelll](https://x.com/gerginimhelll/status/2104000000000000000)\n\
              > Durusal neşesi gerçek değil\n\
              > O sırada durusal neşesi"
         );

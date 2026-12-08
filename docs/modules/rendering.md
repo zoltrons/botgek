@@ -74,9 +74,13 @@ Kullanıcının linkle yazdığı not kartın **dışında**, üstte düz metin 
    karakterde `… [Devamını oku]` ile kesilir. Düz metin kaynaklarında satır başındaki `>`, `#`, `-#`
    kaçırılır (`escape_block_markers`); Reddit'in markdown'ı korunur.
 3. Gönderinin kendi medya galerisi (varsa) alıntının **üstünde** durur.
-4. Ayraç ve alıntı bloğu: `> ✎ [Alıntılanan](link): **Ad** [@kullanıcı](profil)`, boş satırsız en çok
+4. Ayraç ve alıntı bloğu: `> **Ad** ✓ [@kullanıcı](alıntı linki) · <t:…:R>`, boş satırsız en çok
    `QUOTE_LINES` (6) satır, fazlası `> …`. Gönderinin medyası yokken alıntının tek görseli alıntının
    yanında küçük görsel (Section + Thumbnail) olur; video ve çoklu görsel galeride alıntının altında kalır.
+   Gönderinin kendi medyası varsa alıntının ilk medyası yine küçük görsel olur (videoda kapak, Thumbnail
+   video almaz) ve altında soluk etiket durur: `Video · 1:34`, `GIF`, `4 medya`. Alıntının topluluk notu
+   alıntıdan (ve galerideki medyasından) sonra gelir. Alıntıdan sonra metrikten önce çizgisiz küçük
+   boşluk (Separator `divider:false, spacing:1`) bulunur.
 5. Platformun verdiği alt metin (`Media::alt`, X/Bluesky/Instagram) galeri öğesinin `description`'ı
    olur (en çok 1024 karakter); gizli kartta eklenmez. Bağlantı önizlemesinin açıklaması 200 karakterdir.
 6. Metrik satırı (`-#` küçük yazı): yanıt, repost, beğeni, görüntülenme. Reddit'te `1 upvote` / `N upvotes`.
