@@ -39,7 +39,7 @@ Sırayı atlamayın: 2. adım çoğu işte hedef dosyayı doğrudan verir, 4-5. 
 scripts/outline.sh --tree                  # tüm kaynak dosyalar: satır sayısı + amaç (60 satır)
 scripts/outline.sh src/settings.rs         # bir dosyanın çatısı, satır numaralarıyla
 scripts/outline.sh src/commands            # klasördeki tüm dosyaların çatısı (büyük olabilir; tek dosya tercih edin)
-scripts/outline.sh --find resolve_settings # tanım nerede
+scripts/outline.sh --find get_message_settings # tanım nerede
 scripts/outline.sh --refs BuiltinPost      # hangi dosyalar kullanıyor, kaç kez
 git grep -n 'SETTINGS_SCHEMA_VERSION' -- 'src/*' 'docs/*'
 git grep -n '\.route(' -- src/web/mod.rs   # panel API uçları

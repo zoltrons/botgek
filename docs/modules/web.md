@@ -57,7 +57,7 @@ Panel (`POST /api/settings`) ve MCP (`settings_patch`) tek yoldan kaydeder: `web
 1. Kilit altında beklenen revizyon (panelde `If-Match`) mevcut ayarın hash'iyle karşılaştırılır. İki sekme
    aynı anda kaydederse yalnızca ilki geçer.
 2. Yeni ayar kurulur (panel: gövdenin kendisi; MCP: güncel ayar + yama), `schema_version` sunucudaki değerde
-   tutulur ve `sanitize_for_save` uygulanır.
+   tutulur ve `AppSettings::sanitize` uygulanır.
 3. Dosya atomik yazılır, sonra bellekteki ayar değiştirilir. İş HTTP istemcisi koparsa bile tamamlanır.
 
 ### Güvenlik başlıkları

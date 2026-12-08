@@ -240,7 +240,7 @@ impl EventHandler for Handler {
 
         // 2. Bot Etiketleme (@botgekv2) veya Yanıt (Reply) ile AI Sohbet Kontrolü.
         // Modül kapalıysa yanıtlanan mesaj için REST/kayıt sorgusu hiç yapılmaz.
-        if current_settings.modules.ai_chat {
+        if current_settings.enabled(crate::settings::Module::AiChat) {
             self.reply_with_ai(&ctx, &msg, current_user_id, &current_settings)
                 .await;
         }
@@ -320,7 +320,7 @@ impl Handler {
             msg.guild_id,
             msg.author.id,
             msg.member.as_ref().map(|m| m.roles.as_slice()),
-            settings.get_role_filter("ai_chat"),
+            &settings.role_filter(crate::settings::Module::AiChat),
         )
         .await
         {

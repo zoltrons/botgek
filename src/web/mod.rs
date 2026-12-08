@@ -595,7 +595,7 @@ pub(crate) async fn commit_settings(
             next
         };
         // Filtreler, motor aralıkları, kanal/sunucu kimlikleri ve AI metin sınırları tek yerde.
-        next.sanitize_for_save();
+        next.sanitize();
         let persisted = next.clone();
         let settings_path = state.settings_path.clone();
         tokio::task::spawn_blocking(move || persisted.save_to(&settings_path))
@@ -854,7 +854,7 @@ mod tests {
         let unrouted: Vec<&String> = called.difference(&routed).collect();
 
         // 5) **Tek çözümleme kaynağı:** panel, sunucu ayarını bölüm bazlı sparse çözümlemeli
-        //    (Rust `resolve_settings` ile aynı semantik) ve sunucuya yalnızca sabitlenen
+        //    (Rust `AppSettings::layered` ile aynı semantik) ve sunucuya yalnızca sabitlenen
         //    bölümleri göndermelidir. Aksi hâlde sunucu kaydı yeniden tam kopyaya dönerdi.
         for marker in [
             "function resolveSettings",

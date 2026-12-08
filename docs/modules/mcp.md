@@ -33,7 +33,7 @@ Tek `POST /mcp` uç noktası, `application/json` yanıt (Streamable HTTP, oturum
 | `bot_diagnostics` | REST, fazlar, host, önbellek, SQLite, süreç metrikleri (`section` argümanı). |
 | `bot_logs` | `logs::recent` (en fazla 512 olay, `min_level` filtresi). |
 | `settings_get` | Etkin ayarlar ve revizyon. |
-| `settings_patch` | JSON merge patch uygular, `sanitize_for_save` sonrası diske yazar ve botu anında etkiler. |
+| `settings_patch` | JSON merge patch uygular, `AppSettings::sanitize` sonrası diske yazar ve botu anında etkiler. |
 | `discord_overview` | Serenity önbelleğindeki sunucu, kanal ve roller. |
 | `db_stats` | Veritabanı yolu, kayıt sayısı, dosya boyutu. |
 | `db_query` | Tek bir salt okunur `SELECT`/`WITH`, en fazla 200 satır. |

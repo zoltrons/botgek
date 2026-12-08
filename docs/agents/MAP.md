@@ -28,7 +28,7 @@ komut işleyicisi ─► `converters::convert_now`.
 | --- | --- | --- | --- | --- |
 | URL tanınmıyor / kanonik yanlış | `src/converters/parser.rs` | converters.md | `parse_message`, `Platform` | `cargo test parser` |
 | Bir platformun verisi eksik/yanlış | `src/converters/builtin/<platform>.rs` | platforms/`<platform>`.md | `fn fetch` | `cargo test <platform>` |
-| Yeni platform ekle | parser ─► platform modülü ─► `builtin/mod.rs` ─► `settings.rs` ─► panel | DEVELOPMENT.md (Yeni platform ekleme) | `platform_key`, `PlatformModules` | tam doğrulama |
+| Yeni platform ekle | parser ─► platform modülü ─► `builtin/mod.rs` ─► `settings.rs` ─► panel | DEVELOPMENT.md (Yeni platform ekleme) | `platform_key`, `Module` | tam doğrulama |
 | Kart görünümü (düzen, metrik, buton) | `src/converters/builtin/v2.rs` | rendering.md | `build_payload`, `V2Card` | `cargo test v2` |
 | Medya sayısı, indirme, video boyutu | `render.rs`, `media.rs` | rendering.md | `plan_media`, `resolve_media` | `cargo test render` |
 | Gönderim, webhook taklidi, silme | `builtin/mod.rs` (`handle`), `raw.rs`, `transport.rs` | pipeline.md | `send_via_webhook`, `delete_original` | `cargo test builtin` |
@@ -70,7 +70,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/handler.rs` | Gateway olayları: mesaj, düzenleme, silme, etkileşim, kart silme yetkisi, AI tetikleme, AI hız bütçesi. (~900) |
 | `src/policy.rs` | Rol filtresinin tek karar noktası. |
 | `src/letterboxd_feed.rs` | Letterboxd takip akışı: RSS yoklama, hız/geri çekilme, kanala kart gönderme. |
-| `src/settings.rs` | Ayar şeması, kapsam çözümleme (global ─► sunucu ─► kanal), doğrulama, atomik yazma, göç. (~2200) |
+| `src/settings.rs` | Ayar şeması, kapsam çözümleme (global ─► sunucu ─► kanal), doğrulama, atomik yazma. (~860; testler `src/settings/tests.rs`) |
 | `src/store.rs` | SQLite: kart ─► paylaşan kullanıcı kaydı, Letterboxd takipleri, salt okunur sorgu. (~1100) |
 | `src/telemetry.rs` | Tek `Metric` tablosu: sayaç, gecikme dağılımı, izler. (~700) |
 | `src/benchmarks.rs` | Elle çalışan çevrimdışı ölçüm. |
@@ -168,7 +168,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 Bunlardan birine dokunan hepsine bakar:
 
 - **Ayar şeması:** `src/settings.rs` ↔ `settings.json` ↔ `src/web/ui/app.js` ↔ `tests/fixtures/settings-resolution.json` ↔ `docs/CONFIGURATION.md`.
-- **Platform ekleme/çıkarma:** `parser.rs` (`Platform`) ↔ `builtin/mod.rs` (`fetch`, `platform_key`) ↔ `settings.rs` (`PlatformModules`) ↔ panel ↔ `docs/modules/platforms/`.
+- **Platform ekleme/çıkarma:** `parser.rs` (`Platform`) ↔ `builtin/mod.rs` (`fetch`, `platform_key`) ↔ `settings.rs` (`Module`) ↔ panel ↔ `docs/modules/platforms/`.
 - **Ortam değişkeni:** `src/config.rs` ↔ `.env.example` ↔ `docs/CONFIGURATION.md` ↔ `docker-compose.yml`.
 - **MCP aracı:** `src/mcp.rs` ↔ `docs/MCP.md`.
 - **Süre/boyut bütçeleri:** kod sabiti ↔ `docs/ARCHITECTURE.md` tabloları.

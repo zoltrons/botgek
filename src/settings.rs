@@ -1,54 +1,154 @@
+//! Ayar şeması, kapsam çözümleme (genel ─► sunucu ─► üst kanal ─► kanal), doğrulama ve atomik yazma.
+
 use serde::{Deserialize, Serialize};
+use serenity::all::{ChannelId, GuildId, RoleId};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{error, info, warn};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct PlatformModules {
-    pub twitter: bool,
-    pub tiktok: bool,
-    pub instagram: bool,
-    pub reddit: bool,
-    pub bluesky: bool,
-    pub spotify: bool,
-    pub twitch: bool,
-    pub xbox: bool,
-    pub pixiv: bool,
-    pub tumblr: bool,
-    pub facebook: bool,
-    pub youtube: bool,
-    pub letterboxd: bool,
-    pub miniflux: bool,
-    pub amazon: bool,
-    pub trendyol: bool,
-    pub hepsiburada: bool,
-    pub ai_chat: bool,
+use crate::converters::parser::Platform;
+
+/// Panelde açılıp kapatılabilen ve rol filtresi alan modüller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Module {
+    Twitter,
+    TikTok,
+    Instagram,
+    Reddit,
+    Bluesky,
+    Spotify,
+    Twitch,
+    Xbox,
+    Pixiv,
+    Tumblr,
+    Facebook,
+    YouTube,
+    Letterboxd,
+    Miniflux,
+    Amazon,
+    Trendyol,
+    Hepsiburada,
+    #[serde(rename = "ai_chat")]
+    AiChat,
 }
 
-impl Default for PlatformModules {
-    fn default() -> Self {
-        Self {
-            twitter: true,
-            tiktok: true,
-            instagram: true,
-            reddit: true,
-            bluesky: true,
-            spotify: true,
-            twitch: true,
-            xbox: true,
-            pixiv: true,
-            tumblr: true,
-            facebook: true,
-            youtube: true,
-            letterboxd: true,
-            miniflux: true,
-            amazon: true,
-            trendyol: true,
-            hepsiburada: true,
-            ai_chat: true,
+impl Module {
+    pub const ALL: [Self; 18] = [
+        Self::Twitter,
+        Self::TikTok,
+        Self::Instagram,
+        Self::Reddit,
+        Self::Bluesky,
+        Self::Spotify,
+        Self::Twitch,
+        Self::Xbox,
+        Self::Pixiv,
+        Self::Tumblr,
+        Self::Facebook,
+        Self::YouTube,
+        Self::Letterboxd,
+        Self::Miniflux,
+        Self::Amazon,
+        Self::Trendyol,
+        Self::Hepsiburada,
+        Self::AiChat,
+    ];
+}
+
+impl From<Platform> for Module {
+    fn from(platform: Platform) -> Self {
+        match platform {
+            Platform::Twitter => Self::Twitter,
+            Platform::TikTok => Self::TikTok,
+            Platform::Instagram => Self::Instagram,
+            Platform::Reddit => Self::Reddit,
+            Platform::Bluesky => Self::Bluesky,
+            Platform::Spotify => Self::Spotify,
+            Platform::Twitch => Self::Twitch,
+            Platform::Xbox => Self::Xbox,
+            Platform::Pixiv => Self::Pixiv,
+            Platform::Tumblr => Self::Tumblr,
+            Platform::Facebook => Self::Facebook,
+            Platform::YouTube => Self::YouTube,
+            Platform::Letterboxd => Self::Letterboxd,
+            Platform::Miniflux => Self::Miniflux,
+            Platform::Amazon => Self::Amazon,
+            Platform::Trendyol => Self::Trendyol,
+            Platform::Hepsiburada => Self::Hepsiburada,
         }
+    }
+}
+
+/// Modülün değeri yokken kullanılan değer.
+pub trait ModuleDefault: Clone {
+    fn module_default() -> Self;
+}
+
+impl ModuleDefault for bool {
+    fn module_default() -> Self {
+        true
+    }
+}
+
+impl ModuleDefault for RoleFilterSettings {
+    fn module_default() -> Self {
+        Self::default()
+    }
+}
+
+/// Her modül için bir değer; JSON'da `{"twitter": ..., "ai_chat": ...}`. Bilinmeyen anahtar
+/// (kaldırılmış modül) okunurken atlanır, eksik modül varsayılanını alır.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    from = "BTreeMap<String, V>",
+    bound(deserialize = "V: Deserialize<'de> + ModuleDefault")
+)]
+pub struct PerModule<V: ModuleDefault>(BTreeMap<Module, V>);
+
+impl<V: ModuleDefault> Default for PerModule<V> {
+    fn default() -> Self {
+        Self(
+            Module::ALL
+                .map(|module| (module, V::module_default()))
+                .into(),
+        )
+    }
+}
+
+impl<V: ModuleDefault> From<BTreeMap<String, V>> for PerModule<V> {
+    fn from(raw: BTreeMap<String, V>) -> Self {
+        let mut out = Self::default();
+        for (key, value) in raw {
+            if let Ok(module) = serde_json::from_value(serde_json::Value::String(key)) {
+                out.0.insert(module, value);
+            }
+        }
+        out
+    }
+}
+
+impl<V: ModuleDefault> PerModule<V> {
+    pub fn get(&self, module: Module) -> V {
+        self.0
+            .get(&module)
+            .cloned()
+            .unwrap_or_else(V::module_default)
+    }
+
+    #[cfg(test)]
+    pub fn get_mut(&mut self, module: Module) -> &mut V {
+        self.0.entry(module).or_insert_with(V::module_default)
+    }
+}
+
+pub type PlatformModules = PerModule<bool>;
+pub type ModuleRoleFilters = PerModule<RoleFilterSettings>;
+
+impl ModuleRoleFilters {
+    pub fn sanitize(&mut self) {
+        self.0.values_mut().for_each(RoleFilterSettings::sanitize);
     }
 }
 
@@ -65,384 +165,319 @@ pub enum FilterMode {
 #[serde(default)]
 pub struct RoleFilterSettings {
     pub mode: FilterMode,
-    /// Discord Rol ID'leri (örn: ["123456789012345678"])
+    /// Discord rol kimlikleri (ondalık metin).
     pub roles: Vec<String>,
 }
 
 impl RoleFilterSettings {
     pub fn sanitize(&mut self) {
-        self.roles = self
+        let mut ids: Vec<u64> = self
             .roles
             .iter()
-            .filter_map(|r| r.trim().parse::<u64>().ok())
+            .filter_map(|role| role.trim().parse().ok())
             .filter(|id| *id > 0)
-            .map(|id| id.to_string())
             .collect();
-        self.roles.sort_unstable();
-        self.roles.dedup();
-        self.roles.truncate(200);
+        ids.sort_unstable();
+        ids.dedup();
+        ids.truncate(200);
+        self.roles = ids.iter().map(u64::to_string).collect();
+    }
+
+    pub fn allows_role_ids(&self, roles: &[RoleId]) -> bool {
+        let matched = || {
+            roles.iter().any(|role| {
+                self.roles
+                    .iter()
+                    .any(|allowed| allowed.parse() == Ok(role.get()))
+            })
+        };
+        match self.mode {
+            FilterMode::Disabled => true,
+            FilterMode::Blacklist => !matched(),
+            FilterMode::Allowlist => matched(),
+        }
     }
 
     #[cfg(test)]
     pub fn allows_roles<'a>(&self, roles: impl IntoIterator<Item = &'a str>) -> bool {
-        if self.mode == FilterMode::Disabled {
-            return true;
-        }
-        let matched = roles
+        let ids: Vec<RoleId> = roles
             .into_iter()
-            .any(|role| self.roles.iter().any(|allowed| allowed == role));
-        match self.mode {
-            FilterMode::Disabled => true,
-            FilterMode::Blacklist => !matched,
-            FilterMode::Allowlist => matched,
-        }
-    }
-
-    /// `RoleId` dilimini sıfır bellek ayırmayla kontrol eder.
-    pub fn allows_role_ids(&self, roles: &[serenity::all::RoleId]) -> bool {
-        if self.mode == FilterMode::Disabled {
-            return true;
-        }
-        let matched = roles.iter().any(|role| {
-            let mut buf = [0u8; 20];
-            let s = fmt_u64_stack(role.get(), &mut buf);
-            self.roles.iter().any(|allowed| allowed == s)
-        });
-        match self.mode {
-            FilterMode::Disabled => true,
-            FilterMode::Blacklist => !matched,
-            FilterMode::Allowlist => matched,
-        }
+            .filter_map(|role| role.parse::<u64>().ok().filter(|id| *id > 0))
+            .map(RoleId::new)
+            .collect();
+        self.allows_role_ids(&ids)
     }
 }
 
-/// `u64` değerini yığın tamponuna ondalık ASCII olarak yazar (sıfır heap ayırma).
-#[inline]
-fn fmt_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
-    if n == 0 {
-        buf[19] = b'0';
-        return std::str::from_utf8(&buf[19..]).unwrap_or("0");
-    }
-    let mut i = 20;
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    std::str::from_utf8(&buf[i..]).unwrap_or("")
-}
-// =====================================================================================
-// LINK DÖNÜŞTÜRME MOTORU (NATIVE)
-// =====================================================================================
+// ===================================== Emoji =====================================
 
-/// Components V2 kartında kullanılacak özel emoji seti.
-///
-/// Discord özel emojiyi yalnızca `<:ad:id>` / `<a:ad:id>` biçiminde gösterir. Alan boş
-/// bırakılırsa Unicode varsayılan (ör. `❤️`) kullanılır; böylece emojinin bulunmadığı
-/// sunucularda kart bozulmaz. Bu emojiler yalnızca modern (Components V2) kartta görünür.
+/// Bir emoji alanının kuralları. `:ad:` gibi kimliksiz yazılan bilinen adlar botun kendi
+/// emojisine bağlanır; boş ya da geçersiz alan `unicode`'a düşer.
+struct EmojiSpec {
+    custom: &'static str,
+    unicode: &'static str,
+    names: &'static [&'static str],
+    /// Discord'da silinen eski emojiler; kayıtlı ayarlarda kaldıysa yenisine taşınır.
+    retired: &'static [&'static str],
+}
+
+const VERIFIED: EmojiSpec = EmojiSpec {
+    custom: "<:verified:1553709836859084841>",
+    unicode: "☑",
+    names: &["verified", "check", "blueverified"],
+    retired: &[],
+};
+const REPLIES: EmojiSpec = EmojiSpec {
+    custom: "<:comment:1553712370302451782>",
+    unicode: "💬",
+    names: &["comment", "comments", "reply", "replies"],
+    retired: &[],
+};
+const REPOSTS: EmojiSpec = EmojiSpec {
+    custom: "<:rt:1553712344939495424>",
+    unicode: "🔁",
+    names: &["rt", "retweet", "retweets", "repost", "reposts"],
+    retired: &[],
+};
+const LIKES: EmojiSpec = EmojiSpec {
+    custom: "<:like:1553712395057365102>",
+    unicode: "❤️",
+    names: &["like", "likes", "heart", "favorite"],
+    retired: &[],
+};
+const VIEWS: EmojiSpec = EmojiSpec {
+    custom: "<:metric:1553712416242798712>",
+    unicode: "👁️",
+    names: &["metric", "metrics", "view", "views", "analytics"],
+    retired: &[],
+};
+const TRANSLATION: EmojiSpec = EmojiSpec {
+    custom: "<:translation:1476614397249061056>",
+    unicode: "",
+    names: &["translation", "translate", "globe"],
+    retired: &[],
+};
+const TWITTER: EmojiSpec = EmojiSpec {
+    custom: "<:twitterx:1476614201207292035>",
+    unicode: "",
+    names: &["twitter", "twitterx", "x", "xlogo", "x_logo"],
+    retired: &["<:twitter:1476642012072920355>"],
+};
+const INSTAGRAM: EmojiSpec = EmojiSpec {
+    custom: "<:instagram:1558099674731122758>",
+    unicode: "",
+    names: &["instagram", "ig", "insta"],
+    retired: &[],
+};
+const REDDIT: EmojiSpec = EmojiSpec {
+    custom: "<:reddit:1558112156195495956>",
+    unicode: "",
+    names: &["reddit", "rdt", "snoo"],
+    retired: &[],
+};
+const QUOTE: EmojiSpec = EmojiSpec {
+    custom: "<:quote:1572273095950213192>",
+    unicode: "↪",
+    names: &["qutoe", "quote", "quotes"],
+    retired: &[
+        "<:qutoe:1553728214998847569>",
+        "<:quote:1572251429920309268>",
+    ],
+};
+
+/// Components V2 kartında kullanılan özel emoji seti. Boş alan Unicode'a düşer; böylece
+/// emojinin bulunmadığı sunucularda kart bozulmaz.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct EmojiSettings {
-    /// Doğrulanmış hesap işareti (yazar satırında).
     pub verified: String,
     pub replies: String,
     pub reposts: String,
     pub likes: String,
     pub views: String,
-    /// Çeviri notunun başındaki işaret (`de → tr`).
     pub translation: String,
-    /// X/Twitter göstergesi (kartın son satırında).
     pub twitter: String,
-    /// Instagram göstergesi (kartın son satırında).
     pub instagram: String,
-    /// Reddit göstergesi (kartın son satırında).
     pub reddit: String,
-    /// Alıntılanan gönderi işareti (alıntı başlığı ve alıntı sayısı).
     pub quote: String,
 }
 
-/// Botgek'in kendi emoji seti (varsayılan) — kimliksiz yazılmış alanlar bu değerlere bağlanır.
-const DEFAULT_VERIFIED_EMOJI: &str = "<:verified:1553709836859084841>";
-const DEFAULT_REPLIES_EMOJI: &str = "<:comment:1553712370302451782>";
-const DEFAULT_REPOSTS_EMOJI: &str = "<:rt:1553712344939495424>";
-const DEFAULT_LIKES_EMOJI: &str = "<:like:1553712395057365102>";
-const DEFAULT_VIEWS_EMOJI: &str = "<:metric:1553712416242798712>";
-const DEFAULT_TRANSLATION_EMOJI: &str = "<:translation:1476614397249061056>";
-const DEFAULT_TWITTER_EMOJI: &str = "<:twitterx:1476614201207292035>";
-const DEFAULT_INSTAGRAM_EMOJI: &str = "<:instagram:1558099674731122758>";
-const DEFAULT_REDDIT_EMOJI: &str = "<:reddit:1558112156195495956>";
-const DEFAULT_QUOTE_EMOJI: &str = "<:quote:1572273095950213192>";
-
-// Alanların kabul ettiği emoji adları: `:twitter:` gibi **kimliksiz** yazılmış değerler
-// botun kendi emojisine bağlanır (kullanıcı ID'yi yazmayı unutsa bile kart bozulmaz).
-const VERIFIED_NAMES: &[&str] = &["verified", "check", "blueverified"];
-const REPLIES_NAMES: &[&str] = &["comment", "comments", "reply", "replies"];
-const REPOSTS_NAMES: &[&str] = &["rt", "retweet", "retweets", "repost", "reposts"];
-const LIKES_NAMES: &[&str] = &["like", "likes", "heart", "favorite"];
-const VIEWS_NAMES: &[&str] = &["metric", "metrics", "view", "views", "analytics"];
-const TRANSLATION_NAMES: &[&str] = &["translation", "translate", "globe"];
-const TWITTER_NAMES: &[&str] = &["twitter", "twitterx", "x", "xlogo", "x_logo"];
-/// Discord'da silinen eski X emojisi; kayıtlı ayarlarda kaldıysa yenisine taşınır.
-const RETIRED_TWITTER_EMOJI: &str = "<:twitter:1476642012072920355>";
-const INSTAGRAM_NAMES: &[&str] = &["instagram", "ig", "insta"];
-const REDDIT_NAMES: &[&str] = &["reddit", "rdt", "snoo"];
-const QUOTE_NAMES: &[&str] = &["qutoe", "quote", "quotes"];
-/// Eski alıntı emojileri (kalem, ilk tırnak); kayıtlı ayarlarda kaldıysa yenisine taşınır.
-const RETIRED_QUOTE_EMOJIS: &[&str] = &[
-    "<:qutoe:1553728214998847569>",
-    "<:quote:1572251429920309268>",
-];
-
 impl Default for EmojiSettings {
-    /// Botgek'in kendi emoji seti.
     fn default() -> Self {
+        let custom = |spec: EmojiSpec| spec.custom.to_string();
         Self {
-            verified: DEFAULT_VERIFIED_EMOJI.to_string(),
-            replies: DEFAULT_REPLIES_EMOJI.to_string(),
-            reposts: DEFAULT_REPOSTS_EMOJI.to_string(),
-            likes: DEFAULT_LIKES_EMOJI.to_string(),
-            views: DEFAULT_VIEWS_EMOJI.to_string(),
-            translation: DEFAULT_TRANSLATION_EMOJI.to_string(),
-            twitter: DEFAULT_TWITTER_EMOJI.to_string(),
-            instagram: DEFAULT_INSTAGRAM_EMOJI.to_string(),
-            reddit: DEFAULT_REDDIT_EMOJI.to_string(),
-            quote: DEFAULT_QUOTE_EMOJI.to_string(),
+            verified: custom(VERIFIED),
+            replies: custom(REPLIES),
+            reposts: custom(REPOSTS),
+            likes: custom(LIKES),
+            views: custom(VIEWS),
+            translation: custom(TRANSLATION),
+            twitter: custom(TWITTER),
+            instagram: custom(INSTAGRAM),
+            reddit: custom(REDDIT),
+            quote: custom(QUOTE),
         }
     }
 }
 
 impl EmojiSettings {
-    /// Girdileri normalleştirir: kimliksiz emoji adları (`:twitter:`) botun kendi
-    /// emojisine çevrilir, geçersiz girdiler boşaltılır (boş alan Unicode'a düşer).
+    /// Kaydedilecek hâl: boş alan korunur (Unicode isteği), bilinen ad botun emojisine çevrilir,
+    /// tanınmayan girdi boşaltılır.
     pub fn sanitize(&mut self) {
-        self.verified = normalize_emoji(&self.verified, DEFAULT_VERIFIED_EMOJI, VERIFIED_NAMES);
-        self.replies = normalize_emoji(&self.replies, DEFAULT_REPLIES_EMOJI, REPLIES_NAMES);
-        self.reposts = normalize_emoji(&self.reposts, DEFAULT_REPOSTS_EMOJI, REPOSTS_NAMES);
-        self.likes = normalize_emoji(&self.likes, DEFAULT_LIKES_EMOJI, LIKES_NAMES);
-        self.views = normalize_emoji(&self.views, DEFAULT_VIEWS_EMOJI, VIEWS_NAMES);
-        self.translation = normalize_emoji(
-            &self.translation,
-            DEFAULT_TRANSLATION_EMOJI,
-            TRANSLATION_NAMES,
-        );
-        if self.twitter.trim() == RETIRED_TWITTER_EMOJI {
-            self.twitter = DEFAULT_TWITTER_EMOJI.to_string();
+        for (value, spec) in [
+            (&mut self.verified, &VERIFIED),
+            (&mut self.replies, &REPLIES),
+            (&mut self.reposts, &REPOSTS),
+            (&mut self.likes, &LIKES),
+            (&mut self.views, &VIEWS),
+            (&mut self.translation, &TRANSLATION),
+            (&mut self.twitter, &TWITTER),
+            (&mut self.instagram, &INSTAGRAM),
+            (&mut self.reddit, &REDDIT),
+            (&mut self.quote, &QUOTE),
+        ] {
+            *value = resolve_emoji(value, spec, "").to_string();
         }
-        self.twitter = normalize_emoji(&self.twitter, DEFAULT_TWITTER_EMOJI, TWITTER_NAMES);
-        self.instagram = normalize_emoji(&self.instagram, DEFAULT_INSTAGRAM_EMOJI, INSTAGRAM_NAMES);
-        self.reddit = normalize_emoji(&self.reddit, DEFAULT_REDDIT_EMOJI, REDDIT_NAMES);
-        if RETIRED_QUOTE_EMOJIS.contains(&self.quote.trim()) {
-            self.quote = DEFAULT_QUOTE_EMOJI.to_string();
-        }
-        self.quote = normalize_emoji(&self.quote, DEFAULT_QUOTE_EMOJI, QUOTE_NAMES);
     }
 
-    /// Doğrulama işareti (özel emoji ayarlıysa o, değilse Unicode).
     pub fn verified(&self) -> &str {
-        resolve_emoji(&self.verified, DEFAULT_VERIFIED_EMOJI, "☑", VERIFIED_NAMES)
+        resolve_emoji(&self.verified, &VERIFIED, VERIFIED.unicode)
     }
 
     pub fn replies(&self) -> &str {
-        resolve_emoji(&self.replies, DEFAULT_REPLIES_EMOJI, "💬", REPLIES_NAMES)
+        resolve_emoji(&self.replies, &REPLIES, REPLIES.unicode)
     }
 
     pub fn reposts(&self) -> &str {
-        resolve_emoji(&self.reposts, DEFAULT_REPOSTS_EMOJI, "🔁", REPOSTS_NAMES)
+        resolve_emoji(&self.reposts, &REPOSTS, REPOSTS.unicode)
     }
 
     pub fn likes(&self) -> &str {
-        resolve_emoji(&self.likes, DEFAULT_LIKES_EMOJI, "❤️", LIKES_NAMES)
+        resolve_emoji(&self.likes, &LIKES, LIKES.unicode)
     }
 
     pub fn views(&self) -> &str {
-        resolve_emoji(&self.views, DEFAULT_VIEWS_EMOJI, "👁️", VIEWS_NAMES)
+        resolve_emoji(&self.views, &VIEWS, VIEWS.unicode)
     }
 
-    /// X/Twitter göstergesi; kullanılabilir bir emoji yoksa `None` (yerine platform adı yazılır).
-    pub fn twitter(&self) -> Option<&str> {
-        let resolved = resolve_emoji(&self.twitter, DEFAULT_TWITTER_EMOJI, "", TWITTER_NAMES);
-        (!resolved.is_empty()).then_some(resolved)
-    }
-
-    /// Instagram göstergesi; kullanılabilir bir emoji yoksa `None` (yerine platform adı yazılır).
-    pub fn instagram(&self) -> Option<&str> {
-        let resolved = resolve_emoji(
-            &self.instagram,
-            DEFAULT_INSTAGRAM_EMOJI,
-            "",
-            INSTAGRAM_NAMES,
-        );
-        (!resolved.is_empty()).then_some(resolved)
-    }
-
-    /// Reddit göstergesi; kullanılabilir bir emoji yoksa `None` (yerine platform adı yazılır).
-    pub fn reddit(&self) -> Option<&str> {
-        let resolved = resolve_emoji(&self.reddit, DEFAULT_REDDIT_EMOJI, "", REDDIT_NAMES);
-        (!resolved.is_empty()).then_some(resolved)
-    }
-
-    /// Alıntılanan gönderi işareti (ayarlı değilse Unicode `↪`).
     pub fn quote(&self) -> &str {
-        resolve_emoji(&self.quote, DEFAULT_QUOTE_EMOJI, "↪", QUOTE_NAMES)
+        resolve_emoji(&self.quote, &QUOTE, QUOTE.unicode)
+    }
+
+    /// Platform göstergeleri: emoji yoksa `None` (yerine platform adı yazılır).
+    pub fn twitter(&self) -> Option<&str> {
+        Some(resolve_emoji(&self.twitter, &TWITTER, "")).filter(|emoji| !emoji.is_empty())
+    }
+
+    pub fn instagram(&self) -> Option<&str> {
+        Some(resolve_emoji(&self.instagram, &INSTAGRAM, "")).filter(|emoji| !emoji.is_empty())
+    }
+
+    pub fn reddit(&self) -> Option<&str> {
+        Some(resolve_emoji(&self.reddit, &REDDIT, "")).filter(|emoji| !emoji.is_empty())
     }
 }
 
-/// Kayıtlı emoji değerini mesajda kullanılabilir hale getirir:
-/// - `<:ad:id>` / `<a:ad:id>` veya kısa Unicode emoji → olduğu gibi,
-/// - `:ad:` biçiminde kimliksiz bir ad → botun varsayılan özel emojisi,
-/// - boş veya tanınmayan girdi → Unicode varsayılan.
-fn resolve_emoji<'a>(
-    value: &'a str,
-    default_custom: &'static str,
-    unicode: &'static str,
-    names: &[&str],
-) -> &'a str {
+/// Kayıtlı değeri mesajda kullanılabilir hâle getirir: geçerli emoji olduğu gibi, bilinen
+/// kimliksiz ad ve emekli emoji botun emojisi, gerisi `fallback`.
+fn resolve_emoji<'a>(value: &'a str, spec: &EmojiSpec, fallback: &'a str) -> &'a str {
     let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return unicode;
-    }
-
-    let colonized = trimmed.starts_with(':') && trimmed.ends_with(':');
-    if let Some(name) = emoji_name(trimmed)
-        && names
+    let known_name = emoji_name(trimmed).is_some_and(|name| {
+        spec.names
             .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(name))
-    {
-        return default_custom;
+            .any(|known| known.eq_ignore_ascii_case(name))
+    });
+    if known_name || spec.retired.contains(&trimmed) {
+        return spec.custom;
     }
+    let colonized = trimmed.starts_with(':') && trimmed.ends_with(':');
     if !colonized && valid_emoji(trimmed) {
-        return trimmed;
-    }
-    // `:foo:` gibi tanınmayan kısa girdiler metne dökülmesin.
-    if colonized {
-        return unicode;
-    }
-
-    if valid_emoji(trimmed) {
         trimmed
     } else {
-        unicode
+        fallback
     }
 }
 
-/// Ayar dosyasına yazılacak hâle getirir: boş alan korunur (Unicode isteği), kimliksiz
-/// emoji adı botun emojisine çevrilir, tanınmayan girdi boşaltılır.
-fn normalize_emoji(value: &str, default_custom: &str, names: &[&str]) -> String {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let colonized = trimmed.starts_with(':') && trimmed.ends_with(':');
-    if let Some(name) = emoji_name(trimmed)
-        && names
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(name))
-    {
-        return default_custom.to_string();
-    }
-    if !colonized && valid_emoji(trimmed) {
-        return trimmed.to_string();
-    }
-
-    String::new()
-}
-
-/// `:ad:` biçiminden (veya düz `ad` girdisinden) emoji adını çıkarır.
+/// `:ad:` biçiminden (veya düz `ad` girdisinden) emoji adı.
 fn emoji_name(value: &str) -> Option<&str> {
-    let trimmed = value.trim();
-    let name = trimmed
+    let name = value
         .strip_prefix(':')
         .and_then(|rest| rest.strip_suffix(':'))
-        .unwrap_or(trimmed);
-
-    let valid = !name.is_empty()
+        .unwrap_or(value);
+    (!name.is_empty()
         && name.len() <= 32
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    valid.then_some(name)
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then_some(name)
 }
 
-/// `<:ad:id>` / `<a:ad:id>` biçimini veya kısa bir Unicode emojiyi kabul eder.
-/// Markdown'ı bozabilecek karakterler (`[`, `]`, `(`, `)`, `` ` `` ...) reddedilir.
+/// `<:ad:id>` / `<a:ad:id>` ya da kısa Unicode emoji; Markdown'ı bozan karakterler reddedilir.
 fn valid_emoji(value: &str) -> bool {
-    if value.is_empty() {
-        return false;
-    }
-
     if let Some(body) = value
         .strip_prefix("<:")
         .or_else(|| value.strip_prefix("<a:"))
     {
-        let Some(body) = body.strip_suffix('>') else {
+        let Some((name, id)) = body.strip_suffix('>').and_then(|body| body.split_once(':')) else {
             return false;
         };
-        let mut parts = body.split(':');
-        let (Some(name), Some(id), None) = (parts.next(), parts.next(), parts.next()) else {
-            return false;
-        };
-        return name.len() >= 2
-            && name.len() <= 32
+        return (2..=32).contains(&name.len())
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && (17..=20).contains(&id.len())
             && id.chars().all(|c| c.is_ascii_digit());
     }
-
-    value.chars().count() <= 8
+    !value.is_empty()
+        && value.chars().count() <= 8
         && !value
             .chars()
             .any(|c| "[\\]()`<>|*_~".contains(c) || c.is_control())
 }
 
-/// Üst değer Discord'un en yüksek boost sınırıdır. Asıl sınır sunucuya göre belirlenir (varsayılan
-/// 20 MiB); ona sığmayan video indirilmez, link olarak paylaşılır.
+// ===================================== Motor =====================================
+
+/// Üst değer Discord'un en yüksek boost sınırıdır; asıl sınır sunucuya göre belirlenir.
 pub const MAX_VIDEO_MB_RANGE: std::ops::RangeInclusive<u8> = 1..=100;
 
-/// Native (built-in) embed motorunun davranış ayarları.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SensitiveMode {
+    #[default]
+    HideAlways,
+    AllowInNsfw,
+}
+
+/// Native kart motorunun davranış ayarları.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent panel toggles, serialized as-is"
+)]
 pub struct EngineSettings {
-    /// Başka botların paylaştığı desteklenen linkler de dönüştürülsün mü? Varsayılan olarak
-    /// **kapalıdır**. Açıldığında bot kaynağı yine de taklit edilmez ve bot mesajları AI
-    /// sohbetini tetiklemez (yalnızca link dönüşümü yapılır).
-    #[serde(default)]
+    /// Başka botların paylaştığı linkler de dönüştürülsün mü? Açıkken de bot mesajları taklit
+    /// edilmez ve AI sohbetini tetiklemez.
     pub respond_to_bots: bool,
-    /// Hassas (NSFW) içeriğin kartta nasıl gösterileceği: her zaman spoiler veya yalnızca
-    /// NSFW kanallarda açık. Kaynak spoiler'ı ve elle `||...||` işaretlenen içerik NSFW
-    /// kanalda da gizli kalır (bkz. `render::VisibilityDecision`).
-    #[serde(default)]
+    /// Hassas içerik her zaman spoiler mı, NSFW kanalda açık mı (bkz. `render::VisibilityDecision`).
     pub sensitive_mode: SensitiveMode,
-    /// Eklenecek maksimum video boyutu (MB).
     pub max_video_mb: u8,
-    /// Beğeni/yanıt/repost vb. metrikleri göster.
     pub show_metrics: bool,
-    /// Gönderi tarihini (Discord göreli zaman gösterimi) ekle.
     pub show_timestamp: bool,
-    /// Topluluk Notu (community note) varsa göster.
     pub show_community_note: bool,
-    /// Alıntılanan gönderiyi ikinci embed olarak göster.
     pub show_quote: bool,
     /// X gönderilerini X'in kendi çevirisiyle hedef dile çevir.
     pub auto_translate: bool,
-    /// Otomatik X çevirisinin hedef dili (BCP-47 primary language kodu veya bölgesel kod).
+    /// BCP-47 birincil dil kodu ya da bölgesel kod.
     pub translation_target: String,
-    /// Yalnızca `/dönüştür` gibi etkileşim dönüşümlerinde `true`: hedef dil `tr` olsa bile
-    /// İngilizce gönderileri de çevirir. WebUI'a yazılmaz; çalışma zamanında türetilir.
+    /// Yalnızca `/dönüştür` gibi etkileşimlerde: İngilizceyi de çevirir. Ayarlara yazılmaz.
     #[serde(skip)]
     pub translate_english: bool,
-    /// Yalnızca `/dönüştür kaynak:vx` ile `true`: X verisi FxTwitter yerine vxTwitter'dan
-    /// çekilir (FxTwitter'ın medyayı, ör. GIF'i bozduğu durumlar için). Ayarlara yazılmaz.
+    /// Yalnızca `/dönüştür kaynak:vx`: X'in ana kaynağı vxTwitter olur. Ayarlara yazılmaz.
     #[serde(skip)]
     pub x_alternative_source: bool,
-    /// Mesajı, paylaşan kullanıcının adı ve avatarıyla webhook üzerinden gönder ("taklit").
-    /// Bu sayede mesajda `<@kullanıcı>` etiketi ve `[:](...)` gibi link hileleri gerekmez.
+    /// Kartı paylaşanın adı ve avatarıyla webhook üzerinden gönder ("taklit").
     pub impersonate_user: bool,
-    /// Kullanıcı linki **yanıt olarak** attığında taklit yerine bot mesajı gönderilir.
-    /// Discord webhook mesajları yanıt olamadığı için bu ayar yanıt bağlantısını korur.
+    /// Webhook mesajı yanıt olamaz: yanıt olarak atılan link bot adına gider.
     pub impersonate_skip_replies: bool,
-    /// Kart gönderildikten sonra özgün mesajı sil. `DELETE_ORIGINAL=false` ise bu ayar ne olursa
-    /// olsun silinmez (ortam değişkeni bot genelinde üst anahtardır).
+    /// Kart gönderilince özgün mesajı sil. `DELETE_ORIGINAL=false` bot genelinde üst anahtardır.
     pub delete_original: bool,
-    /// Components V2 kartında kullanılan özel emoji seti (boş alan → Unicode varsayılan).
     pub emojis: EmojiSettings,
 }
 
@@ -468,37 +503,19 @@ impl Default for EngineSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum SensitiveMode {
-    #[default]
-    HideAlways,
-    AllowInNsfw,
-}
-
 impl EngineSettings {
-    /// WebUI girdilerini güvenli sınırlara çeker.
+    /// Panel girdilerini güvenli sınırlara çeker.
     pub fn sanitize(&mut self) {
-        if !MAX_VIDEO_MB_RANGE.contains(&self.max_video_mb) {
-            self.max_video_mb = self.max_video_mb.clamp(1, 100);
-        }
-
+        self.max_video_mb = self
+            .max_video_mb
+            .clamp(*MAX_VIDEO_MB_RANGE.start(), *MAX_VIDEO_MB_RANGE.end());
         let target = self.translation_target.trim().to_ascii_lowercase();
-        if target.len() < 2
-            || target.len() > 16
-            || !target
+        let valid = (2..=16).contains(&target.len())
+            && target.starts_with(|c: char| c.is_ascii_alphabetic())
+            && target
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-            || !target
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic())
-        {
-            self.translation_target = "tr".to_string();
-        } else {
-            self.translation_target = target;
-        }
-
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+        self.translation_target = if valid { target } else { "tr".to_string() };
         self.emojis.sanitize();
     }
 }
@@ -519,143 +536,66 @@ impl Default for AiSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct ModuleRoleFilters {
-    #[serde(default)]
-    pub twitter: RoleFilterSettings,
-    #[serde(default)]
-    pub tiktok: RoleFilterSettings,
-    #[serde(default)]
-    pub instagram: RoleFilterSettings,
-    #[serde(default)]
-    pub reddit: RoleFilterSettings,
-    #[serde(default)]
-    pub bluesky: RoleFilterSettings,
-    #[serde(default)]
-    pub spotify: RoleFilterSettings,
-    #[serde(default)]
-    pub twitch: RoleFilterSettings,
-    #[serde(default)]
-    pub xbox: RoleFilterSettings,
-    #[serde(default)]
-    pub pixiv: RoleFilterSettings,
-    #[serde(default)]
-    pub tumblr: RoleFilterSettings,
-    #[serde(default)]
-    pub facebook: RoleFilterSettings,
-    #[serde(default)]
-    pub youtube: RoleFilterSettings,
-    #[serde(default)]
-    pub letterboxd: RoleFilterSettings,
-    #[serde(default)]
-    pub miniflux: RoleFilterSettings,
-    #[serde(default)]
-    pub amazon: RoleFilterSettings,
-    #[serde(default)]
-    pub trendyol: RoleFilterSettings,
-    #[serde(default)]
-    pub hepsiburada: RoleFilterSettings,
-    #[serde(default)]
-    pub ai_chat: RoleFilterSettings,
+impl AiSettings {
+    /// Model 128, sistem istemi 4000 karakter (panel sayacıyla aynı birim).
+    fn bound(&mut self) {
+        for (text, max) in [(&mut self.model, 128), (&mut self.system_prompt, 4000)] {
+            if let Some((end, _)) = text.char_indices().nth(max) {
+                text.truncate(end);
+            }
+        }
+    }
+
+    /// Bir alt kapsamın AI bloğu: boş model/kişilik üst kapsamdan doldurulur.
+    fn narrowed(&self, over: Option<&Self>) -> Self {
+        let Some(over) = over else {
+            return self.clone();
+        };
+        let fill = |own: &String, parent: &String| {
+            if own.trim().is_empty() {
+                parent.clone()
+            } else {
+                own.clone()
+            }
+        };
+        Self {
+            model: fill(&over.model, &self.model),
+            system_prompt: fill(&over.system_prompt, &self.system_prompt),
+        }
+    }
 }
 
+// ===================================== Kapsamlar =====================================
+
+/// Bir kapsamın (sunucu ya da kanal) etkin ayarları.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
 pub struct GuildSettings {
-    #[serde(default)]
     pub modules: PlatformModules,
-    #[serde(default)]
     pub role_filters: ModuleRoleFilters,
-    #[serde(default)]
     pub ai: AiSettings,
-    #[serde(default)]
     pub engine: EngineSettings,
 }
 
-impl ModuleRoleFilters {
-    pub fn sanitize(&mut self) {
-        for filter in [
-            &mut self.twitter,
-            &mut self.tiktok,
-            &mut self.instagram,
-            &mut self.reddit,
-            &mut self.bluesky,
-            &mut self.spotify,
-            &mut self.twitch,
-            &mut self.xbox,
-            &mut self.pixiv,
-            &mut self.tumblr,
-            &mut self.facebook,
-            &mut self.youtube,
-            &mut self.letterboxd,
-            &mut self.miniflux,
-            &mut self.amazon,
-            &mut self.trendyol,
-            &mut self.hepsiburada,
-            &mut self.ai_chat,
-        ] {
-            filter.sanitize();
-        }
-    }
-}
-
-static DEFAULT_DISABLED_FILTER: std::sync::LazyLock<RoleFilterSettings> =
-    std::sync::LazyLock::new(RoleFilterSettings::default);
-
 impl GuildSettings {
-    pub fn get_role_filter(&self, module_key: &str) -> &RoleFilterSettings {
-        match module_key {
-            "twitter" => &self.role_filters.twitter,
-            "tiktok" => &self.role_filters.tiktok,
-            "instagram" => &self.role_filters.instagram,
-            "reddit" => &self.role_filters.reddit,
-            "bluesky" => &self.role_filters.bluesky,
-            "spotify" => &self.role_filters.spotify,
-            "twitch" => &self.role_filters.twitch,
-            "xbox" => &self.role_filters.xbox,
-            "pixiv" => &self.role_filters.pixiv,
-            "tumblr" => &self.role_filters.tumblr,
-            "facebook" => &self.role_filters.facebook,
-            "youtube" => &self.role_filters.youtube,
-            "letterboxd" => &self.role_filters.letterboxd,
-            "miniflux" => &self.role_filters.miniflux,
-            "amazon" => &self.role_filters.amazon,
-            "trendyol" => &self.role_filters.trendyol,
-            "hepsiburada" => &self.role_filters.hepsiburada,
-            "ai_chat" => &self.role_filters.ai_chat,
-            _ => &DEFAULT_DISABLED_FILTER,
-        }
+    pub fn enabled(&self, module: Module) -> bool {
+        self.modules.get(module)
+    }
+
+    pub fn role_filter(&self, module: Module) -> RoleFilterSettings {
+        self.role_filters.get(module)
     }
 }
 
-/// Ayar dosyası şema sürümü.
-///
-/// - `0..=1`: sunucu kayıtları **tam kopyaydı** (`GuildSettings`) — her sunucu, ilk
-///   düzenlemede genelin tüm ayarlarının kopyasını tutuyordu.
-/// - `2`: sunucu kayıtları **sparse** (`GuildOverride`) — yalnızca bilerek değiştirilen
-///   bölümler saklanır. Göç (`migrate_legacy_guild_overrides`) **bir kez** çalışır ve
-///   sürüm damgalanır; böylece sonraki açılışlarda kullanıcının bilerek sabitlediği bir
-///   bölüm, genelle geçici olarak aynı olduğu için sessizce mirasa dönmez.
-/// - `3`: sparse kayıtlar kanal override'larını da destekler. `2` dosyaları okunurken
-///   destructive eşit-blok göçü tekrar çalıştırılmaz.
+/// Ayar dosyası şema sürümü. `2`: sunucu kayıtları sparse. `3`: kanal override'ları.
+/// Şema `<2` dosyalarının göçü kaldırıldı; bkz. [`AppSettings::load_from`].
 pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
 
-/// Sunucuya özel ayarların **sparse (bölüm bazlı) override** biçimi.
-///
-/// Eski model, sunucu kaydını ilk düzenlemede genelin **tam kopyası** olarak yazıyordu; bu
-/// yüzden sunucuda tek bir alan değiştirildiğinde bile tüm ayarlar genelden kopuyordu
-/// (genel ayar sonradan değişse de sunucu eski değeri ezmeye devam ediyordu).
-///
-/// Yeni modelde yalnızca **kullanıcının o sunucuda bilerek değiştirdiği bölümler** yazılır:
-/// `modules`, `role_filters`, `ai`, `engine`. `None` = **miras** (genel geçerlidir),
-/// `Some(blok)` = o bölüm geneli **bütün olarak** ezer.
-///
-/// Granülarite **bölüm** düzeyindedir: bir bölüm override edildiğinde içindeki tüm
-/// anahtarlar sabitlenir (alan düzeyinde kısmi miras yoktur). Bu yüzden override bloğu
-/// daima **tam** yazılır — serde eksik alt anahtarı kod varsayılanıyla doldurur, genelin
-/// o anki değeriyle değil.
+/// Bir kapsamın **sparse** override'ı: `None` = miras, `Some(blok)` = bölüm üst kapsamı
+/// **bütün olarak** ezer (alan düzeyinde kısmi miras yok; AI'ın boş alanları hariç).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub struct GuildOverride {
+pub struct Overrides {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modules: Option<PlatformModules>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -664,15 +604,43 @@ pub struct GuildOverride {
     pub ai: Option<AiSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineSettings>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub channels: BTreeMap<String, ChannelOverride>,
 }
 
-/// Anahtarları Discord kimliğinin kanonik ondalık biçimine çevirir; geçersiz/sıfır kimlikler atılır.
-///
-/// Ayarlar `GuildId::to_string()` ile arandığından `"042"` veya `"+42"` gibi elle yazılmış
-/// anahtarlar doğrulamadan geçip hiçbir mesajla eşleşmiyor, override sessizce etkisiz kalıyordu.
-/// İki anahtar aynı kimliğe düşerse kanonik yazılmış olan korunur.
+impl Overrides {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    fn sanitize(&mut self) {
+        if let Some(filters) = &mut self.role_filters {
+            filters.sanitize();
+        }
+        if let Some(ai) = &mut self.ai {
+            ai.bound();
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.sanitize();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct GuildOverride {
+    #[serde(flatten)]
+    pub sections: Overrides,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, Overrides>,
+}
+
+impl GuildOverride {
+    pub fn is_empty(&self) -> bool {
+        self.sections.is_empty() && self.channels.values().all(Overrides::is_empty)
+    }
+}
+
+/// Anahtarları Discord kimliğinin kanonik ondalık biçimine çevirir; geçersiz/sıfır kimlik atılır.
+/// `"042"` gibi elle yazılmış anahtar hiçbir mesajla eşleşmez, override sessizce etkisiz kalırdı.
 fn canonicalize_ids<T>(map: &mut BTreeMap<String, T>) {
     for (key, value) in std::mem::take(map) {
         let Some(id) = key.parse::<u64>().ok().filter(|id| *id > 0) else {
@@ -687,127 +655,29 @@ fn canonicalize_ids<T>(map: &mut BTreeMap<String, T>) {
     }
 }
 
-/// AI model adını 128, sistem istemini 4000 **karaktere** sınırlar (panel sayacıyla aynı birim).
-fn bound_ai_text(model: &mut String, system_prompt: &mut String) {
-    for (text, max) in [(model, 128), (system_prompt, 4000)] {
-        if let Some((end, _)) = text.char_indices().nth(max) {
-            text.truncate(end);
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ChannelOverride {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modules: Option<PlatformModules>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role_filters: Option<ModuleRoleFilters>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ai: Option<AiSettings>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub engine: Option<EngineSettings>,
-}
-
-impl ChannelOverride {
-    pub fn is_empty(&self) -> bool {
-        self.modules.is_none()
-            && self.role_filters.is_none()
-            && self.ai.is_none()
-            && self.engine.is_none()
-    }
-
-    pub fn sanitize(&mut self) {
-        if let Some(filters) = self.role_filters.as_mut() {
-            filters.sanitize();
-        }
-        if let Some(ai) = self.ai.as_mut() {
-            bound_ai_text(&mut ai.model, &mut ai.system_prompt);
-        }
-        if let Some(engine) = self.engine.as_mut() {
-            engine.sanitize();
-        }
-    }
-}
-
-impl GuildOverride {
-    /// Hiçbir bölüm override edilmemişse kayıt **"miras"** sayılır ve saklanmaz.
-    pub fn is_empty(&self) -> bool {
-        self.modules.is_none()
-            && self.role_filters.is_none()
-            && self.ai.is_none()
-            && self.engine.is_none()
-            && self.channels.values().all(ChannelOverride::is_empty)
-    }
-}
-
-/// Bir bölüm için override varsa onu (bütün olarak), yoksa geneli döndürür.
-fn pick<T: Clone>(global: &T, over: Option<&T>) -> T {
-    over.cloned().unwrap_or_else(|| global.clone())
-}
-
-/// AI bloğunun **tek** çözümlemesi: override varsa o, yoksa genel; ancak override içindeki
-/// **boş** model/kişilik alanları genelden doldurulur (eski davranışın devamı).
-fn merge_ai(global: &AiSettings, over: Option<&AiSettings>) -> AiSettings {
-    let mut ai = pick(global, over);
-    if ai.system_prompt.trim().is_empty() {
-        ai.system_prompt = global.system_prompt.clone();
-    }
-    if ai.model.trim().is_empty() {
-        ai.model = global.model.clone();
-    }
-    ai
-}
-
-/// **Etkin ayar (tek kaynak):** genel ayarlar ile sunucu override'ı çözümlenir.
-///
-/// Blok bazlı (sparse) çözümleme: `guild` içinde **bulunan** bölüm geneli bütün olarak
-/// ezer, bulunmayan bölüm genelden miras alınır. `guild == None` → sunucuya özel kayıt yok
-/// (DM veya hiç özelleştirilmemiş sunucu): genel ayarlar geçerlidir.
-///
-/// **Saf fonksiyondur:** I/O yapmaz, girdileri değiştirmez. Bot çalışma zamanı
-/// (`AppSettings::get_guild_settings`) ve WebUI aynı sonucu buradan alır — kopya
-/// çözümleme mantığı yoktur.
-pub fn resolve_settings(global: &AppSettings, guild: Option<&GuildOverride>) -> GuildSettings {
-    GuildSettings {
-        modules: pick(&global.modules, guild.and_then(|g| g.modules.as_ref())),
-        role_filters: pick(
-            &global.role_filters,
-            guild.and_then(|g| g.role_filters.as_ref()),
-        ),
-        ai: merge_ai(&global.ai, guild.and_then(|g| g.ai.as_ref())),
-        engine: pick(&global.engine, guild.and_then(|g| g.engine.as_ref())),
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
-    /// Ayar dosyası şema sürümü (bkz. [`SETTINGS_SCHEMA_VERSION`]); taze dosya güncel sürümle
-    /// doğar, eski dosyalar `0` okunur ve göç bir kez çalışır.
+    /// Eksikse `0` okunur.
     #[serde(default)]
     pub schema_version: u32,
     #[serde(default)]
     pub modules: PlatformModules,
     #[serde(default)]
     pub role_filters: ModuleRoleFilters,
-    /// **Yalnızca eski ayar dosyaları için okunur.** Modül bazlı filtreler boşsa yükleme
-    /// anında bir kez modüllere kopyalanır (`migrate_legacy_role_filter`) ve artık
-    /// `settings.json`'a **yazılmaz**: aynı bilgiyi iki alanda tutmak karışıklık yaratıyordu.
+    /// Kaldırılan tek rol filtresi: dosyada görülürse yükleme durur (erişim politikası sessizce
+    /// kaybolmasın).
     #[serde(default, skip_serializing)]
-    pub role_filter: Option<RoleFilterSettings>,
+    role_filter: Option<serde_json::Value>,
     #[serde(default)]
     pub ai: AiSettings,
-    /// Link dönüştürme motoru (native kart) ayarları
     #[serde(default)]
     pub engine: EngineSettings,
-    /// Sunucuya özel **sparse** ayarlar (Guild ID -> yalnızca bilerek değiştirilen bölümler).
-    /// Boş bölümler yazılmaz; kaydın kendisi yoksa sunucu genel ayarları **miras alır**.
+    /// Sunucu kimliği → sparse override. Kaydı olmayan sunucu genel ayarları miras alır.
     #[serde(default)]
     pub guilds: BTreeMap<String, GuildOverride>,
 }
 
 impl Default for AppSettings {
-    /// Taze ayarlar **güncel** şema sürümüyle doğar; böylece yeni kurulumda göç çalışmaz.
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
@@ -822,1497 +692,239 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Sunucunun **etkin** ayarları: genel + sunucu override çözümlemesi.
-    ///
-    /// Tek çözümleme noktasıdır (bkz. [`resolve_settings`]); bot çalışma zamanındaki tüm
-    /// ayar okumaları buradan geçer.
-    pub fn get_guild_settings(&self, guild_id: Option<serenity::all::GuildId>) -> GuildSettings {
-        let mut buf = [0u8; 20];
-        let over = guild_id.and_then(|gid| self.guilds.get(fmt_u64_stack(gid.get(), &mut buf)));
-        resolve_settings(self, over)
-    }
-
-    /// Global → guild → parent(thread only) → channel. DM, category and unknown parent
-    /// values deliberately do not inherit channel settings.
-    pub fn get_message_settings(
-        &self,
-        guild_id: Option<serenity::all::GuildId>,
-        channel_id: serenity::all::ChannelId,
-        parent_id: Option<serenity::all::ChannelId>,
-    ) -> GuildSettings {
-        let Some(guild_id) = guild_id else {
-            return resolve_settings(self, None);
-        };
-        let mut gbuf = [0u8; 20];
-        let Some(guild) = self.guilds.get(fmt_u64_stack(guild_id.get(), &mut gbuf)) else {
-            return resolve_settings(self, None);
-        };
-        let mut pbuf = [0u8; 20];
-        let parent =
-            parent_id.and_then(|id| guild.channels.get(fmt_u64_stack(id.get(), &mut pbuf)));
-        let mut cbuf = [0u8; 20];
-        let channel = guild
-            .channels
-            .get(fmt_u64_stack(channel_id.get(), &mut cbuf));
-
-        // Tek kopya: her alan en dar kapsamdan referansla seçilir (3× derin kopyalama yok).
-        let modules = channel
-            .and_then(|l| l.modules.as_ref())
-            .or_else(|| parent.and_then(|l| l.modules.as_ref()))
-            .or(guild.modules.as_ref())
-            .unwrap_or(&self.modules)
-            .clone();
-        let role_filters = channel
-            .and_then(|l| l.role_filters.as_ref())
-            .or_else(|| parent.and_then(|l| l.role_filters.as_ref()))
-            .or(guild.role_filters.as_ref())
-            .unwrap_or(&self.role_filters)
-            .clone();
-        let engine = channel
-            .and_then(|l| l.engine.as_ref())
-            .or_else(|| parent.and_then(|l| l.engine.as_ref()))
-            .or(guild.engine.as_ref())
-            .unwrap_or(&self.engine)
-            .clone();
-        let mut ai = merge_ai(&self.ai, guild.ai.as_ref());
-        if let Some(p_ai) = parent.and_then(|l| l.ai.as_ref()) {
-            ai = merge_ai(&ai, Some(p_ai));
-        }
-        if let Some(c_ai) = channel.and_then(|l| l.ai.as_ref()) {
-            ai = merge_ai(&ai, Some(c_ai));
+    /// Katmanlar genişten dara: her bölüm en dar katmandan alınır, AI boş alanları doldurur.
+    fn layered(&self, layers: &[&Overrides]) -> GuildSettings {
+        fn narrowest<'a, T: Clone>(
+            layers: &[&'a Overrides],
+            global: &'a T,
+            field: impl Fn(&'a Overrides) -> Option<&'a T>,
+        ) -> T {
+            layers
+                .iter()
+                .rev()
+                .find_map(|layer| field(layer))
+                .unwrap_or(global)
+                .clone()
         }
         GuildSettings {
-            modules,
-            role_filters,
-            ai,
-            engine,
+            modules: narrowest(layers, &self.modules, |l| l.modules.as_ref()),
+            role_filters: narrowest(layers, &self.role_filters, |l| l.role_filters.as_ref()),
+            engine: narrowest(layers, &self.engine, |l| l.engine.as_ref()),
+            ai: layers
+                .iter()
+                .fold(self.ai.clone(), |ai, layer| ai.narrowed(layer.ai.as_ref())),
         }
     }
 
-    /// Normalize sparse channel entries and discard malformed/non-positive Discord IDs.
-    pub fn sanitize_channels(&mut self) {
-        canonicalize_ids(&mut self.guilds);
-        // Elle düzenlenmiş dosyadaki sınırsız istem her mesajda kopyalanırdı: panelle aynı sınırlar yüklemede de uygulanır.
-        bound_ai_text(&mut self.ai.model, &mut self.ai.system_prompt);
-        for guild in self.guilds.values_mut() {
-            if let Some(filters) = guild.role_filters.as_mut() {
-                filters.sanitize();
-            }
-            if let Some(engine) = guild.engine.as_mut() {
-                engine.sanitize();
-            }
-            if let Some(ai) = guild.ai.as_mut() {
-                bound_ai_text(&mut ai.model, &mut ai.system_prompt);
-            }
-            canonicalize_ids(&mut guild.channels);
-            for channel in guild.channels.values_mut() {
-                channel.sanitize();
-            }
-            guild.channels.retain(|_, channel| !channel.is_empty());
+    fn guild(&self, guild_id: Option<GuildId>) -> Option<&GuildOverride> {
+        self.guilds.get(&guild_id?.to_string())
+    }
+
+    pub fn get_guild_settings(&self, guild_id: Option<GuildId>) -> GuildSettings {
+        match self.guild(guild_id) {
+            Some(guild) => self.layered(&[&guild.sections]),
+            None => self.layered(&[]),
         }
     }
 
-    /// WebUI kaydı ve MCP `settings_patch` için **tek** normalizasyon noktası.
-    ///
-    /// Panelin kayıt akışındaki temizliğin aynısıdır: filtreler, motor aralıkları,
-    /// kanal/sunucu kimlikleri ve AI metin sınırları. `schema_version`'a dokunmaz;
-    /// çağıran taraf mevcut sürümü korur.
-    pub fn sanitize_for_save(&mut self) {
+    /// Genel → sunucu → üst kanal (yalnızca thread) → kanal. DM kanal ayarı miras almaz.
+    pub fn get_message_settings(
+        &self,
+        guild_id: Option<GuildId>,
+        channel_id: ChannelId,
+        parent_id: Option<ChannelId>,
+    ) -> GuildSettings {
+        let Some(guild) = self.guild(guild_id) else {
+            return self.layered(&[]);
+        };
+        let channel = |id: ChannelId| guild.channels.get(&id.to_string());
+        let layers: Vec<&Overrides> = [
+            Some(&guild.sections),
+            parent_id.and_then(channel),
+            channel(channel_id),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        self.layered(&layers)
+    }
+
+    /// Yükleme, panel kaydı ve MCP `settings_patch` için tek normalizasyon: filtreler, motor
+    /// aralıkları, AI metin sınırları, kimlikler; boş kayıtlar atılır.
+    pub fn sanitize(&mut self) {
         self.role_filters.sanitize();
         self.engine.sanitize();
-        self.sanitize_channels();
-        self.guilds.retain(|_, over| !over.is_empty());
-    }
-
-    /// **Göç (bir kez):** eski **tam kopya** sunucu kayıtlarını sparse override'a indirger.
-    ///
-    /// Eski model sunucu kaydını ilk düzenlemede genelin tam kopyası olarak yazıyordu. Bu
-    /// fonksiyon genel ile **birebir aynı** (veya AI için: aynı çözülen) bölümleri düşürür —
-    /// gereksiz sabitlemeyi kaldırır, mirasa döndürür — ve farklı bölümleri korur. Override'ı
-    /// boşalan sunucu kaydı **silinir** (o sunucu artık "özel" değildir).
-    ///
-    /// Ayırt edilemez durum ("bilerek genelle aynı bırakılmış" ↔ "kopyalanmış") **kayıp kabul
-    /// edilir**: eşit bölüm un-pin edilir. Göç verisi kaybı riskini taşıdığı için çağıran
-    /// taraf öncesinde tarih damgalı **yedek** alır (`backup_settings_file`).
-    ///
-    /// Yalnızca `schema_version < SETTINGS_SCHEMA_VERSION` iken çağrılmalıdır: aksi hâlde
-    /// kullanıcının bilerek sabitlediği bir bölüm, o an genelle aynı olduğu için sessizce
-    /// mirasa dönebilir.
-    ///
-    /// Döndürülen değer: bölümü indirgenen veya kaydı silinen sunucu sayısı.
-    pub fn migrate_legacy_guild_overrides(&mut self) -> usize {
-        // Genel bölümler klonlanır: `self.guilds` üzerinde mutable gezinirken `self`'i
-        // ödünç alamayız (borrow checker), ayrıca karşılaştırma referansı sabit kalmalı.
-        let global_modules = self.modules.clone();
-        let global_role_filters = self.role_filters.clone();
-        let global_ai = self.ai.clone();
-        let global_engine = self.engine.clone();
-
-        let before = self.guilds.clone();
-
-        for over in self.guilds.values_mut() {
-            if over
-                .modules
-                .as_ref()
-                .is_none_or(|block| block == &global_modules)
-            {
-                over.modules = None;
-            }
-            if over
-                .role_filters
-                .as_ref()
-                .is_none_or(|block| block == &global_role_filters)
-            {
-                over.role_filters = None;
-            }
-            // AI bloğu için karşılaştırma **çözülmüş** değer üzerinden yapılır: boş
-            // model/kişilik alanları zaten genelden dolduruluyor, bu yüzden pin gereksizdir.
-            if over.ai.is_some() && merge_ai(&global_ai, over.ai.as_ref()) == global_ai {
-                over.ai = None;
-            }
-            if over
-                .engine
-                .as_ref()
-                .is_none_or(|block| block == &global_engine)
-            {
-                over.engine = None;
-            }
+        self.ai.bound();
+        canonicalize_ids(&mut self.guilds);
+        for guild in self.guilds.values_mut() {
+            guild.sections.sanitize();
+            canonicalize_ids(&mut guild.channels);
+            guild.channels.values_mut().for_each(Overrides::sanitize);
+            guild.channels.retain(|_, channel| !channel.is_empty());
         }
-
-        self.guilds.retain(|_, over| !over.is_empty());
-
-        // Silinen ve indirgenen kayıtların toplamı (idempotent: ikinci çağrı 0 döner).
-        let mut changed = 0;
-        for (gid, previous) in before.iter() {
-            if self.guilds.get(gid) != Some(previous) {
-                changed += 1;
-            }
-        }
-        changed
-    }
-
-    /// Eski tek `role_filter` alanını modül bazlı filtrelere taşır (bir kez, yükleme anında).
-    /// Modül filtreleri zaten doluysa dokunulmaz.
-    pub fn migrate_legacy_role_filter(&mut self) {
-        let Some(legacy) = self.role_filter.clone() else {
-            return;
-        };
-        if legacy.roles.is_empty() || !self.role_filters.twitter.roles.is_empty() {
-            return;
-        }
-
-        let targets = [
-            &mut self.role_filters.twitter,
-            &mut self.role_filters.tiktok,
-            &mut self.role_filters.instagram,
-            &mut self.role_filters.reddit,
-            &mut self.role_filters.bluesky,
-            &mut self.role_filters.spotify,
-            &mut self.role_filters.twitch,
-            &mut self.role_filters.xbox,
-            &mut self.role_filters.pixiv,
-            &mut self.role_filters.tumblr,
-            &mut self.role_filters.facebook,
-            &mut self.role_filters.youtube,
-            &mut self.role_filters.letterboxd,
-            &mut self.role_filters.miniflux,
-            &mut self.role_filters.amazon,
-            &mut self.role_filters.trendyol,
-            &mut self.role_filters.hepsiburada,
-            &mut self.role_filters.ai_chat,
-        ];
-        for target in targets {
-            if target.mode == FilterMode::Disabled && target.roles.is_empty() {
-                *target = legacy.clone();
-            }
-        }
+        self.guilds.retain(|_, guild| !guild.is_empty());
     }
 }
+
+// ===================================== Dosya =====================================
 
 pub(crate) fn resolve_settings_path() -> PathBuf {
-    let configured = std::env::var_os("BOTGEK_SETTINGS_PATH")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
-    let database = std::env::var_os("BOTGEK_DB_PATH")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
-    resolve_settings_path_from(configured.as_deref(), database.as_deref())
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    };
+    resolve_settings_path_from(
+        var("BOTGEK_SETTINGS_PATH").as_deref(),
+        var("BOTGEK_DB_PATH").as_deref(),
+    )
 }
 
-/// Ayar yolu açıkça verilmemişse, kalıcı veritabanının dizinini paylaşır.
-///
-/// Docker kurulumlarının bir kısmı yalnızca `BOTGEK_DB_PATH=/app/data/botgek.db`
-/// ayarını yapıyordu. Bu durumda eski varsayılan olan `./settings.json`, container
-/// katmanında kalıyor ve container yeniden oluşturulunca WebUI kayıtları kayboluyordu.
-/// Açık ayar yolu her zaman önceliklidir; veritabanı yolu ise güvenli bir kalıcılık
-/// fallback'i sağlar.
+/// Açık yol yoksa kalıcı veritabanının dizini paylaşılır: yalnızca `BOTGEK_DB_PATH` ayarlayan
+/// Docker kurulumlarında `./settings.json` container katmanında kalıp kayboluyordu.
 fn resolve_settings_path_from(configured: Option<&Path>, database: Option<&Path>) -> PathBuf {
     if let Some(path) = configured {
         return path.to_path_buf();
     }
-
-    if let Some(database) = database {
-        let database_name = database.as_os_str();
-        if database_name != std::ffi::OsStr::new(":memory:")
-            && let Some(parent) = database
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            return parent.join("settings.json");
-        }
+    if let Some(parent) = database
+        .filter(|db| db.as_os_str() != ":memory:")
+        .and_then(Path::parent)
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        return parent.join("settings.json");
     }
-
-    let p = Path::new("settings.json");
-    if p.is_dir() {
-        // Docker bind-mount hostta dosya olmadığı için otomatik klasör olarak açılmışsa
-        p.join("settings.json")
+    let path = Path::new("settings.json");
+    // Docker bind-mount hostta dosya yokken klasör açmış olabilir.
+    if path.is_dir() {
+        path.join("settings.json")
     } else {
-        p.to_path_buf()
-    }
-}
-
-/// Göç öncesi ayar dosyasını, dosyanın **yanına** zaman damgalı kopya olarak yedekler.
-///
-/// `settings.json.bak-<unix-saniye>` biçimindedir. Yedek alınamazsa (izin/yol hatası)
-/// `Err` döner; çağıran göçü yine de sürdürür ama durumu **log'lar** — göç veri kaybı
-/// riski taşıdığı için yedek, geri alma yöntemidir (bkz. README).
-fn backup_settings_file(path: &Path) -> Result<PathBuf, std::io::Error> {
-    let stamp = crate::utils::unix_secs();
-    let backup = PathBuf::from(format!("{}.bak-{stamp}", path.display()));
-    fs::copy(path, &backup)?;
-    Ok(backup)
-}
-
-#[cfg(not(windows))]
-fn replace_settings_file(temp: &Path, destination: &Path) -> Result<(), std::io::Error> {
-    // POSIX rename replaces an existing destination atomically.
-    fs::rename(temp, destination)
-}
-
-#[cfg(windows)]
-fn replace_settings_file(temp: &Path, destination: &Path) -> Result<(), std::io::Error> {
-    use std::os::windows::ffi::OsStrExt;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
-
-    fn wide(path: &Path) -> Result<Vec<u16>, std::io::Error> {
-        let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if value.contains(&0) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "settings path contains an embedded NUL",
-            ));
-        }
-        value.push(0);
-        Ok(value)
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(existing_name: *const u16, new_name: *const u16, flags: u32) -> i32;
-    }
-
-    let temp = wide(temp)?;
-    let destination = wide(destination)?;
-    // Unlike std::fs::rename, MoveFileExW explicitly replaces an existing
-    // destination. WRITE_THROUGH asks Windows to flush the metadata before it
-    // reports success, preserving the same durability intent as the Unix path.
-    let replaced = unsafe {
-        MoveFileExW(
-            temp.as_ptr(),
-            destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if replaced == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
+        path.to_path_buf()
     }
 }
 
 impl AppSettings {
     pub fn load() -> Result<Self, String> {
-        let path = resolve_settings_path();
-        Self::load_from(&path)
+        Self::load_from(&resolve_settings_path())
     }
 
+    /// Bozuk ya da desteklenmeyen dosya korunur ve açılış durur: erişim politikaları sessizce
+    /// varsayılana düşmez.
     fn load_from(path: &Path) -> Result<Self, String> {
-        let seed = std::env::var_os("BOTGEK_SETTINGS_SEED")
-            .map(PathBuf::from)
-            .filter(|seed| {
-                // Ana makinede dosya yoksa Docker bağlama noktasına boş bir **dizin** açar; bu durumda açılış döngüye girmesin, tohum yok sayılır.
-                let usable = seed.is_file();
-                if !usable && !path.exists() {
-                    warn!(
-                        "BOTGEK_SETTINGS_SEED ('{}') bir dosya değil; tohum yok sayılıyor.",
-                        seed.display()
-                    );
-                }
-                usable
-            });
         if !path.exists()
-            && let Some(seed) = seed
+            && let Some(seed) = std::env::var_os("BOTGEK_SETTINGS_SEED").map(PathBuf::from)
         {
-            let content = fs::read_to_string(seed).map_err(|e| format!("settings seed: {e}"))?;
-            let imported: AppSettings =
-                serde_json::from_str(&content).map_err(|e| format!("settings seed: {e}"))?;
-            imported
-                .save_to(path)
-                .map_err(|e| format!("settings import: {e}"))?;
-        }
-        if path.is_file() {
-            let loaded = fs::read_to_string(path)
-                .map_err(|e| format!("okunamadı: {e:?}"))
-                .and_then(|content| {
-                    serde_json::from_str::<AppSettings>(&content)
-                        .map_err(|e| format!("ayrıştırılamadı: {e}"))
-                });
-
-            match loaded {
-                Ok(mut settings) => {
-                    // Eski/elle düzenlenmiş kayıtlar yükleme anında da normalize edilir:
-                    // kimliksiz emoji adları (`:twitter:`) botun emojisine bağlanır, geçersiz
-                    // alan adları ve aralık dışı değerler güvenli sınıra çekilir.
-                    settings.engine.sanitize();
-                    for guild in settings.guilds.values_mut() {
-                        if let Some(filters) = guild.role_filters.as_mut() {
-                            filters.sanitize();
-                        }
-                        if let Some(engine) = guild.engine.as_mut() {
-                            engine.sanitize();
-                        }
-                    }
-
-                    // Eski tek `role_filter` alanı modül filtresine taşınır (bir kez).
-                    settings.migrate_legacy_role_filter();
-                    settings.role_filters.sanitize();
-                    settings.sanitize_channels();
-
-                    // Göç (bir kez): eski **tam kopya** sunucu kayıtları sparse override'a
-                    // indirgenir. Öncesinde tarih damgalı yedek alınır, sonuç diske yazılır;
-                    // yazma izni yoksa bot bellekteki (göç edilmiş) ayarlarla devam eder.
-                    // `schema_version` damgalanmasa göç her açılışta yeniden çalışır ve
-                    // kullanıcının bilerek sabitlediği bir bölüm, genelle geçici olarak aynı
-                    // olduğu için sessizce mirasa dönebilirdi.
-                    // Schema 2 already completed the destructive equal-block reduction.
-                    // Only pre-sparse files may run that migration; upgrading 2 → 3 merely
-                    // records the new channel-aware format and must never unpin blocks again.
-                    let mut persist = true;
-                    if settings.schema_version < 2 {
-                        let reduced = settings.migrate_legacy_guild_overrides();
-                        settings.schema_version = 2;
-                        match backup_settings_file(path) {
-                            Ok(backup) => {
-                                info!("Göç öncesi ayar yedeği alındı: {}", backup.display())
-                            }
-                            // Yedeksiz göç sonucu özgün dosyanın üzerine yazılmaz; salt okunur bağlamada bot bellekteki ayarlarla açılır.
-                            Err(err) => {
-                                warn!(
-                                    "Göç öncesi yedek alınamadı ({err}); dosya değiştirilmeden bellekteki ayarlarla devam ediliyor."
-                                );
-                                persist = false;
-                            }
-                        }
-                        if persist {
-                            match settings.save_to(path) {
-                                Ok(()) => info!(
-                                    "Sunucu ayarları sparse override modeline göç etti: {} kayıt indirgendi/sadeleşti.",
-                                    reduced
-                                ),
-                                Err(err) => warn!(
-                                    "Göç sonucu '{}' dosyasına yazılamadı: {} — bellekteki ayarlarla devam ediliyor.",
-                                    path.display(),
-                                    err
-                                ),
-                            }
-                        }
-                    }
-                    if settings.schema_version < SETTINGS_SCHEMA_VERSION {
-                        settings.sanitize_channels();
-                        settings.schema_version = SETTINGS_SCHEMA_VERSION;
-                        if persist && let Err(err) = settings.save_to(path) {
-                            warn!(
-                                "Schema 3 ayarları '{}' dosyasına yazılamadı: {}",
-                                path.display(),
-                                err
-                            );
-                        }
-                    }
-
-                    info!(
-                        "Ayarlar '{}' dosyasından başarıyla yüklendi.",
-                        path.display()
-                    );
-                    return Ok(settings);
-                }
-                Err(reason) => {
-                    // Dosyanın üzerine yazmak kullanıcı ayarlarını kalıcı olarak yok eder;
-                    // bozuk dosya korunur; erişim politikaları varsayılana düşürülmez.
-                    error!(
-                        "Ayarlar dosyası ('{}') {} — mevcut dosya korunuyor, başlatma durduruldu.",
-                        path.display(),
-                        reason
-                    );
-                    return Err(format!(
-                        "settings could not be loaded: {reason}; refusing to reset access policies"
-                    ));
-                }
-            }
-        }
-
-        let defaults = AppSettings::default();
-        defaults
-            .save_to(path)
-            .map_err(|e| format!("settings initialization failed: {e}"))?;
-        Ok(defaults)
-    }
-
-    pub(crate) fn save_to(&self, path: &Path) -> Result<(), std::io::Error> {
-        use std::io::Write;
-        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(std::io::Error::other)?;
-        let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let temp = parent.join(format!(".botgek-settings-{name}.tmp"));
-        let write_result = (|| {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&temp)?;
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            replace_settings_file(&temp, path)?;
-            #[cfg(unix)]
-            {
-                // Replacement already committed. Publish the same state to memory even
-                // if the filesystem cannot provide directory durability guarantees.
-                if let Err(error) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
-                    warn!("Settings directory sync failed after committed replacement: {error}");
-                }
-            }
-            Ok::<(), std::io::Error>(())
-        })();
-        if write_result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-
-        match write_result {
-            Ok(_) => {
-                info!("Ayarlar '{}' dosyasına kaydedildi.", path.display());
-                Ok(())
-            }
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::PermissionDenied {
-                    error!(
-                        "Ayarlar dosyasına ('{}') yazma izni reddedildi (Permission Denied)! \
-                        Ayar dizininin bot kullanıcısına ait olduğunu doğrulayın; dosya yerine dizini mount edin.",
-                        path.display()
-                    );
-                } else {
-                    error!(
-                        "Ayarlar '{}' dosyasına kaydedilirken hata: {:?}",
-                        path.display(),
-                        e
-                    );
-                }
-                Err(e)
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hand_written_ids_are_canonicalized() {
-        let mut map: BTreeMap<String, u8> = BTreeMap::new();
-        for (key, value) in [
-            ("042", 1),
-            ("+7", 2),
-            ("0", 3),
-            ("bad", 4),
-            ("9", 5),
-            ("09", 6),
-        ] {
-            map.insert(key.into(), value);
-        }
-        canonicalize_ids(&mut map);
-        let mut entries: Vec<_> = map.into_iter().collect();
-        entries.sort();
-        assert_eq!(
-            entries,
-            vec![("42".into(), 1), ("7".into(), 2), ("9".into(), 5)]
-        );
-    }
-
-    #[test]
-    fn shared_browser_fixtures_match_rust_resolution() {
-        let fixtures: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/settings-resolution.json"))
-                .unwrap();
-        for fixture in fixtures.as_array().unwrap() {
-            let global: AppSettings = serde_json::from_value(fixture["global"].clone()).unwrap();
-            let over: Option<GuildOverride> =
-                serde_json::from_value(fixture["override"].clone()).unwrap();
-            let result = serde_json::to_value(resolve_settings(&global, over.as_ref())).unwrap();
-            for (pointer, expected) in fixture["expected"].as_object().unwrap() {
-                assert_eq!(
-                    result.pointer(pointer),
-                    Some(expected),
-                    "{}: {pointer}",
-                    fixture["name"]
+            // Docker hostta dosya yokken bağlama noktasına boş dizin açar: tohum yok sayılır.
+            if seed.is_file() {
+                let content =
+                    fs::read_to_string(&seed).map_err(|e| format!("settings seed: {e}"))?;
+                let imported: Self =
+                    serde_json::from_str(&content).map_err(|e| format!("settings seed: {e}"))?;
+                imported
+                    .save_to(path)
+                    .map_err(|e| format!("settings import: {e}"))?;
+            } else {
+                warn!(
+                    "BOTGEK_SETTINGS_SEED ('{}') bir dosya değil; yok sayılıyor.",
+                    seed.display()
                 );
             }
         }
-    }
-
-    #[test]
-    fn settings_path_follows_persistent_database_directory_when_unconfigured() {
-        let database = Path::new("data").join("botgek.db");
-        assert_eq!(
-            resolve_settings_path_from(None, Some(&database)),
-            Path::new("data").join("settings.json")
-        );
-    }
-
-    #[test]
-    fn explicit_settings_path_and_memory_database_keep_their_existing_behavior() {
-        let explicit = Path::new("/custom/settings.json");
-        assert_eq!(
-            resolve_settings_path_from(Some(explicit), Some(Path::new("data/botgek.db"))),
-            explicit
-        );
-        assert_eq!(
-            resolve_settings_path_from(None, Some(Path::new(":memory:"))),
-            Path::new("settings.json")
-        );
-    }
-
-    #[test]
-    fn atomic_settings_replace_and_invalid_files_fail_closed() {
-        let path = std::env::temp_dir().join(format!(
-            "botgek-settings-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut settings = AppSettings::default();
-        settings.save_to(&path).unwrap();
-        settings.modules.twitter = false;
-        settings.save_to(&path).unwrap();
-        assert!(!AppSettings::load_from(&path).unwrap().modules.twitter);
-        let before = fs::read(&path).unwrap();
-        assert!(settings.save_to(&path.join("cannot-write-here")).is_err());
-        assert_eq!(fs::read(&path).unwrap(), before);
-        fs::write(&path, "invalid JSON").unwrap();
-        assert!(AppSettings::load_from(&path).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "invalid JSON");
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn test_settings_serialization() {
-        let settings = AppSettings::default();
-        let json = serde_json::to_string_pretty(&settings).unwrap();
-        let deserialized: AppSettings = serde_json::from_str(&json).unwrap();
-
-        assert!(deserialized.modules.twitter);
-        assert!(deserialized.modules.tiktok);
-        assert_eq!(deserialized.role_filters.twitter.mode, FilterMode::Disabled);
-        assert_eq!(deserialized.role_filters.tiktok.mode, FilterMode::Disabled);
-        assert_eq!(deserialized.ai.model, crate::ai::DEFAULT_MODEL);
-    }
-
-    #[test]
-    fn partial_settings_file_defaults_missing_fields_instead_of_failing() {
-        // Parse hatası, dosyanın varsayılanlarla üzerine yazılmasına (ayar kaybına) yol açmamalı
-        let json = r#"{ "modules": { "twitter": false }, "ai": { "model": "test/model" } }"#;
-        let settings: AppSettings = serde_json::from_str(json).unwrap();
-
-        assert!(!settings.modules.twitter);
-        assert!(
-            settings.modules.reddit,
-            "eksik alan struct varsayılanıyla doldurulmalı"
-        );
-        assert_eq!(settings.ai.model, "test/model");
-        assert!(!settings.ai.system_prompt.trim().is_empty());
-        assert_eq!(settings.role_filters.twitter.mode, FilterMode::Disabled);
-        assert!(settings.role_filters.twitter.roles.is_empty());
-    }
-
-    #[test]
-    fn empty_settings_object_is_loadable() {
-        let settings: AppSettings = serde_json::from_str("{}").unwrap();
-        assert!(settings.modules.ai_chat);
-        assert!(settings.guilds.is_empty());
-    }
-
-    #[test]
-    fn legacy_role_filter_is_migrated_once_and_no_longer_written() {
-        // Eski ayar dosyası: tek `role_filter` alanı (modül filtreleri boş).
-        let legacy_json = r#"{ "role_filter": { "mode": "allowlist", "roles": ["42", "43"] } }"#;
-        let mut settings: AppSettings = serde_json::from_str(legacy_json).unwrap();
-
-        settings.migrate_legacy_role_filter();
-
-        for filter in [
-            &settings.role_filters.twitter,
-            &settings.role_filters.tiktok,
-            &settings.role_filters.instagram,
-            &settings.role_filters.reddit,
-            &settings.role_filters.bluesky,
-            &settings.role_filters.ai_chat,
-        ] {
-            assert_eq!(filter.mode, FilterMode::Allowlist);
-            assert_eq!(filter.roles, vec!["42".to_string(), "43".to_string()]);
+        if !path.is_file() {
+            let defaults = Self::default();
+            defaults
+                .save_to(path)
+                .map_err(|e| format!("settings initialization failed: {e}"))?;
+            return Ok(defaults);
         }
-
-        // Migrasyondan sonra eski alan dosyaya yazılmaz: ayarlar tek gerçeği taşır.
-        let saved = serde_json::to_string(&settings).unwrap();
-        assert!(
-            !saved.contains("\"role_filter\""),
-            "eski çift alan kaydedilmemeli: {saved}"
-        );
-
-        // Modül filtreleri doluysa migrasyon üzerine yazmaz.
-        let mut customized = settings.clone();
-        customized.role_filters.twitter.roles = vec!["7".to_string()];
-        customized.migrate_legacy_role_filter();
-        assert_eq!(customized.role_filters.twitter.roles, vec!["7".to_string()]);
-    }
-
-    #[test]
-    fn test_per_module_role_filter() {
-        let mut settings = AppSettings::default();
-        settings.role_filters.twitter.mode = FilterMode::Blacklist;
-        settings.role_filters.twitter.roles = vec!["111".to_string()];
-
-        settings.role_filters.tiktok.mode = FilterMode::Allowlist;
-        settings.role_filters.tiktok.roles = vec!["222".to_string()];
-
-        assert_eq!(settings.role_filters.twitter.mode, FilterMode::Blacklist);
-        assert_eq!(settings.role_filters.twitter.roles, vec!["111".to_string()]);
-
-        assert_eq!(settings.role_filters.tiktok.mode, FilterMode::Allowlist);
-        assert_eq!(settings.role_filters.tiktok.roles, vec!["222".to_string()]);
-
-        assert_eq!(settings.role_filters.instagram.mode, FilterMode::Disabled);
-    }
-
-    #[test]
-    fn test_filter_mode_serde() {
-        assert_eq!(
-            serde_json::to_string(&FilterMode::Blacklist).unwrap(),
-            "\"blacklist\""
-        );
-        assert_eq!(
-            serde_json::to_string(&FilterMode::Allowlist).unwrap(),
-            "\"allowlist\""
-        );
-        assert_eq!(
-            serde_json::to_string(&FilterMode::Disabled).unwrap(),
-            "\"disabled\""
-        );
-    }
-
-    #[test]
-    fn engine_settings_round_trip_through_json() {
-        let mut settings = AppSettings::default();
-        settings.engine.max_video_mb = 12;
-
-        let json = serde_json::to_string(&settings).unwrap();
-        let decoded: AppSettings = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(decoded.engine.max_video_mb, 12);
-    }
-
-    /// **Geriye dönük uyumluluk (migration gerekmez):** eski `settings.json` düzeni — kaldırılan
-    /// proxy motor modları, yedek alan adları ve `fallback_to_proxy` ile `emojis.reddit` alanı
-    /// yokken — **hatasız** yüklenir: bilinmeyen anahtarlar yok sayılır, eksik yeni alan
-    /// varsayılanını alır (serde `default` + `deny_unknown_fields` kullanılmıyor).
-    #[test]
-    fn legacy_settings_with_removed_engine_keys_load_without_migration() {
-        let json = r#"{
-            "modules": { "twitter": true, "reddit": true },
-            "role_filters": {},
-            "ai": { "model": "test/model", "system_prompt": "kişilik" },
-            "engine": {
-                "modes": {
-                    "twitter": "proxy",
-                    "tiktok": "proxy",
-                    "instagram": "proxy",
-                    "reddit": "proxy",
-                    "bluesky": "builtin",
-                    "spotify": "builtin"
-                },
-                "domains": {
-                    "twitter": "vxtwitter.com",
-                    "tiktok": "",
-                    "instagram": "ddinstagram.com",
-                    "reddit": "vxreddit.com",
-                    "bluesky": "",
-                    "spotify": ""
-                },
-                "twitter_source": "syndication",
-                "max_images": 4,
-                "max_video_mb": 8,
-                "show_metrics": true,
-                "show_timestamp": true,
-                "show_community_note": true,
-                "show_quote": true,
-                "auto_translate": true,
-                "fallback_to_proxy": true,
-                "impersonate_user": true,
-                "impersonate_skip_replies": true,
-                "emojis": {
-                    "verified": "<:verified:1553709836859084841>",
-                    "replies": "",
-                    "reposts": "",
-                    "likes": "",
-                    "views": "",
-                    "translation": "",
-                    "twitter": "",
-                    "instagram": "",
-                    "quote": ""
+        let mut settings = fs::read_to_string(path)
+            .map_err(|e| format!("okunamadı: {e:?}"))
+            .and_then(|content| {
+                serde_json::from_str::<Self>(&content).map_err(|e| format!("ayrıştırılamadı: {e}"))
+            })
+            .and_then(|settings| {
+                if settings.schema_version < 2 || settings.role_filter.is_some() {
+                    Err(format!(
+                        "şema {} desteklenmiyor (en az 2, tek `role_filter` alanı olmadan); dosyayı eski sürümle açıp kaydedin",
+                        settings.schema_version
+                    ))
+                } else {
+                    Ok(settings)
                 }
-            },
-            "guilds": {
-                "4242": {
-                    "modules": { "twitter": true },
-                    "role_filters": {},
-                    "ai": { "model": "test/model", "system_prompt": "" },
-                    "engine": {
-                        "modes": {
-                            "twitter": "builtin",
-                            "tiktok": "proxy",
-                            "instagram": "proxy",
-                            "reddit": "builtin",
-                            "bluesky": "builtin",
-                            "spotify": "builtin"
-                        },
-                        "domains": {
-                            "twitter": "",
-                            "tiktok": "",
-                            "instagram": "",
-                            "reddit": "",
-                            "bluesky": "",
-                            "spotify": ""
-                        }
-                    }
-                }
+            })
+            .map_err(|reason| {
+                error!(
+                    "Ayarlar dosyası ('{}') {reason} — dosya korunuyor, başlatma durduruldu.",
+                    path.display()
+                );
+                format!("settings could not be loaded: {reason}; refusing to reset access policies")
+            })?;
+        settings.sanitize();
+        if settings.schema_version < SETTINGS_SCHEMA_VERSION {
+            settings.schema_version = SETTINGS_SCHEMA_VERSION;
+            if let Err(err) = settings.save_to(path) {
+                warn!("Şema {SETTINGS_SCHEMA_VERSION} ayarları yazılamadı: {err}");
             }
-        }"#;
-
-        let settings: AppSettings =
-            serde_json::from_str(json).expect("eski settings.json düzeni hatasız yüklenmeli");
-
-        // Kaldırılan proxy anahtarları yok sayılır; diğer değerler okunur.
-        assert!(settings.engine.impersonate_user);
-        // Eski dosyada bulunmayan yeni alan varsayılanını alır ve çalışır.
-        assert_eq!(settings.engine.emojis.reddit, DEFAULT_REDDIT_EMOJI);
-        assert_eq!(settings.engine.emojis.reddit(), Some(DEFAULT_REDDIT_EMOJI));
-        // Sunucuya özel eski kayıt da (eksik alanlarıyla) yüklenir.
-        let guild = settings.get_guild_settings(Some(serenity::all::GuildId::new(4242)));
-        assert!(guild.modules.twitter);
-    }
-
-    #[test]
-    fn engine_settings_missing_fields_fall_back_to_defaults() {
-        // Kaldırılan proxy modları ve bilinmeyen anahtarlar yok sayılır.
-        let json = r#"{ "engine": { "modes": { "twitter": "proxy", "bluesky": "proxy" }, "attach_videos": false } }"#;
-        let settings: AppSettings = serde_json::from_str(json).unwrap();
-
-        // Eksik alanlar varsayılan kalmalı
-        assert!(settings.engine.auto_translate);
-    }
-
-    #[test]
-    fn engine_sanitize_clamps_values() {
-        let mut engine = EngineSettings {
-            max_video_mb: 200,
-            ..Default::default()
-        };
-        engine.sanitize();
-
-        assert!(MAX_VIDEO_MB_RANGE.contains(&engine.max_video_mb));
-    }
-
-    #[test]
-    fn engine_settings_accept_webui_payload() {
-        // WebUI (index.html) tarafından üretilen JSON şeklinin birebir kabul edildiğini doğrular.
-        let json = r#"{
-            "modules": { "twitter": true },
-            "role_filters": { "twitter": { "mode": "disabled", "roles": ["123"] } },
-            "ai": { "model": "test/model", "system_prompt": "kişilik" },
-            "engine": {
-                "twitter_source": "hybrid",
-                "max_images": 7,
-                "max_video_mb": 200,
-                "show_metrics": true,
-                "show_timestamp": false,
-                "show_community_note": true,
-                "show_quote": false,
-                "auto_translate": false
-            }
-        }"#;
-
-        let mut settings: AppSettings = serde_json::from_str(json).unwrap();
-        settings.engine.sanitize();
-
-        assert!(!settings.engine.show_timestamp);
-        assert!(!settings.engine.show_quote);
-        assert!(!settings.engine.auto_translate);
-        // WebUI aralık dışı değer gönderirse güvenli sınıra çekilir
-        assert_eq!(
-            settings.engine.max_video_mb,
-            MAX_VIDEO_MB_RANGE.end().to_owned()
-        );
-        // Yeni alanlar JSON'da yoksa varsayılanları alır
-        assert!(settings.engine.impersonate_user);
-        assert!(
-            settings.engine.impersonate_skip_replies,
-            "yanıt olarak atılan linklerde yanıt bağlantısı varsayılan olarak korunur"
-        );
-        assert!(
-            settings.engine.delete_original,
-            "eski dosyalarda özgün mesaj silme davranışı değişmez"
-        );
-        assert_eq!(
-            settings.engine.emojis.verified(),
-            "<:verified:1553709836859084841>",
-            "emoji seti JSON'da yoksa varsayılan (yüklenmiş) emojiler kullanılır"
-        );
-    }
-
-    #[test]
-    fn emoji_settings_validate_custom_emojis_and_fall_back_to_unicode() {
-        let mut emojis = EmojiSettings::default();
-        emojis.sanitize();
-        assert_eq!(emojis.replies(), "<:comment:1553712370302451782>");
-        assert_eq!(emojis.twitter(), Some("<:twitterx:1476614201207292035>"));
-
-        // Boş alanlar Unicode varsayılana düşer
-        let mut empty = EmojiSettings {
-            verified: String::new(),
-            replies: String::new(),
-            reposts: String::new(),
-            likes: String::new(),
-            views: String::new(),
-            translation: String::new(),
-            twitter: String::new(),
-            instagram: String::new(),
-            reddit: String::new(),
-            quote: String::new(),
-        };
-        empty.sanitize();
-        assert_eq!(empty.verified(), "☑");
-        assert_eq!(empty.replies(), "💬");
-        assert_eq!(empty.reposts(), "🔁");
-        assert_eq!(empty.likes(), "❤️");
-        assert_eq!(empty.views(), "👁️");
-        assert_eq!(empty.twitter(), None);
-        assert_eq!(empty.instagram(), None);
-        assert_eq!(empty.reddit(), None);
-        assert_eq!(empty.quote(), "↪");
-    }
-
-    #[test]
-    fn emoji_name_without_id_is_bound_to_the_bot_emoji() {
-        // WebUI/JSON'da kimlik yazılmayı unutulmuş değerler botun emojisine bağlanır
-        let mut emojis = EmojiSettings {
-            verified: ":verified:".to_string(),
-            replies: ":comment:".to_string(),
-            reposts: ":rt:".to_string(),
-            likes: ":like:".to_string(),
-            views: ":metric:".to_string(),
-            translation: ":translation:".to_string(),
-            twitter: ":twitter:".to_string(),
-            instagram: ":instagram:".to_string(),
-            reddit: ":reddit:".to_string(),
-            quote: ":qutoe:".to_string(),
-        };
-        emojis.sanitize();
-
-        assert_eq!(emojis.verified, DEFAULT_VERIFIED_EMOJI);
-        assert_eq!(emojis.replies, DEFAULT_REPLIES_EMOJI);
-        assert_eq!(emojis.reposts, DEFAULT_REPOSTS_EMOJI);
-        assert_eq!(emojis.likes, DEFAULT_LIKES_EMOJI);
-        assert_eq!(emojis.views, DEFAULT_VIEWS_EMOJI);
-        assert_eq!(emojis.translation, DEFAULT_TRANSLATION_EMOJI);
-        assert_eq!(emojis.twitter, DEFAULT_TWITTER_EMOJI);
-        assert_eq!(emojis.instagram, DEFAULT_INSTAGRAM_EMOJI);
-        assert_eq!(emojis.reddit, DEFAULT_REDDIT_EMOJI);
-        assert_eq!(emojis.quote, DEFAULT_QUOTE_EMOJI);
-        assert_eq!(emojis.twitter(), Some(DEFAULT_TWITTER_EMOJI));
-        assert_eq!(emojis.instagram(), Some(DEFAULT_INSTAGRAM_EMOJI));
-        assert_eq!(emojis.reddit(), Some(DEFAULT_REDDIT_EMOJI));
-
-        // Kayıt temizlenmeden (sanitize edilmeden) okunsa bile mesajda bozuk emoji çıkmaz
-        let raw = EmojiSettings {
-            twitter: ":twitter:".to_string(),
-            ..EmojiSettings::default()
-        };
-        assert_eq!(
-            raw.twitter(),
-            Some(DEFAULT_TWITTER_EMOJI),
-            "kimliksiz ad bot emojisine düşer"
-        );
-
-        let unknown = EmojiSettings {
-            twitter: ":botgek_emoji:".to_string(),
-            ..EmojiSettings::default()
-        };
-        assert_eq!(
-            unknown.twitter(),
-            None,
-            "tanınmayan ad platform adına düşer"
-        );
-        assert_eq!(unknown.twitter.trim(), ":botgek_emoji:");
-    }
-
-    #[test]
-    fn emoji_sanitize_rejects_invalid_values() {
-        let mut emojis = EmojiSettings {
-            // ID çok kısa
-            verified: "<:verified:123>".to_string(),
-            // markdown linkini kırma denemesi
-            replies: "<:comment:1234>](https://evil.example)".to_string(),
-            // animasyonlu emoji (geçerli)
-            reposts: "<a:rt:1553712344939495424>".to_string(),
-            // Unicode emoji (geçerli)
-            likes: "💖".to_string(),
-            // fazla uzun Unicode (geçersiz)
-            views: "bu bir emoji değil".to_string(),
-            translation: "<:translation:1476614397249061056>".to_string(),
-            // silinen eski X emojisi yenisine taşınır
-            twitter: " <:twitter:1476642012072920355> ".to_string(),
-            instagram: "<:instagram:1558099674731122758>".to_string(),
-            reddit: "<:reddit:1558112156195495956>".to_string(),
-            // eski kalem alıntı emojisi yenisine taşınır
-            quote: "<:qutoe:1553728214998847569>".to_string(),
-        };
-        emojis.sanitize();
-
-        assert_eq!(emojis.verified(), "☑", "geçersiz ID boşaltılmalı");
-        assert_eq!(emojis.quote(), "<:quote:1572273095950213192>");
-        let mut first_quote = EmojiSettings {
-            quote: "<:quote:1572251429920309268>".to_string(),
-            ..EmojiSettings::default()
-        };
-        first_quote.sanitize();
-        assert_eq!(first_quote.quote(), "<:quote:1572273095950213192>");
-        assert_eq!(emojis.replies(), "💬", "markdown kıran girdi reddedilmeli");
-        assert_eq!(emojis.reposts(), "<a:rt:1553712344939495424>");
-        assert_eq!(emojis.likes(), "💖");
-        assert_eq!(emojis.views(), "👁️");
-        assert_eq!(
-            emojis.twitter(),
-            Some("<:twitterx:1476614201207292035>"),
-            "eski emoji boşluğuyla birlikte yenisine taşınır"
-        );
-    }
-
-    #[test]
-    fn engine_submission_flags_round_trip_through_json() {
-        let mut settings = AppSettings::default();
-        settings.engine.impersonate_user = false;
-
-        let json = serde_json::to_string(&settings).unwrap();
-        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
-
-        assert!(!parsed.engine.impersonate_user);
-    }
-
-    #[test]
-    fn guild_engine_settings_are_inherited_and_overridable() {
-        let mut settings = AppSettings::default();
-        let guild_id = serenity::all::GuildId::new(4242);
-
-        // Genel varsayılan: sunucu kaydı yok → miras.
-        settings.engine.max_video_mb = 9;
-        assert_eq!(
-            settings
-                .get_guild_settings(Some(guild_id))
-                .engine
-                .max_video_mb,
-            9
-        );
-
-        // Sunucuya özel override: yalnızca `engine` bölümü sabitlenir.
-        settings.guilds.insert(
-            guild_id.to_string(),
-            GuildOverride {
-                engine: Some(EngineSettings {
-                    max_video_mb: 2,
-                    ..EngineSettings::default()
-                }),
-                ..GuildOverride::default()
-            },
-        );
-
-        assert_eq!(
-            settings
-                .get_guild_settings(Some(guild_id))
-                .engine
-                .max_video_mb,
-            2
-        );
-        // Bilinmeyen sunucu geneli miras alır.
-        assert_eq!(
-            settings
-                .get_guild_settings(Some(serenity::all::GuildId::new(7)))
-                .engine
-                .max_video_mb,
-            9
-        );
-    }
-
-    #[test]
-    fn test_per_guild_settings_fallback_and_override() {
-        let mut settings = AppSettings::default();
-        let guild_1 = serenity::all::GuildId::new(123456789);
-        let guild_2 = serenity::all::GuildId::new(987654321);
-
-        // Varsayılan ayarlarda twitter açık
-        assert!(settings.get_guild_settings(Some(guild_1)).modules.twitter);
-        assert!(settings.get_guild_settings(None).modules.twitter);
-
-        // guild_1 yalnızca `modules` ve `ai` bölümlerini sabitler.
-        settings.guilds.insert(
-            guild_1.to_string(),
-            GuildOverride {
-                modules: Some(PlatformModules {
-                    twitter: false,
-                    ..PlatformModules::default()
-                }),
-                ai: Some(AiSettings {
-                    model: "custom/model".to_string(),
-                    system_prompt: String::new(),
-                }),
-                ..GuildOverride::default()
-            },
-        );
-
-        // guild_1 özel ayarı almalı; **boş** AI kişiliği genelden miras alınır.
-        let g1_settings = settings.get_guild_settings(Some(guild_1));
-        assert!(!g1_settings.modules.twitter);
-        assert_eq!(g1_settings.ai.model, "custom/model");
-        assert_eq!(g1_settings.ai.system_prompt, settings.ai.system_prompt);
-
-        // guild_2 ve None (DM) varsayılan ayarları korumalı
-        let g2_settings = settings.get_guild_settings(Some(guild_2));
-        assert!(g2_settings.modules.twitter);
-        assert_eq!(g2_settings.ai.model, crate::ai::DEFAULT_MODEL);
-
-        let dm_settings = settings.get_guild_settings(None);
-        assert!(dm_settings.modules.twitter);
-    }
-
-    // ── `resolve_settings` (saf çözümleme) birim testleri ───────────────────────────
-
-    /// Boş override → tüm bölümler genelden miras alınır.
-    #[test]
-    fn resolve_empty_override_returns_global() {
-        let mut global = AppSettings::default();
-        global.modules.twitter = false;
-        global.engine.max_video_mb = 9;
-
-        let resolved = resolve_settings(&global, Some(&GuildOverride::default()));
-
-        assert!(!resolved.modules.twitter);
-        assert_eq!(resolved.engine.max_video_mb, 9);
-        assert_eq!(resolved.ai, global.ai);
-        assert_eq!(resolved.role_filters, global.role_filters);
-    }
-
-    /// Sunucu kaydı hiç yoksa (DM / özelleştirilmemiş sunucu) genel geçerlidir.
-    #[test]
-    fn resolve_missing_override_returns_global() {
-        let mut global = AppSettings::default();
-        global.modules.reddit = false;
-
-        assert_eq!(
-            resolve_settings(&global, None),
-            resolve_settings(&global, Some(&GuildOverride::default())),
-            "kayıt yokluğu ile boş override aynı sonucu vermeli"
-        );
-        assert!(!resolve_settings(&global, None).modules.reddit);
-    }
-
-    /// Kısmi override: yalnızca sabitlenen bölüm ezilir; genel değişince **miras alan**
-    /// bölüm yeni değeri alır, sabitlenen değişmez.
-    #[test]
-    fn resolve_partial_override_and_global_change_propagation() {
-        let mut global = AppSettings::default();
-        global.engine.max_video_mb = 3;
-        global.ai.model = "global/model".to_string();
-
-        let over = GuildOverride {
-            modules: Some(PlatformModules {
-                tiktok: false,
-                ..PlatformModules::default()
-            }),
-            ..GuildOverride::default()
-        };
-
-        let resolved = resolve_settings(&global, Some(&over));
-        assert!(!resolved.modules.tiktok);
-        assert_eq!(resolved.engine.max_video_mb, 3);
-        assert_eq!(resolved.ai.model, "global/model");
-
-        // Genel değişti: miras alan bölüm yeni değeri alır, sabitlenen bölüm etkilenmez.
-        global.engine.max_video_mb = 7;
-        global.modules.tiktok = true;
-        let resolved = resolve_settings(&global, Some(&over));
-        assert_eq!(
-            resolved.engine.max_video_mb, 7,
-            "override'ı olmayan bölüm genel değişimini izlemeli"
-        );
-        assert!(
-            !resolved.modules.tiktok,
-            "sabitlenen bölüm genel değişiminden etkilenmemeli"
-        );
-    }
-
-    /// İç içe anahtar: bölüm sabitlendiğinde **içindeki tüm anahtarlar** ezilir (global'den
-    /// değil, override bloğundan/kod varsayılanından gelir).
-    #[test]
-    fn resolve_pinned_block_overrides_nested_keys_wholesale() {
-        let mut global = AppSettings::default();
-        global.engine.emojis.likes = "<:global_like:1>".to_string();
-        global.engine.emojis.replies = "<:global_reply:2>".to_string();
-
-        let over = GuildOverride {
-            engine: Some(EngineSettings {
-                emojis: EmojiSettings {
-                    likes: "<:guild_like:3>".to_string(),
-                    ..EmojiSettings::default()
-                },
-                ..EngineSettings::default()
-            }),
-            ..GuildOverride::default()
-        };
-
-        let resolved = resolve_settings(&global, Some(&over));
-        assert_eq!(resolved.engine.emojis.likes, "<:guild_like:3>");
-        assert_eq!(
-            resolved.engine.emojis.replies,
-            EmojiSettings::default().replies,
-            "sabitlenen bölümün diğer iç anahtarları global'den değil blok/kod varsayılanından gelir"
-        );
-    }
-
-    /// Dizi alanları (rol listeleri) **birleşmez**, bütün olarak ezilir.
-    #[test]
-    fn resolve_role_lists_replace_wholesale() {
-        let mut global = AppSettings::default();
-        global.role_filters.twitter.mode = FilterMode::Blacklist;
-        global.role_filters.twitter.roles = vec!["1".to_string(), "2".to_string(), "3".to_string()];
-
-        let over = GuildOverride {
-            role_filters: Some(ModuleRoleFilters {
-                twitter: RoleFilterSettings {
-                    mode: FilterMode::Allowlist,
-                    roles: vec!["9".to_string()],
-                },
-                ..ModuleRoleFilters::default()
-            }),
-            ..GuildOverride::default()
-        };
-
-        let resolved = resolve_settings(&global, Some(&over));
-        assert_eq!(resolved.role_filters.twitter.mode, FilterMode::Allowlist);
-        assert_eq!(
-            resolved.role_filters.twitter.roles,
-            vec!["9".to_string()],
-            "rol listesi birleşmez: override dizisi bütün olarak geçerlidir"
-        );
-        assert_eq!(
-            resolved.role_filters.tiktok, global.role_filters.tiktok,
-            "sabitlenmeyen modüller genelden miras alır"
-        );
-    }
-
-    /// Bölüm override'ı kaldırılınca mirasa dönülür.
-    #[test]
-    fn resolve_removing_override_returns_to_inheritance() {
-        let mut global = AppSettings::default();
-        global.engine.max_video_mb = 5;
-
-        let mut over = GuildOverride {
-            engine: Some(EngineSettings {
-                max_video_mb: 2,
-                ..EngineSettings::default()
-            }),
-            ..GuildOverride::default()
-        };
-        assert_eq!(
-            resolve_settings(&global, Some(&over)).engine.max_video_mb,
-            2
-        );
-
-        over.engine = None;
-        assert!(over.is_empty(), "hiç bölüm kalmayınca kayıt miras sayılır");
-        assert_eq!(
-            resolve_settings(&global, Some(&over)).engine.max_video_mb,
-            5,
-            "override kaldırılınca genel geçerli olur"
-        );
-    }
-
-    /// Sparse kayıt, JSON'a yalnızca sabitlenen bölümleri yazar (`skip_serializing_if`).
-    #[test]
-    fn guild_override_serializes_sparse() {
-        let settings = AppSettings {
-            guilds: BTreeMap::from([(
-                "42".to_string(),
-                GuildOverride {
-                    ai: Some(AiSettings {
-                        model: "m".to_string(),
-                        system_prompt: "p".to_string(),
-                    }),
-                    ..GuildOverride::default()
-                },
-            )]),
-            ..AppSettings::default()
-        };
-
-        let json = serde_json::to_string(&settings).unwrap();
-        let guilds_json = &json[json.find("\"guilds\"").expect("guilds alanı yazılmalı")..];
-
-        assert!(guilds_json.contains("\"ai\""));
-        for block in ["\"modules\"", "\"role_filters\"", "\"engine\""] {
-            assert!(
-                !guilds_json.contains(block),
-                "sabitlenmeyen bölüm kaydedilmemeli: {guilds_json}"
-            );
         }
+        info!("Ayarlar '{}' dosyasından yüklendi.", path.display());
+        Ok(settings)
     }
 
-    // ── Göç (`migrate_legacy_guild_overrides`) birim testleri ───────────────────────
-
-    /// Göç: genelle birebir aynı bölümler un-pin edilir, farklı bölüm korunur.
-    #[test]
-    fn migrate_reduces_identical_blocks_and_keeps_different_ones() {
-        let mut settings = AppSettings::default();
-        settings.engine.max_video_mb = 5;
-
-        // Eski "tam kopya": modules/role_filters/ai genelle aynı, engine farklı.
-        settings.guilds.insert(
-            "1".to_string(),
-            GuildOverride {
-                modules: Some(settings.modules.clone()),
-                role_filters: Some(settings.role_filters.clone()),
-                ai: Some(settings.ai.clone()),
-                engine: Some(EngineSettings {
-                    max_video_mb: 2,
-                    ..settings.engine.clone()
-                }),
-                channels: BTreeMap::new(),
-            },
+    /// Atomik yazma: rastgele adlı geçici dosya (0600), `fsync`, `rename`, dizin `fsync`.
+    pub(crate) fn save_to(&self, path: &Path) -> Result<(), std::io::Error> {
+        let result = write_atomically(
+            path,
+            &serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
         );
-
-        assert_eq!(settings.migrate_legacy_guild_overrides(), 1);
-
-        let over = &settings.guilds["1"];
-        assert!(over.modules.is_none());
-        assert!(over.role_filters.is_none());
-        assert!(over.ai.is_none());
-        assert_eq!(over.engine.as_ref().unwrap().max_video_mb, 2);
-    }
-
-    /// Göç: tamamen genelle aynı olan sunucu kaydı silinir (artık "özel" değildir).
-    #[test]
-    fn migrate_drops_guild_record_identical_to_global() {
-        let mut settings = AppSettings::default();
-        settings.guilds.insert(
-            "7".to_string(),
-            GuildOverride {
-                modules: Some(settings.modules.clone()),
-                role_filters: Some(settings.role_filters.clone()),
-                ai: Some(settings.ai.clone()),
-                engine: Some(settings.engine.clone()),
-                channels: BTreeMap::new(),
-            },
-        );
-
-        assert_eq!(settings.migrate_legacy_guild_overrides(), 1);
-        assert!(
-            settings.guilds.is_empty(),
-            "tam kopya kayıt mirasa dönüp silinmeli"
-        );
-    }
-
-    /// Göç: boş model/kişilik alanlı AI bloğu genelle aynı **çözülüyorsa** pin gereksizdir.
-    #[test]
-    fn migrate_reduces_ai_block_with_empty_fields() {
-        let mut settings = AppSettings::default();
-        settings.guilds.insert(
-            "3".to_string(),
-            GuildOverride {
-                ai: Some(AiSettings {
-                    model: String::new(),
-                    system_prompt: "  ".to_string(),
-                }),
-                ..GuildOverride::default()
-            },
-        );
-
-        assert_eq!(settings.migrate_legacy_guild_overrides(), 1);
-        assert!(settings.guilds.is_empty());
-    }
-
-    /// Göç idempotenttir: ikinci çalıştırma çıktıyı değiştirmez.
-    #[test]
-    fn migrate_is_idempotent() {
-        let mut settings = AppSettings::default();
-        settings.engine.max_video_mb = 5;
-        settings.guilds.insert(
-            "1".to_string(),
-            GuildOverride {
-                modules: Some(settings.modules.clone()),
-                engine: Some(EngineSettings {
-                    max_video_mb: 2,
-                    ..settings.engine.clone()
-                }),
-                ..GuildOverride::default()
-            },
-        );
-
-        assert_eq!(settings.migrate_legacy_guild_overrides(), 1);
-        let after_migration = settings.clone();
-
-        assert_eq!(
-            settings.migrate_legacy_guild_overrides(),
-            0,
-            "ikinci çalıştırma değişiklik üretmemeli"
-        );
-        assert_eq!(
-            serde_json::to_string(&settings).unwrap(),
-            serde_json::to_string(&after_migration).unwrap()
-        );
-    }
-
-    /// Şema sürümü: taze ayarlar güncel sürümle doğar, eski dosya `0` okunur (göç tetiklenir).
-    #[test]
-    fn schema_version_marks_fresh_and_legacy_files() {
-        assert_eq!(
-            AppSettings::default().schema_version,
-            SETTINGS_SCHEMA_VERSION,
-            "taze ayar dosyası güncel sürümü taşımalı"
-        );
-
-        let legacy: AppSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(
-            legacy.schema_version, 0,
-            "eski dosyada alan yok → 0 → göç bir kez çalışır"
-        );
-
-        let json = serde_json::to_string(&AppSettings::default()).unwrap();
-        assert!(
-            json.contains(&format!("\"schema_version\":{SETTINGS_SCHEMA_VERSION}")),
-            "sürüm kalıcı olmalı: {json}"
-        );
-    }
-
-    #[test]
-    fn message_settings_resolve_thread_parent_then_channel_and_dm_is_global() {
-        let guild_id = serenity::all::GuildId::new(7);
-        let parent = serenity::all::ChannelId::new(70);
-        let channel = serenity::all::ChannelId::new(71);
-        let mut settings = AppSettings::default();
-        settings.modules.twitter = true;
-        let mut over = GuildOverride {
-            modules: Some(PlatformModules {
-                twitter: false,
-                ..settings.modules.clone()
-            }),
-            ..Default::default()
-        };
-        over.channels.insert(
-            parent.to_string(),
-            ChannelOverride {
-                modules: Some(PlatformModules {
-                    twitter: true,
-                    ..settings.modules.clone()
-                }),
-                ai: Some(AiSettings {
-                    model: String::new(),
-                    system_prompt: "parent".into(),
-                }),
-                ..Default::default()
-            },
-        );
-        over.channels.insert(
-            channel.to_string(),
-            ChannelOverride {
-                engine: Some(EngineSettings {
-                    max_video_mb: 2,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        );
-        settings.guilds.insert(guild_id.to_string(), over);
-
-        let resolved = settings.get_message_settings(Some(guild_id), channel, Some(parent));
-        assert!(resolved.modules.twitter);
-        assert_eq!(resolved.ai.system_prompt, "parent");
-        assert_eq!(resolved.engine.max_video_mb, 2);
-        // No parent means a normal channel does not inherit the category/thread entry.
-        let normal = settings.get_message_settings(Some(guild_id), channel, None);
-        assert!(!normal.modules.twitter);
-        assert_eq!(normal.engine.max_video_mb, 2);
-        let dm = settings.get_message_settings(None, channel, Some(parent));
-        assert!(dm.modules.twitter);
-    }
-
-    #[test]
-    fn schema_two_is_upgraded_without_equal_block_unpin() {
-        let mut settings = AppSettings {
-            schema_version: 2,
-            ..Default::default()
-        };
-        settings.guilds.insert(
-            "7".into(),
-            GuildOverride {
-                modules: Some(settings.modules.clone()),
-                ..Default::default()
-            },
-        );
-        let before = settings.guilds["7"].modules.clone();
-        // The loader's 2 → 3 path intentionally does not call the destructive legacy reducer.
-        assert_eq!(settings.schema_version, 2);
-        assert_eq!(before, settings.guilds["7"].modules);
-    }
-
-    #[test]
-    fn sensitive_mode_uses_stable_wire_names_and_safe_default() {
-        let engine = EngineSettings::default();
-        assert_eq!(engine.sensitive_mode, SensitiveMode::HideAlways);
-        assert_eq!(
-            serde_json::to_value(engine.sensitive_mode).unwrap(),
-            "hide_always"
-        );
-        assert_eq!(
-            serde_json::to_value(SensitiveMode::AllowInNsfw).unwrap(),
-            "allow_in_nsfw"
-        );
+        match &result {
+            Ok(()) => info!("Ayarlar '{}' dosyasına kaydedildi.", path.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => error!(
+                "Ayarlar dosyasına ('{}') yazma izni yok: dizinin bot kullanıcısına ait olduğunu doğrulayın; dosya yerine dizini mount edin.",
+                path.display()
+            ),
+            Err(e) => error!(
+                "Ayarlar '{}' dosyasına kaydedilemedi: {e:?}",
+                path.display()
+            ),
+        }
+        result
     }
 }
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+    let name: String = random.iter().fold(String::new(), |mut name, b| {
+        let _ = std::fmt::Write::write_fmt(&mut name, format_args!("{b:02x}"));
+        name
+    });
+    let temp = parent.join(format!(".botgek-settings-{name}.tmp"));
+    let written = (|| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+        return written;
+    }
+    // Değişim zaten yapıldı; dizin dayanıklılığı sağlanamasa da bellekle aynı durum yayımlanır.
+    #[cfg(unix)]
+    if let Err(error) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+        warn!("Ayar dizini fsync başarısız (değişim yapıldı): {error}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

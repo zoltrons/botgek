@@ -14,8 +14,8 @@ use crate::converters::builtin::{
 };
 use crate::converters::parser::{Platform, letterboxd_profile_user, parse_message};
 use crate::settings::{
-    AppSettings, ChannelOverride, EmojiSettings, EngineSettings, FilterMode, GuildOverride,
-    RoleFilterSettings, SensitiveMode,
+    AppSettings, EmojiSettings, EngineSettings, FilterMode, GuildOverride, Module, Overrides,
+    PlatformModules, RoleFilterSettings, SensitiveMode,
 };
 use crate::telemetry::HttpHost;
 use crate::utils::{base64_encode, secret_matches, truncate_chars};
@@ -310,13 +310,7 @@ proptest! {
             roles: allow.roles.clone(),
         };
         let role_ids: Vec<RoleId> = user_roles.iter().copied().map(RoleId::new).collect();
-        let role_strs: Vec<String> = user_roles.iter().map(ToString::to_string).collect();
-
-        let a_str = allow.allows_roles(role_strs.iter().map(String::as_str));
-        let d_str = deny.allows_roles(role_strs.iter().map(String::as_str));
-        prop_assert_eq!(a_str, !d_str);
-        prop_assert_eq!(allow.allows_role_ids(&role_ids), a_str);
-        prop_assert_eq!(deny.allows_role_ids(&role_ids), d_str);
+        prop_assert_eq!(allow.allows_role_ids(&role_ids), !deny.allows_role_ids(&role_ids));
     }
 
     #[test]
@@ -326,44 +320,28 @@ proptest! {
         parent_tw in any::<bool>(),
         chan_tw in any::<bool>(),
     ) {
+        let modules = |twitter| {
+            let mut modules = PlatformModules::default();
+            *modules.get_mut(Module::Twitter) = twitter;
+            Some(modules)
+        };
+        let scope = |twitter| Overrides { modules: modules(twitter), ..Default::default() };
         let mut settings = AppSettings::default();
-        settings.modules.twitter = g_tw;
-        let mut guild = GuildOverride::default();
-        let mut gm = settings.modules.clone();
-        gm.twitter = guild_tw;
-        guild.modules = Some(gm);
-
-        let mut parent = ChannelOverride::default();
-        let mut pm = settings.modules.clone();
-        pm.twitter = parent_tw;
-        parent.modules = Some(pm);
-
-        let mut chan = ChannelOverride::default();
-        let mut cm = settings.modules.clone();
-        cm.twitter = chan_tw;
-        chan.modules = Some(cm);
-
-        guild.channels.insert("200".into(), parent);
-        guild.channels.insert("300".into(), chan);
+        *settings.modules.get_mut(Module::Twitter) = g_tw;
+        let mut guild = GuildOverride { sections: scope(guild_tw), ..Default::default() };
+        guild.channels.insert("200".into(), scope(parent_tw));
+        guild.channels.insert("300".into(), scope(chan_tw));
         settings.guilds.insert("100".into(), guild);
 
-        let gid = Some(GuildId::new(100));
-        prop_assert_eq!(
-            settings.get_message_settings(gid, ChannelId::new(300), Some(ChannelId::new(200))).modules.twitter,
-            chan_tw
-        );
-        prop_assert_eq!(
-            settings.get_message_settings(gid, ChannelId::new(400), Some(ChannelId::new(200))).modules.twitter,
-            parent_tw
-        );
-        prop_assert_eq!(
-            settings.get_message_settings(gid, ChannelId::new(400), None).modules.twitter,
-            guild_tw
-        );
-        prop_assert_eq!(
-            settings.get_message_settings(Some(GuildId::new(999)), ChannelId::new(400), None).modules.twitter,
-            g_tw
-        );
+        let twitter = |guild: u64, channel: u64, parent: Option<u64>| {
+            settings
+                .get_message_settings(Some(GuildId::new(guild)), ChannelId::new(channel), parent.map(ChannelId::new))
+                .enabled(Module::Twitter)
+        };
+        prop_assert_eq!(twitter(100, 300, Some(200)), chan_tw);
+        prop_assert_eq!(twitter(100, 400, Some(200)), parent_tw);
+        prop_assert_eq!(twitter(100, 400, None), guild_tw);
+        prop_assert_eq!(twitter(999, 400, None), g_tw);
     }
 
     // ── 6. Visibility, Formatting, V2 Spoiler & Limit Invariants ─────────────
@@ -401,7 +379,7 @@ proptest! {
     fn format_count_never_emits_1000_or_point_zero(n in any::<u64>()) {
         let s = format_count(n);
         prop_assert!(!s.starts_with("1000K") && !s.starts_with("1000M"));
-        prop_assert!(!s.ends_with(".0K") && !s.ends_with(".0M") && !s.ends_with(".0B"));
+        prop_assert!(![".0K", ".0M", ".0B"].iter().any(|suffix| s.ends_with(suffix)));
     }
 
     #[test]
@@ -433,7 +411,7 @@ proptest! {
             "https://x.com/a/status/1",
             Author::new("A", "a"),
         );
-        post.text = secret.clone();
+        post.text = secret;
         post.community_note = Some(note_secret.clone());
         post.link_preview = Some(LinkPreview {
             url: "https://example.com".into(),
@@ -521,26 +499,6 @@ proptest! {
     fn http_host_classify_never_panics(s in "\\PC{0,256}") {
         let _ = HttpHost::classify(&s);
     }
-}
-
-#[test]
-fn migrate_legacy_role_filter_preserves_existing_shop_filters() {
-    let mut settings = AppSettings {
-        role_filter: Some(RoleFilterSettings {
-            mode: FilterMode::Allowlist,
-            roles: vec!["42".into()],
-        }),
-        ..AppSettings::default()
-    };
-    settings.role_filters.amazon = RoleFilterSettings {
-        mode: FilterMode::Allowlist,
-        roles: vec!["7".into()],
-    };
-    settings.migrate_legacy_role_filter();
-    assert_eq!(settings.role_filters.twitter.roles, vec!["42"]);
-    assert_eq!(settings.role_filters.amazon.roles, vec!["7"]);
-    assert_eq!(settings.role_filters.trendyol.roles, vec!["42"]);
-    assert_eq!(settings.role_filters.hepsiburada.roles, vec!["42"]);
 }
 
 #[test]

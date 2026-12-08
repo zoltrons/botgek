@@ -255,7 +255,7 @@ function clone(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
-/* **Tek çözümleme (Rust `resolve_settings` ile aynı semantik):** bölüm override'da varsa
+/* **Tek çözümleme (Rust `AppSettings::layered` ile aynı semantik):** bölüm override'da varsa
    onu **bütün olarak**, yoksa geneli alır. AI bloğu istisnası: boş model/kişilik alanları
    genelden doldurulur (eski davranış korunur). */
 function resolveSettings(global, override) {

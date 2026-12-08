@@ -135,9 +135,9 @@ yazmak gerekmez.
 
 - Bozuk ayar dosyası **varsayılan erişim politikasıyla başlatılmaz**. Dosyayı düzeltmeniz veya sağlam
   yedeği geri koymanız gerekir.
-- Şema göçü öncesi yedek alınamıyorsa göç durur.
-- Sürüm 2 dosyaları okunurken eski "tam kopya" sunucu kayıtları bir kez sparse biçime taşınır ve sürüm
-  damgalanır. Bu göç tekrar çalıştırılmaz; böylece bilerek sabitlenen bir bölüm sessizce mirasa dönmez.
+- Şema 2'den eski dosyalar (`schema_version` alanı olmayan `{}` dahil) ve eski tek `role_filter` alanı artık
+  okunmaz: açılış durur, dosya olduğu gibi kalır. Önceki bir sürümle açıp kaydederek yükseltin.
+- Sürüm 2 dosyası olduğu gibi okunur ve sürüm 3 olarak kaydedilir; sabitlenen bölümler korunur.
 
 ## Yönetim paneli güvenliği
 

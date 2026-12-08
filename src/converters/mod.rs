@@ -114,28 +114,6 @@ fn conversion_sender() -> &'static Sender<ConversionJob> {
     })
 }
 
-fn module_enabled(settings: &GuildSettings, platform: parser::Platform) -> bool {
-    match platform {
-        parser::Platform::Twitter => settings.modules.twitter,
-        parser::Platform::TikTok => settings.modules.tiktok,
-        parser::Platform::Instagram => settings.modules.instagram,
-        parser::Platform::Reddit => settings.modules.reddit,
-        parser::Platform::Bluesky => settings.modules.bluesky,
-        parser::Platform::Spotify => settings.modules.spotify,
-        parser::Platform::Twitch => settings.modules.twitch,
-        parser::Platform::Xbox => settings.modules.xbox,
-        parser::Platform::Pixiv => settings.modules.pixiv,
-        parser::Platform::Tumblr => settings.modules.tumblr,
-        parser::Platform::Facebook => settings.modules.facebook,
-        parser::Platform::YouTube => settings.modules.youtube,
-        parser::Platform::Letterboxd => settings.modules.letterboxd,
-        parser::Platform::Miniflux => settings.modules.miniflux,
-        parser::Platform::Amazon => settings.modules.amazon,
-        parser::Platform::Trendyol => settings.modules.trendyol,
-        parser::Platform::Hepsiburada => settings.modules.hepsiburada,
-    }
-}
-
 /// Kullanıcının mesajındaki desteklenen sosyal medya linkini kuyruğa alır.
 ///
 /// Kuyruk doluysa `false` döner. Bu, ölçülebilir backpressure davranışıdır: özgün mesaj
@@ -270,15 +248,13 @@ pub async fn convert_now(
 
     // Komut açıkça çağrıldığı için platform modülünün WebUI'da kapalı olması engel değildir.
     // Rol filtresi yine uygulanır: modül anahtarı kartın/rol filtresinin platformunu belirler.
-    let module_key = builtin::platform_key(parsed.platform);
-
-    let role_filter = settings.get_role_filter(module_key);
+    let role_filter = settings.role_filter(parsed.platform.into());
     if !crate::policy::allows(
         ctx,
         guild_id,
         actor.id,
         actor_member.map(|member| member.roles.as_slice()),
-        role_filter,
+        &role_filter,
     )
     .await
     {
@@ -350,18 +326,18 @@ async fn prepare_job(
     };
 
     // 1. Modül Etkinlik Kontrolü
-    if !module_enabled(settings, parsed.platform) {
+    if !settings.enabled(parsed.platform.into()) {
         return None;
     }
 
     // 2. Modüle Özel Rol Tabanlı Allowlist / Blacklist Filtresi
-    let role_filter = settings.get_role_filter(builtin::platform_key(parsed.platform));
+    let role_filter = settings.role_filter(parsed.platform.into());
     if !crate::policy::allows(
         ctx,
         msg.guild_id,
         msg.author.id,
         msg.member.as_ref().map(|m| m.roles.as_slice()),
-        role_filter,
+        &role_filter,
     )
     .await
     {
