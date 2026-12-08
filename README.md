@@ -28,6 +28,7 @@ Discord'da paylaşılan sosyal medya bağlantılarını Components V2 kartların
 | Amazon | Ürün bağlantısı (`amazon.com.tr`, `amzn.eu`): fiyat, puan, künye kartı |
 | Trendyol | Ürün bağlantısı (`trendyol.com/…-p-{id}`): Amazon ile aynı ürün kartı |
 | Hepsiburada | Ürün bağlantısı (`hepsiburada.com/…-p-{SKU}`, `-pm-`): Amazon ile aynı ürün kartı |
+| Steam | Oyun bağlantısı (mağaza, topluluk, SteamDB `/app/{id}`) ve `/steam` araması: fiyat, indirim, SteamDB fiyat geçmişi grafiği, en düşük fiyat; haber ve topluluk duyurusu kartı |
 
 ## Özellikler
 

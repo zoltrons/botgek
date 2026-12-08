@@ -55,6 +55,7 @@ handler ─► converters::enqueue_message ─► kuyruk (32) ─► builtin::ha
 | Amazon | [amazon.md](platforms/amazon.md) | `amazon.rs` |
 | Trendyol | [trendyol.md](platforms/trendyol.md) | `trendyol.rs` |
 | Hepsiburada | [hepsiburada.md](platforms/hepsiburada.md) | `hepsiburada.rs` |
+| Steam | [steam.md](platforms/steam.md) | `steam.rs`, `steam_news.rs`, `steam_chart.rs` |
 | Mağaza kartı (ortak) | [shop.md](platforms/shop.md) | `shop.rs` |
 
 Platform dosyaları `src/converters/builtin/` altındadır.

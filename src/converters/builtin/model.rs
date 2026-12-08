@@ -116,6 +116,17 @@ pub struct CustomCard {
     /// Klasik (v1) embed: doluysa mesaj Components V2 yerine bu embed + `buttons` ile gider,
     /// `components` kullanılmaz (ör. mağaza ürün kartı: gerçek sütunlu künye alanları).
     pub embed: Option<serde_json::Value>,
+    /// Kartın ürettiği ekler (ör. Steam fiyat grafiği). Bileşenler bunlara
+    /// `attachment://{name}` ile başvurur; gönderimde mesaja dosya olarak eklenir.
+    pub files: Vec<CardFile>,
+}
+
+/// Kartla birlikte gönderilen, bellekte üretilmiş dosya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardFile {
+    pub name: String,
+    /// Önbellekteki kart her gönderimde kopyalanmasın diye paylaşımlı.
+    pub bytes: std::sync::Arc<[u8]>,
 }
 
 /// Render katmanının platformdan bağımsız girdisi.

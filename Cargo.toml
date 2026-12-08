@@ -70,6 +70,10 @@ mime_guess = "2"
 moka = { version = "0.12", default-features = false, features = ["sync"] }
 thiserror = "2"
 time = { version = "0.3", features = ["parsing", "formatting"] }
+# Steam kartının fiyat geçmişi grafiği: kenar yumuşatmalı çizim + PNG (tiny-skia), gömülü
+# Inter alt kümesiyle eksen yazıları (skrifa: glif çizgileri tiny-skia yoluna).
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+skrifa = "0.40"
 
 [dev-dependencies]
 proptest = "1"

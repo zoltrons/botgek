@@ -271,6 +271,13 @@
             <label class="switch"><input type="checkbox" id="mod-hepsiburada" data-module-key="hepsiburada" role="switch" aria-label="Hepsiburada modülü"><span class="switch-track" aria-hidden="true"></span></label>
         </div>
         <div class="mod-row">
+            <span class="mod-key mono" aria-hidden="true">ST</span>
+            <div class="mod-body"><span class="mod-name">Steam</span><span class="mod-host mono">store.steampowered.com</span></div>
+            <span class="mod-state mono" id="status-steam">Aktif</span>
+            <button class="btn btn-quiet btn-xs mod-jump" type="button" data-jump-module="steam" aria-label="Steam rol filtresine git">filtreye git</button>
+            <label class="switch"><input type="checkbox" id="mod-steam" data-module-key="steam" role="switch" aria-label="Steam modülü"><span class="switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="mod-row">
             <span class="mod-key mono" aria-hidden="true">AI</span>
             <div class="mod-body">
                 <span class="mod-name">AI sohbet</span>
@@ -340,6 +347,7 @@
             <button class="studio-item" type="button" role="tab" id="modtab-amazon" aria-selected="false" aria-controls="studio-panel" data-studio-module="amazon" tabindex="-1"><span class="studio-name">Amazon</span><span class="studio-badge mono" id="badge-amazon">filtre yok</span></button>
             <button class="studio-item" type="button" role="tab" id="modtab-trendyol" aria-selected="false" aria-controls="studio-panel" data-studio-module="trendyol" tabindex="-1"><span class="studio-name">Trendyol</span><span class="studio-badge mono" id="badge-trendyol">filtre yok</span></button>
             <button class="studio-item" type="button" role="tab" id="modtab-hepsiburada" aria-selected="false" aria-controls="studio-panel" data-studio-module="hepsiburada" tabindex="-1"><span class="studio-name">Hepsiburada</span><span class="studio-badge mono" id="badge-hepsiburada">filtre yok</span></button>
+            <button class="studio-item" type="button" role="tab" id="modtab-steam" aria-selected="false" aria-controls="studio-panel" data-studio-module="steam" tabindex="-1"><span class="studio-name">Steam</span><span class="studio-badge mono" id="badge-steam">filtre yok</span></button>
             <button class="studio-item" type="button" role="tab" id="modtab-ai_chat" aria-selected="false" aria-controls="studio-panel" data-studio-module="ai_chat" tabindex="-1">
                 <span class="studio-name">AI sohbet</span>
                 <span class="studio-badge mono" id="badge-ai_chat">filtre yok</span>
@@ -460,6 +468,7 @@
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Amazon</span><span class="engine-note mono" id="engine-note-amazon">—</span></div><p class="engine-fixed mono">native embed · ürün kartı (fiyat, puan, künye)</p></div>
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Trendyol</span><span class="engine-note mono" id="engine-note-trendyol">—</span></div><p class="engine-fixed mono">native embed · ürün kartı (datacat vekili)</p></div>
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Hepsiburada</span><span class="engine-note mono" id="engine-note-hepsiburada">—</span></div><p class="engine-fixed mono">native embed · ürün kartı (datacat vekili)</p></div>
+        <div class="engine-row"><div class="engine-meta"><span class="engine-name">Steam</span><span class="engine-note mono" id="engine-note-steam">—</span></div><p class="engine-fixed mono">native embed · oyun kartı · fiyat geçmişi (SteamDB, datacat vekili)</p></div>
     </div>
 
     <p class="micro">kart içeriği</p>

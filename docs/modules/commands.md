@@ -12,6 +12,7 @@ eğlence oyunları.
 | `src/commands/mod.rs` | Komut tanımları, kayıt, `/dönüştür` ve **Apps → Dönüştür**, Spotify sayfalama bileşeni. |
 | `src/commands/hooks.rs` | Ortak kancalar: `pre_command`/`post_command` günlükleri, panik yakalama, kullanıcıya sabit hata metni. |
 | `src/commands/gif.rs` | `/gif-yap` ve **Apps → GIF yap**. |
+| `src/commands/steam.rs` | `/steam` (otomatik tamamlamalı Steam araması ─► oyun kartı; bkz. [platforms/steam.md](platforms/steam.md)). |
 | `src/commands/letterboxd.rs` | `/letterboxd` (takip, bırak, liste) (akış: `src/letterboxd_feed.rs`). |
 | `src/commands/fun.rs` | `/uyum`, **Apps → Uyumumuz**, `/düello`, `/sayı-tahmini`, `/8top`, `/bomba`, `/refleks`, `/fal`. |
 

@@ -605,6 +605,7 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
     let (body, row) = body_components(article, host, code, View::Collapsed);
     let components = vec![head, separator(true, 1), body, row];
     CustomCard {
+        files: Vec::new(),
         embed: None,
         buttons: Vec::new(),
         components,

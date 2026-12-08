@@ -281,6 +281,7 @@ pub async fn resolve_media(
     options: &RenderOptions,
 ) -> ResolvedMedia {
     let mut resolved = direct_media(plan);
+    attach_card_files(post, &mut resolved);
     let pixiv = post.platform == crate::converters::parser::Platform::Pixiv;
     let video_url = plan
         .video
@@ -318,6 +319,27 @@ pub async fn resolve_media(
         resolved.memory_slot = None;
     }
     resolved
+}
+
+/// Kart sonradan düzenlenirken (zenginleştirme) yeni kartın ürettiği ekler eklenmiş medya.
+pub fn with_card_files(base: &ResolvedMedia, post: &BuiltinPost) -> ResolvedMedia {
+    let mut resolved = base.clone();
+    attach_card_files(post, &mut resolved);
+    resolved
+}
+
+/// Özel kartın bellekte ürettiği ekler (Steam fiyat grafiği): indirme yoktur, küçük oldukları
+/// için bellek yuvası ayrılmaz.
+fn attach_card_files(post: &BuiltinPost, resolved: &mut ResolvedMedia) {
+    let Some(card) = post.custom_card.as_ref() else {
+        return;
+    };
+    for file in &card.files {
+        resolved.attachments.push(CreateAttachment::bytes(
+            file.bytes.to_vec(),
+            file.name.clone(),
+        ));
+    }
 }
 
 /// Videoyu ek olarak indirmeyi dener; bellek yuvası yoksa ya da indirilemezse uzak yedeğe düşer.

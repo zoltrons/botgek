@@ -181,6 +181,7 @@ pub(super) fn build_card(p: &Product, fetched_at: u64) -> CustomCard {
     }
 
     CustomCard {
+        files: Vec::new(),
         components: Vec::new(),
         accent_color: Some(p.accent),
         video_components: None,

@@ -38,6 +38,7 @@ komut işleyicisi ─► `converters::convert_now`.
 | Slash/mesaj komutu ekle-değiştir | `src/commands/mod.rs` | commands.md | `register`, `everywhere` | `cargo test commands::` |
 | Komut kancası, panik koruması | `src/commands/hooks.rs` | commands.md | `pre_command`, `post_command` | `cargo test hooks` |
 | Letterboxd takip akışı (`/letterboxd`) | `src/letterboxd_feed.rs`, `src/commands/letterboxd.rs` | platforms/letterboxd.md | `diary`, `follow_letterboxd` | `cargo test letterboxd` |
+| Steam kartı / `/steam` | `src/converters/builtin/steam.rs`, `src/commands/steam.rs` | platforms/steam.md | `read_item`, `read_history`, `build_card` | `cargo test steam` |
 | Eğlence oyunları (`/düello`, `/bomba`...) | `src/commands/fun.rs` | commands.md | `fun:` önekli `custom_id` | `cargo test fun::` |
 | AI sohbeti | `handler.rs` (`reply_with_ai`), `src/ai/` | ai.md | `should_trigger_ai_chat` | `cargo test ai::` |
 | Ayar alanı ekle/değiştir | `settings.rs` ─► `settings.json` ─► `web/ui/app.js` + `index.html` ─► fixture | settings.md, CONFIGURATION.md | `SETTINGS_SCHEMA_VERSION`, `sanitize` | rust + `node --test` |
@@ -88,6 +89,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/commands/hooks.rs` | `pre_command`/`post_command`, panik yakalama, sabit hata metni. |
 | `src/commands/gif.rs` | `/gif-yap`, Apps → GIF yap. |
 | `src/commands/letterboxd.rs` | `/letterboxd` (takip, bırak, liste). |
+| `src/commands/steam.rs` | `/steam oyun:` (otomatik tamamlamalı mağaza araması ─► Steam kartı). |
 | `src/commands/fun.rs` | Mini oyunlar ve eğlence komutları. (~2400) |
 | `src/ai/mod.rs` | Groq/Gemini istemcisi, sağlayıcı sıralaması ve yedekleme, hata türleri. (~1020) |
 | `src/ai/discord.rs` | AI bağlamı: yanıt zinciri, yanıtlanan mesaj, görseller. |
@@ -141,6 +143,9 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/amazon.rs` | Amazon ürün kartı: datacat vekilinin Markdown çıktısından fiyat (varsa üstü çizili + indirim), puan, stok, künye; tek temiz link butonu. Kart `shop.rs`'te. (~700) |
 | `src/converters/builtin/trendyol.rs` | Trendyol ürün kartı: datacat vekilinin Markdown çıktısından alanlar, ortak kartla (`shop::build_card`) çizilir. (~340) |
 | `src/converters/builtin/hepsiburada.rs` | Hepsiburada ürün kartı: datacat vekilinin Markdown çıktısından alanlar, ortak kartla çizilir. (~295) |
+| `src/converters/builtin/steam.rs` | Steam oyun kartı: GetItems + oyuncu sayısı + SteamDB fiyat geçmişi (datacat); en düşük fiyat, indirim sıklığı; `/steam` araması. (~900) |
+| `src/converters/builtin/steam_news.rs` | Steam haber/duyuru kartı: olay uç noktası (Türkçe öncelikli), BBCode → markdown özet, kapak. |
+| `src/converters/builtin/steam_chart.rs` | Steam fiyat geçmişi grafiği (PNG, tiny-skia + gömülü Inter alt kümesi `src/assets/`). |
 | `src/converters/builtin/shop.rs` | Mağaza ürün kartı (Amazon/Trendyol/Hepsiburada ortak): `Product`, v1 embed kartı, tutar yardımcıları. (~295) |
 | `src/converters/builtin/zipline.rs` | Botun ürettiği videoları Zipline'a yükler (Discord eki yerine). |
 | `src/converters/builtin/pixiv.rs` | Pixiv eseri. |
@@ -179,7 +184,7 @@ Bunlardan birine dokunan hepsine bakar:
 | Terim | Anlam |
 | --- | --- |
 | Kart | Botun gönderdiği Components V2 mesajı; mağaza ürün kartı klasik embed'dir (`shop.rs`). |
-| `Platform` | Desteklenen 17 kaynak (`parser.rs`). Anahtarı küçük harf dize: `platform_key`. |
+| `Platform` | Desteklenen 18 kaynak (`parser.rs`). Anahtarı küçük harf dize: `platform_key`. |
 | `ParsedPost` | Ayrıştırılmış bağlantı: platform, kanonik URL, spoiler, kullanıcı yorumu. |
 | `BuiltinPost` | Platformdan bağımsız çekilmiş gönderi verisi (`builtin/model.rs`). |
 | `EngineSettings` / `GuildSettings` | Bir mesaj için çözümlenmiş etkin ayar. |

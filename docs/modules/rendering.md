@@ -90,6 +90,7 @@ Sınırlar: `TEXT_DISPLAY_LIMIT` 4000, `CUMULATIVE_TEXT_LIMIT` 4000 (toplam), `M
 Discord kapsayıcı başına çocuk sınırını Nisan 2025'te kaldırdı; mesaj başına toplam 40 bileşen geçerlidir,
 kart üst düzeyde en çok `MAX_CONTAINER_CHILDREN` (30) çocuk taşır. Metin sığmazsa `truncate_chars` ile `…` eklenerek kısaltılır.
 `custom_card` (Spotify, Twitch, Letterboxd) varsa genel düzen yerine bu bileşenler kullanılır.
+`CustomCard.files` (Steam fiyat grafiği) bellekte üretilmiş eklerdir; `resolve_media` bunları mesaja ekler, bileşenler `attachment://{ad}` ile başvurur.
 
 Özel emojiler `EmojiSettings`'ten gelir (bkz. [settings.md](settings.md)).
 

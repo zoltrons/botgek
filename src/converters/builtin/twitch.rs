@@ -308,6 +308,7 @@ fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
     }
 
     CustomCard {
+        files: Vec::new(),
         embed: None,
         buttons: Vec::new(),
         components: vec![

@@ -20,6 +20,7 @@ pub enum Platform {
     Amazon,
     Trendyol,
     Hepsiburada,
+    Steam,
 }
 
 impl Platform {
@@ -42,6 +43,7 @@ impl Platform {
             Platform::Amazon => "Amazon",
             Platform::Trendyol => "Trendyol",
             Platform::Hepsiburada => "Hepsiburada",
+            Platform::Steam => "Steam",
         }
     }
 }
@@ -341,6 +343,49 @@ fn parse_hepsiburada(raw_content: &str) -> Option<ParsedPost> {
     )
 }
 
+// ==================== STEAM ====================
+
+static STEAM_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)https?://(?:store\.steampowered\.com|steamcommunity\.com|steamdb\.info)/app/([0-9]{1,10})\b(?:[/?#][^\s|<>()]*)?",
+    )
+    .expect("geçerli Steam regex")
+});
+
+static STEAM_NEWS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)https?://(?:store\.steampowered\.com/news/app/([0-9]{1,10})/view/([0-9]{1,20})|steamcommunity\.com/games/([0-9]{1,10})/announcements/detail/([0-9]{1,20}))\b(?:[/?#][^\s|<>()]*)?",
+    )
+    .expect("geçerli Steam haber regex")
+});
+
+/// Steam uygulama sayfası: mağaza, topluluk merkezi ya da SteamDB (`/app/{id}`); hepsi
+/// `https://store.steampowered.com/app/{id}/` kanonik adresine indirgenir. Mağaza haberi
+/// (`/news/app/{id}/view/{olay}`) ve topluluk duyurusu (`/games/{id}/announcements/detail/{duyuru}`)
+/// sorgusuz biçimleriyle kalır: iki kimlik farklı uç noktalarla çözülür.
+fn parse_steam(raw_content: &str) -> Option<ParsedPost> {
+    match_url(raw_content, Platform::Steam, &STEAM_NEWS_REGEX, |caps| {
+        if let (Some(app), Some(gid)) = (caps.get(1), caps.get(2)) {
+            return Some(format!(
+                "https://store.steampowered.com/news/app/{}/view/{}",
+                app.as_str(),
+                gid.as_str()
+            ));
+        }
+        Some(format!(
+            "https://steamcommunity.com/games/{}/announcements/detail/{}",
+            caps.get(3)?.as_str(),
+            caps.get(4)?.as_str()
+        ))
+    })
+    .or_else(|| {
+        match_url(raw_content, Platform::Steam, &STEAM_REGEX, |caps| {
+            let id: u64 = caps.get(1)?.as_str().parse().ok().filter(|id| *id > 0)?;
+            Some(format!("https://store.steampowered.com/app/{id}/"))
+        })
+    })
+}
+
 const BIT_TWITTER: u32 = 1 << 0;
 const BIT_TIKTOK: u32 = 1 << 1;
 const BIT_INSTAGRAM: u32 = 1 << 2;
@@ -358,6 +403,7 @@ const BIT_MINIFLUX: u32 = 1 << 13;
 const BIT_AMAZON: u32 = 1 << 14;
 const BIT_TRENDYOL: u32 = 1 << 15;
 const BIT_HEPSIBURADA: u32 = 1 << 16;
+const BIT_STEAM: u32 = 1 << 17;
 
 /// Tek geçişte mesajdaki tüm `http(s)://` bağlantılarının alan adlarını ayırma yapmadan tarar
 /// ve yalnızca eşleşebilecek platformların bit maskesini döndürür.
@@ -453,6 +499,11 @@ fn candidate_platform_mask(raw: &str) -> u32 {
             mask |= BIT_TRENDYOL;
         } else if host == b"hepsiburada.com" || host.ends_with(b".hepsiburada.com") {
             mask |= BIT_HEPSIBURADA;
+        } else if host == b"store.steampowered.com"
+            || host == b"steamcommunity.com"
+            || host == b"steamdb.info"
+        {
+            mask |= BIT_STEAM;
         }
 
         // Miniflux: `miniflux.<host>` veya yolunda `/share/` geçen özel kurulumlar.
@@ -492,6 +543,7 @@ pub fn parse_message(raw_content: &str) -> Option<ParsedPost> {
         (BIT_AMAZON, parse_amazon),
         (BIT_TRENDYOL, parse_trendyol),
         (BIT_HEPSIBURADA, parse_hepsiburada),
+        (BIT_STEAM, parse_steam),
     ];
 
     for &(bit, parse) in parsers {
@@ -978,6 +1030,59 @@ mod trendyol_tests {
     fn non_product_trendyol_link_is_ignored() {
         assert!(parse_message("https://www.trendyol.com/sr?q=kitap").is_none());
         assert!(parse_message("https://www.trendyol.com/apple-x-b101470").is_none());
+    }
+}
+
+#[cfg(test)]
+mod steam_tests {
+    use super::*;
+
+    #[test]
+    fn steam_app_links_from_store_community_and_steamdb_share_one_canonical_url() {
+        for raw in [
+            "bak https://store.steampowered.com/app/1145360/Hades/?snr=1_7_15",
+            "https://steamcommunity.com/app/1145360/reviews/",
+            "https://steamdb.info/app/1145360/charts/",
+            "https://store.steampowered.com/app/1145360",
+        ] {
+            let p = parse_message(raw).unwrap();
+            assert_eq!(p.platform, Platform::Steam, "{raw}");
+            assert_eq!(
+                p.original_url,
+                "https://store.steampowered.com/app/1145360/"
+            );
+        }
+        let s = parse_message("|| https://store.steampowered.com/app/730/ ||").unwrap();
+        assert!(s.is_spoiler);
+    }
+
+    #[test]
+    fn steam_news_and_announcement_links_keep_their_ids() {
+        let p = parse_message(
+            "https://store.steampowered.com/news/app/700330/view/685271070563894457?l=english",
+        )
+        .unwrap();
+        assert_eq!(p.platform, Platform::Steam);
+        assert_eq!(
+            p.original_url,
+            "https://store.steampowered.com/news/app/700330/view/685271070563894457"
+        );
+        let c = parse_message(
+            "bak https://steamcommunity.com/games/730/announcements/detail/694279538276829776 güzel",
+        )
+        .unwrap();
+        assert_eq!(
+            c.original_url,
+            "https://steamcommunity.com/games/730/announcements/detail/694279538276829776"
+        );
+    }
+
+    #[test]
+    fn non_app_steam_links_are_ignored() {
+        assert!(parse_message("https://store.steampowered.com/search/?term=hades").is_none());
+        assert!(parse_message("https://store.steampowered.com/app/0/").is_none());
+        assert!(parse_message("https://store.steampowered.com/app/12x/").is_none());
+        assert!(parse_message("https://steamcommunity.com/id/gaben").is_none());
     }
 }
 

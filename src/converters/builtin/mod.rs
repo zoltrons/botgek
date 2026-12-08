@@ -28,6 +28,9 @@ mod safe_http;
 pub mod shop;
 pub mod spotify;
 pub mod spotify_video;
+pub mod steam;
+mod steam_chart;
+mod steam_news;
 pub mod tiktok;
 pub mod translate;
 mod transport;
@@ -117,12 +120,13 @@ pub fn platform_key(platform: Platform) -> &'static str {
         Platform::Amazon => "amazon",
         Platform::Trendyol => "trendyol",
         Platform::Hepsiburada => "hepsiburada",
+        Platform::Steam => "steam",
     }
 }
 
 mod model;
 pub use model::{
-    Author, BuiltinPost, CustomCard, LinkPreview, Media, MediaKind, Stats, Translation,
+    Author, BuiltinPost, CardFile, CustomCard, LinkPreview, Media, MediaKind, Stats, Translation,
 };
 
 // =====================================================================================
@@ -295,6 +299,7 @@ pub async fn fetch(
             Platform::Amazon => amazon::fetch(client, parsed).await,
             Platform::Trendyol => trendyol::fetch(client, parsed).await,
             Platform::Hepsiburada => hepsiburada::fetch(client, parsed).await,
+            Platform::Steam => steam::fetch(client, parsed).await,
             Platform::Facebook => facebook::fetch(client, parsed).await,
             Platform::YouTube => youtube::fetch(client, parsed, config.cobalt_url.as_ref()).await,
         }
@@ -327,6 +332,7 @@ pub async fn enrich(
         Platform::Twitter => twitter::enrich(client, post, engine).await,
         Platform::Bluesky => bluesky::enrich(client, post).await,
         Platform::Reddit => reddit::enrich(post).await,
+        Platform::Steam => steam::enrich(client, post).await,
         _ => None,
     }
 }
@@ -337,6 +343,7 @@ fn wants_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
         Platform::Twitter => twitter::needs_enrichment(post, engine),
         Platform::Bluesky => post.thread_lookup,
         Platform::Reddit => reddit::needs_enrichment(post),
+        Platform::Steam => steam::needs_enrichment(post),
         _ => false,
     }
 }
@@ -1759,12 +1766,14 @@ fn spawn_enrichment(job: Enrichment) {
             SentVia::Webhook => None,
             _ => Some(job.msg.author.id),
         };
+        // Zenginleşen kart ek getirebilir (Steam fiyat grafiği); düzenleme onu yükler.
+        let resolved = render::with_card_files(&job.resolved, &post);
         let mut payload = v2_payload(
             &job.msg,
             &job.parsed,
             &post,
             &job.options,
-            &job.resolved,
+            &resolved,
             &job.engine.emojis,
             None,
             sender,
@@ -1772,7 +1781,7 @@ fn spawn_enrichment(job: Enrichment) {
         // Düzenleme kimseyi yeniden etiketlemez; yine de ping olasılığı tamamen kapatılır.
         payload["allowed_mentions"] = serde_json::json!({ "parse": [] });
         let _card = coordination::lock(format!("refresh:{}", job.message_id)).await;
-        match edit_sent_card(&job, &payload).await {
+        match edit_sent_card(&job, &payload, &resolved.attachments).await {
             Ok(()) => debug!(message = %job.message_id, "Kart ek veriyle güncellendi"),
             Err(err) => debug!(message = %job.message_id, "Kart ek veriyle güncellenemedi: {err}"),
         }
@@ -1788,18 +1797,20 @@ fn card_changed(before: &BuiltinPost, after: &BuiltinPost) -> bool {
         || after.translation != before.translation
         || after.text != before.text
         || after.quote != before.quote
+        || after.custom_card != before.custom_card
 }
 
 /// Gönderilmiş kartı geldiği yoldan yerinde düzenler.
 async fn edit_sent_card(
     job: &Enrichment,
     payload: &serde_json::Value,
+    files: &[serenity::all::CreateAttachment],
 ) -> Result<(), raw::DiscordError> {
     match &job.via {
         SentVia::Interaction {
             application_id,
             token,
-        } => raw::edit_interaction_response(&job.client, *application_id, token, payload, &[])
+        } => raw::edit_interaction_response(&job.client, *application_id, token, payload, files)
             .await
             .map(|_| ()),
         SentVia::Webhook => {
@@ -1814,7 +1825,7 @@ async fn edit_sent_card(
                 None,
                 format!("hook_exec:{}", hook.id),
                 payload,
-                &[],
+                files,
             )
             .await
             .map(|_| ())
@@ -1825,7 +1836,7 @@ async fn edit_sent_card(
             Some(&job.config.discord_token),
             format!("channel:{}", job.msg.channel_id),
             payload,
-            &[],
+            files,
         )
         .await
         .map(|_| ()),
@@ -2297,6 +2308,32 @@ async fn finish(
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    #[test]
+    fn enriched_card_with_a_new_chart_is_edited_with_the_file() {
+        let mut before = BuiltinPost::new(
+            Platform::Steam,
+            "https://store.steampowered.com/app/1/",
+            Author::new("Steam", ""),
+        );
+        before.custom_card = Some(CustomCard {
+            components: Vec::new(),
+            accent_color: None,
+            video_components: None,
+            buttons: Vec::new(),
+            embed: None,
+            files: Vec::new(),
+        });
+        let mut after = before.clone();
+        after.custom_card.as_mut().unwrap().files.push(CardFile {
+            name: "grafik.png".into(),
+            bytes: std::sync::Arc::from(&b"png"[..]),
+        });
+        assert!(card_changed(&before, &after));
+        let resolved = render::with_card_files(&render::ResolvedMedia::default(), &after);
+        assert_eq!(resolved.attachments.len(), 1);
+        assert_eq!(resolved.attachments[0].filename, "grafik.png");
+    }
 
     #[test]
     fn impersonation_prefers_guild_avatar() {

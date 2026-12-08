@@ -16,11 +16,13 @@
 //! Eğlence komutları (`/uyum`, `/düello`, `/sayı-tahmini`, `/8top`) [`fun`] modülündedir.
 //! X videosunu GIF'e çeviren `/gif-yap` [`gif`] modülündedir.
 //! Letterboxd takibi (`/letterboxd`) [`letterboxd`] modülündedir.
+//! Steam araması (`/steam`) [`steam`] modülündedir.
 
 pub mod fun;
 pub mod gif;
 pub mod hooks;
 pub mod letterboxd;
+pub mod steam;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,6 +84,7 @@ pub async fn register(http: impl AsRef<Http>, dev_guild: Option<GuildId>) {
             .chain(fun::definitions())
             .chain(gif::definitions())
             .chain(letterboxd::definitions())
+            .chain(steam::definitions())
             .collect();
         let registered = match dev_guild {
             Some(guild) => guild.set_commands(http.as_ref(), commands).await,
@@ -194,6 +197,13 @@ pub async fn handle(
     config: Config,
     app_settings: Arc<RwLock<AppSettings>>,
 ) {
+    // Otomatik tamamlama her tuşta gelir: kancaya ve loga girmez, hemen yanıtlanır.
+    if let Interaction::Autocomplete(autocomplete) = &interaction {
+        if steam::is_steam_command(autocomplete) {
+            steam::autocomplete(&ctx, autocomplete, &http_client).await;
+        }
+        return;
+    }
     let Some(label) = hooks::label(&interaction) else {
         return;
     };
@@ -236,6 +246,9 @@ async fn dispatch(
         }
         Interaction::Command(command) if letterboxd::is_letterboxd_command(command) => {
             return letterboxd::handle(ctx, command, http_client).await;
+        }
+        Interaction::Command(command) if steam::is_steam_command(command) => {
+            return steam::handle(ctx, command, http_client, config, app_settings).await;
         }
         Interaction::Component(component)
             if component.data.custom_id.starts_with(fun::CUSTOM_ID_PREFIX) =>
@@ -293,6 +306,32 @@ async fn dispatch(
         return;
     };
 
+    convert_for_command(
+        ctx,
+        command,
+        &source.content,
+        source.reply_to,
+        source.alternative_x_source,
+        http_client,
+        config,
+        app_settings,
+    )
+    .await;
+}
+
+/// Komuttan gelen metni karta dönüştürür ve etkileşimi yanıtlar (`/dönüştür`, mesaj komutu,
+/// `/steam`). Etkileşim henüz yanıtlanmamış olmalıdır: önce ertelenir.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn convert_for_command(
+    ctx: &Context,
+    command: &CommandInteraction,
+    content: &str,
+    reply_to: Option<MessageId>,
+    alternative_x_source: bool,
+    http_client: &reqwest::Client,
+    config: &Config,
+    app_settings: &Arc<RwLock<AppSettings>>,
+) {
     // 2. Üç saniyelik etkileşim penceresini kaçırmamak için dönüşümden **önce** ertelenir.
     //    Bot kanalda yoksa (DM/grup DM veya botun üye olmadığı sunucuda user install) kart
     //    etkileşim yanıtının kendisi olacağı için yanıt herkese görünür (non-ephemeral)
@@ -316,7 +355,7 @@ async fn dispatch(
         command.channel_id,
         parent_id,
     );
-    settings.engine.x_alternative_source = source.alternative_x_source;
+    settings.engine.x_alternative_source = alternative_x_source;
 
     // Bot kanal üyesi değilse (DM/grup DM, botsuz sunucuda user install) kart normal kanal
     // mesajı olarak gönderilemez, etkileşim yanıtı düzenlenerek teslim edilir.
@@ -332,12 +371,12 @@ async fn dispatch(
     // kaydedilir (mesaj komutunda hedef mesajın yazarına değil).
     let result = converters::convert_now(
         ctx,
-        &source.content,
+        content,
         &command.user,
         command.member.as_deref(),
         command.guild_id,
         command.channel_id,
-        source.reply_to,
+        reply_to,
         http_client,
         config,
         &settings,

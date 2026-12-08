@@ -1583,6 +1583,7 @@ mod tests {
         let mut post = sample_post();
         let row = json!({"type": 1, "components": [{"type": 2, "style": 5, "label": "Aç", "url": "https://x"}]});
         post.custom_card = Some(crate::converters::builtin::CustomCard {
+            files: Vec::new(),
             embed: None,
             components: vec![json!({"type": TEXT_DISPLAY, "content": "kart"})],
             accent_color: None,
@@ -1607,6 +1608,7 @@ mod tests {
             "fields": [{"name": "Renk", "value": "Siyah", "inline": true}],
         });
         post.custom_card = Some(crate::converters::builtin::CustomCard {
+            files: Vec::new(),
             embed: Some(embed.clone()),
             components: Vec::new(),
             accent_color: None,
@@ -1652,6 +1654,7 @@ mod tests {
             "accessory": {"type": THUMBNAIL, "media": {"url": "https://cdn/cover.jpg"}}
         })];
         post.custom_card = Some(crate::converters::builtin::CustomCard {
+            files: Vec::new(),
             embed: None,
             buttons: Vec::new(),
             components: source_components.clone(),
@@ -1677,6 +1680,7 @@ mod tests {
     fn custom_card_plays_attached_video_below_its_section_only() {
         let mut post = sample_post();
         post.custom_card = Some(crate::converters::builtin::CustomCard {
+            files: Vec::new(),
             embed: None,
             buttons: Vec::new(),
             components: vec![
