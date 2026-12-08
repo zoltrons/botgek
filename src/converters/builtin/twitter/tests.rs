@@ -652,3 +652,33 @@ fn late_vx_translation_keeps_reply_mentions_hidden() {
     apply_translation_from(&mut target, &candidate, &engine());
     assert_eq!(target.text, "Oynayamıyorsak kendimiz yaparız");
 }
+
+#[test]
+fn gif_links_fall_back_to_vx_only_for_x_gifs() {
+    let gif = "https://video.twimg.com/tweet_video/G_3egKWWUAACB0w.mp4".to_string();
+    let video = "https://video.twimg.com/amplify_video/1/vid/avc1/480x270/a.mp4".to_string();
+    let both = [video.clone(), gif];
+    assert_eq!(
+        pick_gif_links(&both, true),
+        Ok(vec![
+            "https://gif.fxtwitter.com/amplify_video/1/vid/avc1/480x270/a.gif".to_string(),
+            "https://gif.fxtwitter.com/tweet_video/G_3egKWWUAACB0w.gif".to_string(),
+        ])
+    );
+    assert_eq!(
+        pick_gif_links(&both, false),
+        Ok(vec![
+            "https://gifconvert.vxtwitter.com/tweet_video/G_3egKWWUAACB0w.avif".to_string()
+        ])
+    );
+    assert_eq!(pick_gif_links(&[video], false), Err(GifError::ServiceDown));
+}
+
+#[test]
+fn unconvertible_video_falls_through_to_the_quote() {
+    let tweet: FxTweet = serde_json::from_value(json!({
+        "media": { "videos": [{ "type": "video", "url": "https://v/x.m3u8" }] },
+    }))
+    .unwrap();
+    assert!(gif_sources(&tweet).is_empty());
+}

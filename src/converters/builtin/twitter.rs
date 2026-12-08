@@ -646,15 +646,23 @@ pub async fn gif_links(client: &reqwest::Client, url: &str) -> Result<Vec<String
     {
         videos = gif_sources(quote);
     }
-    let fx: Vec<String> = videos
-        .iter()
-        .filter_map(|video| super::media::fx_gif_url(video))
-        .collect();
-    let Some(first) = fx.first() else {
+    let Some(first) = videos
+        .first()
+        .and_then(|video| super::media::fx_gif_url(video))
+    else {
         return Ok(Vec::new());
     };
-    if fx_gif_service_up(client, first).await {
-        return Ok(fx);
+    let fx_up = fx_gif_service_up(client, &first).await;
+    pick_gif_links(&videos, fx_up)
+}
+
+/// FxEmbed ayaktaysa onun GIF'leri; değilse X GIF'lerinin vx AVIF'leri, o da yoksa hata.
+fn pick_gif_links(videos: &[String], fx_up: bool) -> Result<Vec<String>, GifError> {
+    if fx_up {
+        return Ok(videos
+            .iter()
+            .filter_map(|video| super::media::fx_gif_url(video))
+            .collect());
     }
     let vx: Vec<String> = videos
         .iter()
@@ -678,7 +686,8 @@ async fn fx_gif_service_up(client: &reqwest::Client, link: &str) -> bool {
     }
 }
 
-/// GIF'e çevrilecek videoların kaynak mp4'leri: her video için 480p'ye en yakın sürüm.
+/// GIF'e çevrilecek videoların kaynak mp4'leri (`video.twimg.com`): her video için 480p'ye en
+/// yakın sürüm. Çevrilemeyen video sayılmaz: yalnızca onu taşıyan tweet'te alıntıya bakılır.
 fn gif_sources(tweet: &FxTweet) -> Vec<String> {
     tweet
         .media
@@ -689,6 +698,7 @@ fn gif_sources(tweet: &FxTweet) -> Vec<String> {
                 .min_by_key(|format| gif_variant_rank(format))
                 .and_then(|format| format.url.as_deref())
                 .or(video.url.as_deref())
+                .filter(|url| super::media::fx_gif_url(url).is_some())
                 .map(str::to_string)
         })
         .collect()
