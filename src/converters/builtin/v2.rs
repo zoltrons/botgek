@@ -9,6 +9,7 @@
 //! kullanıcının yazdığı metin                                     ← kartın DIŞINDA (üstünde)
 //! ┌────────────────────────────────────────────────────────────┐
 //! │ **Ad <:verified:...> ([@kullanici](https://x.com/kullanici))**   ← kalın yazar satırı
+//! │    (alıntı varsa ` · <t:…:R>` burada; alt bilgide tekrarlanmaz)
 //! │    (Reddit: `**[r/alt](subreddit)** • flair • Posted by [u/kullanici](profil)`)   ← profil resmi yok
 //! │ gönderi metni
 //! │ ────────────────────── (varsa) ince ayraç çizgisi ─────────
@@ -423,7 +424,10 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     let mut children: Vec<Value> = Vec::new();
     let hidden = hidden(card);
     children.extend(reply_context(card.post, hidden));
-    let header = header_line(card.post, card.emojis);
+    let mut header = header_line(card.post, card.emojis);
+    if let Some(created_at) = time_beside_author(card) {
+        header.push_str(&format!(" · <t:{created_at}:R>"));
+    }
     if !header.is_empty() {
         children.push(text(header));
     }
@@ -1225,6 +1229,22 @@ fn metrics_line(
     }
 }
 
+/// Alıntı gösterilen kartta ana gönderinin zamanı alt bilgiden yazar satırına taşınır
+/// (`**Ad** ✓ @kullanici · <t:…:R>`): alıntının başlığı da zamanı adın yanında taşır, iki zaman
+/// aynı yerde durur. Alıntısız kartta zaman alt bilgide kalır.
+fn time_beside_author(card: &V2Card<'_>) -> Option<i64> {
+    let post = card.post;
+    let quote = post.quote.as_deref()?;
+    let quote_rendered = !quote.text.trim().is_empty() || !quote.media.is_empty();
+    (card.options.show_timestamp
+        && card.options.show_quote
+        && quote_rendered
+        && post.platform != Platform::Reddit
+        && !header_line(post, card.emojis).is_empty())
+    .then_some(post.created_at)
+    .flatten()
+}
+
 /// Kartın son satırı: `-# <:twitter:...> • <t:...:R> • [Link](gönderi)`
 fn meta_line(card: &V2Card<'_>) -> String {
     let post = card.post;
@@ -1271,6 +1291,7 @@ fn meta_line(card: &V2Card<'_>) -> String {
         parts.push(extra.to_string());
     }
     if card.options.show_timestamp
+        && time_beside_author(card).is_none()
         && let Some(created_at) = post.created_at
     {
         parts.push(format!("<t:{created_at}:R>"));
@@ -2954,6 +2975,46 @@ mod tests {
         assert!(all.iter().position(|c| c["type"] == SECTION).unwrap() < note);
         assert_eq!(all[note + 1]["type"], SEPARATOR);
         assert_eq!(all[note + 1]["divider"], false);
+    }
+
+    #[test]
+    fn main_time_moves_beside_the_author_only_when_quoting() {
+        let options = options();
+        let emojis = emojis();
+        let resolved = ResolvedMedia::default();
+
+        let plain = sample_post();
+        let payload = build_payload(&card(&plain, &options, &resolved, &emojis));
+        let texts: Vec<String> = components(&payload)
+            .iter()
+            .filter_map(|c| c["content"].as_str().map(str::to_string))
+            .collect();
+        assert!(texts.last().unwrap().contains("<t:1714998896:R>"));
+        assert_eq!(texts.iter().filter(|t| t.contains("<t:")).count(), 1);
+
+        let mut post = sample_post();
+        let mut quote = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/diger/status/2",
+            Author::new("Diğer", "diger"),
+        );
+        quote.text = "alıntı".to_string();
+        post.quote = Some(Box::new(quote));
+        let payload = build_payload(&card(&post, &options, &resolved, &emojis));
+        let texts: Vec<String> = components(&payload)
+            .iter()
+            .filter_map(|c| c["content"].as_str().map(str::to_string))
+            .collect();
+        let header = texts
+            .iter()
+            .find(|t| t.starts_with("**"))
+            .expect("yazar satırı");
+        assert!(header.ends_with(" · <t:1714998896:R>"), "{header}");
+        assert!(
+            !texts.last().unwrap().contains("<t:"),
+            "{}",
+            texts.last().unwrap()
+        );
     }
 
     #[test]

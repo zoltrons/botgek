@@ -84,7 +84,7 @@ Kullanıcının linkle yazdığı not kartın **dışında**, üstte düz metin 
 5. Platformun verdiği alt metin (`Media::alt`, X/Bluesky/Instagram) galeri öğesinin `description`'ı
    olur (en çok 1024 karakter); gizli kartta eklenmez. Bağlantı önizlemesinin açıklaması 200 karakterdir.
 6. Metrik satırı (`-#` küçük yazı): yanıt, repost, beğeni, görüntülenme. Reddit'te `1 upvote` / `N upvotes`.
-7. Alt bilgi: platform emojisi, etiket, göreli zaman, `[Link]`.
+7. Alt bilgi: platform emojisi, etiket, göreli zaman, `[Link]`. Alıntı gösterilen kartta ana gönderinin zamanı alt bilgiden yazar satırına (`**Ad** ✓ @kullanıcı · <t:…:R>`) taşınır; iki zaman da adın yanında durur (`time_beside_author`).
 
 Sınırlar: `TEXT_DISPLAY_LIMIT` 4000, `CUMULATIVE_TEXT_LIMIT` 4000 (toplam), `MEDIA_GALLERY_LIMIT` 10.
 Discord kapsayıcı başına çocuk sınırını Nisan 2025'te kaldırdı; mesaj başına toplam 40 bileşen geçerlidir,
