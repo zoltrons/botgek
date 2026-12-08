@@ -456,8 +456,10 @@ fn read_item(item: &Value, tag_names: &[(u64, String)]) -> Option<Game> {
 
     let assets = &item["assets"];
     let capsule = assets["asset_url_format"].as_str().and_then(|format| {
-        let file = assets["library_capsule_2x"]
+        // Kareye en yakın kapak (374×448) küçük resimde posterden az yer kaplar.
+        let file = assets["hero_capsule"]
             .as_str()
+            .or_else(|| assets["library_capsule_2x"].as_str())
             .or_else(|| assets["library_capsule"].as_str())
             .or_else(|| assets["main_capsule"].as_str())?;
         Some(format!(

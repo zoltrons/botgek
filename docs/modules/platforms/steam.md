@@ -6,6 +6,8 @@ Steam uygulama bağlantılarını (`store.steampowered.com`, `steamcommunity.com
 `/steam` komutunun seçtiği oyunu Components V2 oyun kartına, haber/duyuru bağlantılarını haber kartına çevirir.
 Oyun kartı: inceleme özeti, şu an oynayan, künye,
 güncel fiyat ve indirim, SteamDB fiyat geçmişinden en düşük fiyat, indirim sıklığı ve fiyat grafiği.
+Küçük resim kareye en yakın `hero_capsule` (374×448; V2 aksesuarı kare kırpar), yoksa
+`library_capsule_2x` / `library_capsule` / `main_capsule`.
 
 ## Dosyalar
 

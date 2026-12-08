@@ -45,7 +45,8 @@ Akış (`acquire`, `first_data`):
    ([preview.md](../preview.md)).
 
 7. Yanıtsa `replying_to` / `replying_to_status` `reply_to`'ya yalnızca
-   kullanıcı adı ve bağlantıyla girer. Yalnızca kendi tweet'ine yanıt (thread'in devamı) `thread_lookup`
+   kullanıcı adı ve bağlantıyla girer. Metnin başındaki `@kullanıcı` dizisi X'teki gibi atılır
+   (`strip_reply_mentions`); yalnızca bahsetmeden oluşan yanıt ve `@ad's` gibi cümle içi kullanım kalır. Yalnızca kendi tweet'ine yanıt (thread'in devamı) `thread_lookup`
    işaretlenir; yanıt olmayan tweet (thread'in ilki dahil) hiç düzenlenmez. Kart gönderildikten sonra
    `enrich` yanıtlanan tweet'i (`/i/status`) ve iplik konumunu (`/2/thread`, ~1 sn) paralel çeker
    (`ENRICH_TIMEOUT` 4 sn); kart yerinde güncellenir. İstek başarısızsa işaret açık kalır, önbellekteki

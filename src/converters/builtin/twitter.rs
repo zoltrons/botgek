@@ -851,7 +851,32 @@ fn fx_to_post(tweet: &FxTweet, fallback_url: &str, engine: &EngineSettings) -> B
         Some(Box::new(fx_to_post(quoted, &url, engine)))
     });
     fx_translation(&mut post, tweet.translation.as_ref(), engine);
+    if post.reply_to.is_some() {
+        post.text = strip_reply_mentions(&post.text);
+    }
     post
+}
+
+/// Yanıtın başındaki `@kullanıcı` dizisi X'te gösterilmez; kimin yanıtlandığını kartın
+/// "Yanıtlanan" satırı söyler. Yalnızca bahsetmeden oluşan yanıt olduğu gibi kalır.
+fn strip_reply_mentions(text: &str) -> String {
+    let mut rest = text.trim_start();
+    while let Some(after) = rest.strip_prefix('@') {
+        let len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        let tail = &after[len..];
+        // "@bungie's": bahsetme cümlenin parçası, kalır.
+        if len == 0 || !(tail.is_empty() || tail.starts_with(char::is_whitespace)) {
+            break;
+        }
+        rest = tail.trim_start();
+    }
+    if rest.is_empty() {
+        text.to_string()
+    } else {
+        rest.to_string()
+    }
 }
 
 /// FxEmbed X çevirisi yoksa kendi yedeğine (DeepL) düşer; yalnızca X'in Grok çevirisi kabul edilir.

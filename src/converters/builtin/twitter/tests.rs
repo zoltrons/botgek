@@ -594,3 +594,38 @@ async fn live_fetch_main_and_alternative_sources() {
         );
     }
 }
+
+#[test]
+fn reply_hides_the_leading_mentions_like_x() {
+    let reply = |text: &str| {
+        fx(&json!({
+            "url": "https://x.com/StadiaTime/status/2",
+            "text": text,
+            "author": { "screen_name": "StadiaTime" },
+            "replying_to": "BNGServerStatus", "replying_to_status": "1",
+        }))
+        .text
+    };
+    assert_eq!(
+        reply("@BNGServerStatus @Bungie If we can't play, we'll do it ourselves!"),
+        "If we can't play, we'll do it ourselves!"
+    );
+    assert_eq!(
+        reply("@Bungie's servers are down"),
+        "@Bungie's servers are down"
+    );
+    assert_eq!(
+        reply("@BNGServerStatus"),
+        "@BNGServerStatus",
+        "yalnızca bahsetme kalır"
+    );
+    let standalone = fx(&json!({
+        "url": "https://x.com/a/status/3",
+        "text": "@Bungie fix it",
+        "author": { "screen_name": "a" },
+    }));
+    assert_eq!(
+        standalone.text, "@Bungie fix it",
+        "yanıt değilse dokunulmaz"
+    );
+}
