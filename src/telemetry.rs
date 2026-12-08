@@ -586,16 +586,13 @@ fn linux_process(mut out: Value) -> Value {
     out["open_fds"] = json!(std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count));
     // `/proc/self/stat` alan 14+15 (utime+stime), saat tıkı 100 varsayılır.
     let stat = read("/proc/self/stat");
-    let ticks: u64 = stat
-        .rsplit_once(')')
-        .map(|(_, rest)| {
-            rest.split_whitespace()
-                .skip(11)
-                .take(2)
-                .filter_map(|v| v.parse::<u64>().ok())
-                .sum()
-        })
-        .unwrap_or(0);
+    let ticks: u64 = stat.rsplit_once(')').map_or(0, |(_, rest)| {
+        rest.split_whitespace()
+            .skip(11)
+            .take(2)
+            .filter_map(|v| v.parse::<u64>().ok())
+            .sum()
+    });
     out["cpu_seconds"] = json!(ticks as f64 / 100.0);
     out
 }
