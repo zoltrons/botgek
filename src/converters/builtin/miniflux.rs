@@ -10,16 +10,11 @@ use regex::Regex;
 use serde_json::{Value, json};
 use url::Url;
 
+use super::components::{link_button, row, section, separator, text, thumbnail};
 use super::pager::paginate;
 use super::{Author, BuiltinPost, CustomCard, render::escape_markdown, unescape_html};
 use crate::converters::parser::{ParsedPost, Platform};
 use crate::utils::truncate_chars;
-
-const TYPE_ACTION_ROW: u64 = 1;
-const TYPE_SECTION: u64 = 9;
-const TYPE_TEXT_DISPLAY: u64 = 10;
-const TYPE_THUMBNAIL: u64 = 11;
-const TYPE_SEPARATOR: u64 = 14;
 
 /// Yerinde güncellenen bileşenlerin `id`'leri (bkz. `spotify::TRACK_LIST_COMPONENT_ID`).
 const BODY_COMPONENT_ID: u64 = 7401;
@@ -514,12 +509,10 @@ impl Markdown {
     }
 }
 
-fn text_display(id: Option<u64>, content: String) -> Value {
-    let mut value = json!({ "type": TYPE_TEXT_DISPLAY, "content": content });
-    if let Some(id) = id {
-        value["id"] = json!(id);
-    }
-    value
+/// `id`: yerinde güncellenen bileşen.
+fn with_id(mut component: Value, id: u64) -> Value {
+    component["id"] = json!(id);
+    component
 }
 
 /// Kartın gösterim durumu.
@@ -583,12 +576,10 @@ fn body_components(article: &Article, host: &str, code: &str, view: View) -> (Va
             pages[page].clone()
         }
     };
-    buttons.push(
-        json!({ "type": 2, "style": 5, "label": "Makaleyi aç", "url": share_url(host, code) }),
-    );
+    buttons.push(link_button("Makaleyi aç", &share_url(host, code), None));
     (
-        text_display(Some(BODY_COMPONENT_ID), body),
-        json!({ "type": TYPE_ACTION_ROW, "id": ROW_COMPONENT_ID, "components": buttons }),
+        with_id(text(body), BODY_COMPONENT_ID),
+        with_id(row(buttons), ROW_COMPONENT_ID),
     )
 }
 
@@ -606,21 +597,12 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
         header.push_str(&format!(" · <t:{ts}:R>"));
     }
     let head = match &article.image {
-        Some(image) => json!({
-            "type": TYPE_SECTION,
-            "components": [text_display(None, header)],
-            "accessory": { "type": TYPE_THUMBNAIL, "media": { "url": image }, "description": article.title },
-        }),
-        None => text_display(None, header),
+        Some(image) => section(vec![text(header)], thumbnail(image, &article.title)),
+        None => text(header),
     };
 
     let (body, row) = body_components(article, host, code, View::Collapsed);
-    let components = vec![
-        head,
-        json!({ "type": TYPE_SEPARATOR, "spacing": 1 }),
-        body,
-        row,
-    ];
+    let components = vec![head, separator(true, 1), body, row];
     CustomCard {
         embed: None,
         buttons: Vec::new(),

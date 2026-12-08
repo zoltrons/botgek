@@ -35,6 +35,7 @@ use serenity::all::{
 use tracing::warn;
 
 use super::{everywhere, string_option};
+use crate::converters::builtin::components::{self, row, text};
 use crate::converters::builtin::render::escape_markdown;
 use crate::converters::builtin::v2::COMPONENTS_V2_FLAG;
 use crate::utils::{truncate_chars, unix_millis, unix_secs};
@@ -1961,12 +1962,8 @@ fn allowed_users(users: &[UserId]) -> Value {
     })
 }
 
-fn text(content: impl Into<String>) -> Value {
-    json!({ "type": 10, "content": content.into() })
-}
-
 fn separator(divider: bool) -> Value {
-    json!({ "type": 14, "divider": divider, "spacing": 1 })
+    components::separator(divider, 1)
 }
 
 fn gallery(urls: &[&str]) -> Value {
@@ -1974,20 +1971,18 @@ fn gallery(urls: &[&str]) -> Value {
         .iter()
         .map(|url| json!({ "media": { "url": url } }))
         .collect();
-    json!({ "type": 12, "items": items })
+    json!({ "type": components::MEDIA_GALLERY, "items": items })
 }
 
 fn container(accent: u32, children: Vec<Value>) -> Value {
-    json!({ "type": 17, "accent_color": accent, "components": children })
-}
-
-fn row(components: Vec<Value>) -> Value {
-    json!({ "type": 1, "components": components })
+    let mut container = components::container(children);
+    container["accent_color"] = json!(accent);
+    container
 }
 
 fn button(style: u8, label: &str, emoji: &str, custom_id: &str) -> Value {
     json!({
-        "type": 2,
+        "type": components::BUTTON,
         "style": style,
         "label": label,
         "emoji": { "name": emoji },

@@ -24,6 +24,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tracing::debug;
 
+use super::components::{self, row, separator, text, thumbnail};
 use super::render::{escape_markdown, format_count};
 use super::v2::COMPONENTS_V2_FLAG;
 use super::{Author, BuiltinPost, CustomCard, REQUEST_TIMEOUT, USER_AGENT, unescape_html};
@@ -143,14 +144,6 @@ const MAX_RECENT: usize = 4;
 const MAX_PROFILE_LINKS: usize = 2;
 
 // Components V2 bileşen türleri (yalnızca burada kullanılanlar).
-const TYPE_ACTION_ROW: u64 = 1;
-const TYPE_BUTTON: u64 = 2;
-const TYPE_SECTION: u64 = 9;
-const TYPE_TEXT_DISPLAY: u64 = 10;
-const TYPE_THUMBNAIL: u64 = 11;
-const TYPE_SEPARATOR: u64 = 14;
-const TYPE_CONTAINER: u64 = 17;
-const STYLE_LINK: u64 = 5;
 
 static TARGET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https://letterboxd\.com/(?:film/([a-z0-9-]+)/|([A-Za-z0-9_]+)/film/([a-z0-9-]+)/(?:([0-9]{1,6})/)?)")
@@ -1161,23 +1154,9 @@ fn current_year() -> u32 {
     year as u32
 }
 
-fn text(content: impl Into<String>) -> Value {
-    json!({ "type": TYPE_TEXT_DISPLAY, "content": content.into() })
-}
-
 /// Bağlantı butonu; ikon verilirse etiketin solunda Letterboxd ikonu durur.
 fn link_button(label: &str, url: &str, icon: Option<Emoji>) -> Value {
-    let mut button =
-        json!({ "type": TYPE_BUTTON, "style": STYLE_LINK, "label": label, "url": url });
-    if let Some(icon) = icon {
-        button["emoji"] = icon.json();
-    }
-    button
-}
-
-/// Posteri/avatarı taşıyan küçük görsel (Section aksesuarı).
-fn thumbnail(url: &str, alt: &str) -> Value {
-    json!({ "type": TYPE_THUMBNAIL, "media": { "url": url }, "description": alt })
+    components::link_button(label, url, icon.map(Emoji::json))
 }
 
 /// Posterli bölüm; poster yoksa erişilebilirlik bir bağlantı butonu olur.
@@ -1186,7 +1165,7 @@ fn section(children: Vec<Value>, poster: Option<&str>, fallback_url: &str, alt: 
         Some(url) => thumbnail(url, alt),
         None => link_button("Letterboxd", fallback_url, Some(EMOJI_LOGO)),
     };
-    json!({ "type": TYPE_SECTION, "components": children, "accessory": accessory })
+    components::section(children, accessory)
 }
 
 /// Paragraflar korunarak kısaltılır; kısaldıysa sonuna Letterboxd'a yönlendiren not eklenir.
@@ -1333,8 +1312,8 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     if let Some(tmdb) = &film.tmdb {
         buttons.push(link_button("TMDB", tmdb, None));
     }
-    components.push(json!({ "type": TYPE_SEPARATOR, "spacing": 1 }));
-    components.push(json!({ "type": TYPE_ACTION_ROW, "components": buttons }));
+    components.push(separator(true, 1));
+    components.push(row(buttons));
 
     CustomCard {
         embed: None,
@@ -1376,7 +1355,7 @@ fn review_card(review: &Review) -> CustomCard {
         &format!("{} posteri", review.film_title),
     )];
     if review.body.is_some() {
-        components.push(json!({ "type": TYPE_SEPARATOR, "spacing": 1 }));
+        components.push(separator(true, 1));
     }
     if let Some(body) = review_body(review) {
         components.push(text(body));
@@ -1453,7 +1432,7 @@ fn likes_line(review: &Review) -> Option<String> {
 
 fn review_buttons(review: &Review) -> Value {
     json!({
-        "type": TYPE_ACTION_ROW,
+        "type": components::ACTION_ROW,
         "components": [
             // İncelemesiz günlük kaydı (yalnızca izleme) inceleme diye açılmaz.
             link_button(
@@ -1673,8 +1652,8 @@ fn profile_card(profile: &Profile) -> CustomCard {
             Some(EMOJI_LISTS),
         ),
     ];
-    components.push(json!({ "type": TYPE_SEPARATOR, "spacing": 1 }));
-    components.push(json!({ "type": TYPE_ACTION_ROW, "components": buttons }));
+    components.push(separator(true, 1));
+    components.push(row(buttons));
 
     CustomCard {
         embed: None,
@@ -2051,11 +2030,11 @@ pub fn who_watched_card(
         "flags": COMPONENTS_V2_FLAG,
         "allowed_mentions": { "parse": [] },
         "components": [{
-            "type": TYPE_CONTAINER,
+            "type": components::CONTAINER,
             "accent_color": LETTERBOXD_GREEN,
             "components": [
                 section(vec![text(header)], film.poster.as_deref(), &film.url, &alt),
-                { "type": TYPE_SEPARATOR, "spacing": 1 },
+                { "type": components::SEPARATOR, "spacing": 1 },
                 text(list.trim_end()),
             ],
         }],
@@ -2297,7 +2276,7 @@ mod tests {
         card.components
             .iter()
             .chain(&card.buttons)
-            .filter(|component| component["type"] == TYPE_ACTION_ROW)
+            .filter(|component| component["type"] == components::ACTION_ROW)
             .flat_map(|row| row["components"].as_array().cloned().unwrap_or_default())
             .map(|button| {
                 button["emoji"]["name"]
@@ -2312,7 +2291,7 @@ mod tests {
         card.components
             .iter()
             .chain(&card.buttons)
-            .filter(|component| component["type"] == TYPE_ACTION_ROW)
+            .filter(|component| component["type"] == components::ACTION_ROW)
             .flat_map(|row| row["components"].as_array().cloned().unwrap_or_default())
             .map(|button| {
                 (
@@ -2451,8 +2430,11 @@ mod tests {
         let profile = parse_profile(PROFILE_HTML, &profile_target()).unwrap();
         let card = profile_card(&profile);
         assert_eq!(card.accent_color, Some(LETTERBOXD_BLUE));
-        assert_eq!(card.components[0]["type"], TYPE_SECTION);
-        assert_eq!(card.components[0]["accessory"]["type"], TYPE_THUMBNAIL);
+        assert_eq!(card.components[0]["type"], components::SECTION);
+        assert_eq!(
+            card.components[0]["accessory"]["type"],
+            components::THUMBNAIL
+        );
         let text = contents(&card);
         assert!(
             text.contains("### [hollie amanda](https://letterboxd.com/hollieamanda/)"),
@@ -2534,7 +2516,8 @@ mod tests {
         // Discord, aksesuarsız Section içeren mesajı reddeder: avatar yoksa bağlantı butonu.
         let accessory = &card.components[0]["accessory"];
         assert_eq!(
-            accessory["type"], TYPE_BUTTON,
+            accessory["type"],
+            components::BUTTON,
             "avatar yoksa buton aksesuar olmalı"
         );
         assert_eq!(accessory["url"], "https://letterboxd.com/yeniuye/");
@@ -2615,8 +2598,11 @@ mod tests {
         let film = parse_film(FILM_HTML, "https://letterboxd.com/film/parasite-2019/").unwrap();
         let card = film_card(&film, None);
         assert_eq!(card.accent_color, Some(LETTERBOXD_GREEN));
-        assert_eq!(card.components[0]["type"], TYPE_SECTION);
-        assert_eq!(card.components[0]["accessory"]["type"], TYPE_THUMBNAIL);
+        assert_eq!(card.components[0]["type"], components::SECTION);
+        assert_eq!(
+            card.components[0]["accessory"]["type"],
+            components::THUMBNAIL
+        );
         let text = contents(&card);
         assert!(
             text.contains("## [Parasite](https://letterboxd.com/film/parasite-2019/) (2019)")
@@ -2873,7 +2859,8 @@ mod tests {
             "{text}"
         );
         assert_eq!(
-            card.components[0]["type"], TYPE_SECTION,
+            card.components[0]["type"],
+            components::SECTION,
             "tek bölüm, poster yanında"
         );
         assert!(
@@ -2885,7 +2872,10 @@ mod tests {
             "{text}"
         );
         assert!(
-            !card.components.iter().any(|c| c["type"] == TYPE_ACTION_ROW),
+            !card
+                .components
+                .iter()
+                .any(|c| c["type"] == components::ACTION_ROW),
             "butonlar kartın dışında"
         );
         let urls: Vec<String> = buttons(&card).into_iter().map(|(_, url)| url).collect();

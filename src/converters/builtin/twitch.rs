@@ -8,9 +8,10 @@
 //! sayfanın genel önizlemesine düşülür.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tracing::debug;
 
+use super::components::{THUMBNAIL, link_button, row, section, separator, text, thumbnail};
 use super::render::{escape_markdown, format_count};
 use super::{
     Author, BuiltinPost, CustomCard, Media, MediaKind, REQUEST_TIMEOUT, USER_AGENT, preview,
@@ -26,15 +27,6 @@ const TWITCH_PURPLE: u32 = 0x9146FF;
 /// Kartta oynayacak en yüksek çözünürlük: 720p ~2 Mbit/s ile kısa klipler Discord'un 10 MB
 /// dosya sınırına sığar; 1080p aynı klipte ~4 kat büyüktür.
 const MAX_QUALITY: u32 = 720;
-
-// Components V2 bileşen türleri (yalnızca burada kullanılanlar).
-const TYPE_ACTION_ROW: u64 = 1;
-const TYPE_BUTTON: u64 = 2;
-const TYPE_SECTION: u64 = 9;
-const TYPE_TEXT_DISPLAY: u64 = 10;
-const TYPE_THUMBNAIL: u64 = 11;
-const TYPE_SEPARATOR: u64 = 14;
-const STYLE_LINK: u64 = 5;
 
 /// Klip bilgisi ve oynatma izni tek sorguda istenir. Kalıcı (persisted) sorgu yerine satır
 /// içi sorgu kullanılır: Twitch kalıcı sorguların özetlerini zaman zaman değiştirir.
@@ -224,14 +216,6 @@ fn https(url: Option<&String>) -> Option<&str> {
         .filter(|url| url.starts_with("https://"))
 }
 
-fn text(content: impl Into<String>) -> Value {
-    json!({ "type": TYPE_TEXT_DISPLAY, "content": content.into() })
-}
-
-fn link_button(label: &str, url: &str) -> Value {
-    json!({ "type": TYPE_BUTTON, "style": STYLE_LINK, "label": label, "url": url })
-}
-
 fn clip_post(clip: &Clip) -> Result<BuiltinPost, String> {
     let title = clip.title.trim();
     if title.is_empty() {
@@ -309,39 +293,27 @@ fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
     if !details.is_empty() {
         children.push(text(format!("-# {}", details.join(" · "))));
     }
-    let header_component = match post.author.avatar.as_deref() {
-        Some(avatar) => json!({
-            "type": TYPE_SECTION,
-            "components": children,
-            "accessory": {
-                "type": TYPE_THUMBNAIL,
-                "media": { "url": avatar },
-                "description": "Yayıncı avatarı",
-            },
-        }),
-        // Section aksesuarsız olamaz: avatar yoksa klip bağlantısı aksesuar olur.
-        None => json!({
-            "type": TYPE_SECTION,
-            "components": children,
-            "accessory": link_button("Twitch", &url),
-        }),
+    // Section aksesuarsız olamaz: avatar yoksa klip bağlantısı aksesuar olur.
+    let accessory = match post.author.avatar.as_deref() {
+        Some(avatar) => thumbnail(avatar, "Yayıncı avatarı"),
+        None => link_button("Twitch", &url, None),
     };
 
-    let mut buttons = vec![link_button("Klibi aç", &url)];
+    let mut buttons = vec![link_button("Klibi aç", &url, None)];
     if let Some(channel) = &post.author.profile_url {
-        buttons.push(link_button("Kanal", channel));
+        buttons.push(link_button("Kanal", channel, None));
     }
     if let Some(vod) = vod_url(clip) {
-        buttons.push(link_button("Yayında izle", &vod));
+        buttons.push(link_button("Yayında izle", &vod, None));
     }
 
     CustomCard {
         embed: None,
         buttons: Vec::new(),
         components: vec![
-            header_component,
-            json!({ "type": TYPE_SEPARATOR, "spacing": 1 }),
-            json!({ "type": TYPE_ACTION_ROW, "components": buttons }),
+            section(children, accessory),
+            separator(true, 1),
+            row(buttons),
         ],
         accent_color: Some(TWITCH_PURPLE),
         video_components: None,
@@ -449,7 +421,7 @@ mod tests {
             text.contains("https://www.twitch.tv/videos/1835200464?t=13h35m30s"),
             "{text}"
         );
-        assert_eq!(card.components[0]["accessory"]["type"], TYPE_THUMBNAIL);
+        assert_eq!(card.components[0]["accessory"]["type"], THUMBNAIL);
     }
 
     #[test]

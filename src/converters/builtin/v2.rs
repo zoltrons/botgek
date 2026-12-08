@@ -30,6 +30,9 @@
 use serde_json::{Value, json};
 use serenity::all::UserId;
 
+use super::components::{
+    self, CONTAINER, MEDIA_GALLERY, SECTION, SEPARATOR, TEXT_DISPLAY, THUMBNAIL, section,
+};
 use super::pager;
 use super::render::{RenderOptions, ResolvedMedia, escape_markdown, format_count};
 use super::{BuiltinPost, Impersonation};
@@ -56,12 +59,6 @@ pub const MEDIA_GALLERY_LIMIT: usize = 10;
 const MAX_CONTAINER_CHILDREN: usize = 30;
 
 // Bileşen türleri
-const TYPE_SECTION: u64 = 9;
-const TYPE_TEXT_DISPLAY: u64 = 10;
-const TYPE_THUMBNAIL: u64 = 11;
-const TYPE_MEDIA_GALLERY: u64 = 12;
-const TYPE_SEPARATOR: u64 = 14;
-const TYPE_CONTAINER: u64 = 17;
 
 /// Kartı oluşturmak için gereken tüm girdiler.
 pub struct V2Card<'a> {
@@ -94,14 +91,14 @@ fn sum_text_displays(top: &[Value], children: &[Value], measure: fn(&str) -> usi
     top.iter()
         .chain(children.iter())
         .map(|comp| {
-            if comp["type"] == TYPE_TEXT_DISPLAY {
+            if comp["type"] == TEXT_DISPLAY {
                 comp["content"].as_str().map_or(0, measure)
-            } else if comp["type"] == TYPE_SECTION {
+            } else if comp["type"] == SECTION {
                 comp["components"]
                     .as_array()
                     .map(|arr| {
                         arr.iter()
-                            .filter(|c| c["type"] == TYPE_TEXT_DISPLAY)
+                            .filter(|c| c["type"] == TEXT_DISPLAY)
                             .filter_map(|c| c["content"].as_str())
                             .map(measure)
                             .sum()
@@ -127,15 +124,15 @@ fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
     let mut displays: Vec<(usize, &mut Value)> = Vec::new();
     let mut total = 0usize;
     for comp in top.iter_mut().chain(children.iter_mut()) {
-        if comp["type"] == TYPE_TEXT_DISPLAY {
+        if comp["type"] == TEXT_DISPLAY {
             let len = comp["content"].as_str().map_or(0, |s| s.chars().count());
             total += len;
             displays.push((len, comp));
-        } else if comp["type"] == TYPE_SECTION
+        } else if comp["type"] == SECTION
             && let Some(arr) = comp["components"].as_array_mut()
         {
             for child in arr.iter_mut() {
-                if child["type"] == TYPE_TEXT_DISPLAY {
+                if child["type"] == TEXT_DISPLAY {
                     let len = child["content"].as_str().map_or(0, |s| s.chars().count());
                     total += len;
                     displays.push((len, child));
@@ -304,7 +301,7 @@ fn components_payload(card: &V2Card<'_>) -> Value {
 
     // Kart her zaman son bileşendir: kullanıcı metni (varsa) onun üstünde durur.
     let mut container = json!({
-        "type": TYPE_CONTAINER,
+        "type": CONTAINER,
         "components": children,
     });
     if let Some(color) = accent {
@@ -346,7 +343,7 @@ fn custom_children(
         .clone()
         .unwrap_or_else(|| custom.components.clone());
     let gallery = json!({
-        "type": TYPE_MEDIA_GALLERY,
+        "type": MEDIA_GALLERY,
         "items": [media_item(reference, false)],
     });
     children.insert(children.len().min(1), gallery);
@@ -716,10 +713,7 @@ fn reply_context(post: &BuiltinPost, hidden: bool) -> Vec<Value> {
         lines.extend(shown.into_iter().map(|line| format!("-# {line}")));
     }
 
-    vec![
-        text(lines.join("\n")),
-        json!({ "type": TYPE_SEPARATOR, "divider": true, "spacing": 1 }),
-    ]
+    vec![text(lines.join("\n")), components::separator(true, 1)]
 }
 
 /// Düz metin kaynaklarında (X, Bluesky, Instagram, TikTok) satır başındaki `>`, `#` ve `-#`
@@ -796,10 +790,7 @@ fn text(content: impl Into<String>) -> Value {
     } else {
         truncate_display(&content, TEXT_DISPLAY_LIMIT)
     };
-    json!({
-        "type": TYPE_TEXT_DISPLAY,
-        "content": content,
-    })
+    components::text(content)
 }
 
 /// Kartın **üst satırı** (yazar/kimlik satırı).
@@ -993,7 +984,7 @@ fn quote_component(quote: &BuiltinPost, emojis: &EmojiSettings, spoiler: bool) -
 /// İnce ayraç çizgisi + büyük dikey boşluk: alıntı bloğu kartın gövdesinden ayrı bir bölüm
 /// olarak okunur (`divider: true` çizgiyi çizer, `spacing: 2` = büyük boşluk).
 fn separator() -> Value {
-    json!({ "type": TYPE_SEPARATOR, "divider": true, "spacing": 2 })
+    components::separator(true, 2)
 }
 
 /// `Media Gallery`: video + görseller; hepsi kartın içinde.
@@ -1042,7 +1033,7 @@ fn media_gallery(card: &V2Card<'_>, skip_images: bool) -> Option<Value> {
             }
         }
     }
-    Some(json!({"type": TYPE_MEDIA_GALLERY, "id": pager::GALLERY_COMPONENT_ID, "items": items}))
+    Some(json!({"type": MEDIA_GALLERY, "id": pager::GALLERY_COMPONENT_ID, "items": items}))
 }
 
 /// Platformun verdiği alt metin (gönderi ya da alıntı zincirindeki aynı adresli medya). Discord
@@ -1065,19 +1056,10 @@ fn alt_text(post: &BuiltinPost, url: &str) -> Option<String> {
     None
 }
 
-/// Bölüm bileşeni (Section): solunda metin, sağında aksesuar (küçük görsel/thumbnail).
-fn section(components: Vec<Value>, accessory: Value) -> Value {
-    json!({
-        "type": TYPE_SECTION,
-        "components": components,
-        "accessory": accessory,
-    })
-}
-
 /// Küçük görsel aksesuarı (Thumbnail).
 fn thumbnail(url: &str, spoiler: bool) -> Value {
     json!({
-        "type": TYPE_THUMBNAIL,
+        "type": THUMBNAIL,
         "media": { "url": url },
         "spoiler": spoiler,
     })
@@ -1333,9 +1315,7 @@ fn merge_text_displays(components: &mut Vec<Value>) {
     let idx: Vec<usize> = components
         .iter()
         .enumerate()
-        .filter(|(_, c)| {
-            c["type"] == TYPE_TEXT_DISPLAY && c["content"].is_string() && !is_footer(c)
-        })
+        .filter(|(_, c)| c["type"] == TEXT_DISPLAY && c["content"].is_string() && !is_footer(c))
         .map(|(i, _)| i)
         .collect();
     if idx.len() < 2 {
@@ -1476,7 +1456,7 @@ mod tests {
             .as_array()
             .expect("bileşen listesi")
             .iter()
-            .find(|component| component["type"] == TYPE_CONTAINER)
+            .find(|component| component["type"] == CONTAINER)
             .expect("kart (container) bileşeni")
     }
 
@@ -1486,7 +1466,7 @@ mod tests {
             .as_array()
             .expect("bileşen listesi")
             .iter()
-            .filter(|component| component["type"] == TYPE_TEXT_DISPLAY)
+            .filter(|component| component["type"] == TEXT_DISPLAY)
             .map(|component| component["content"].as_str().unwrap().to_string())
             .collect()
     }
@@ -1503,7 +1483,7 @@ mod tests {
         let row = json!({"type": 1, "components": [{"type": 2, "style": 5, "label": "Aç", "url": "https://x"}]});
         post.custom_card = Some(crate::converters::builtin::CustomCard {
             embed: None,
-            components: vec![json!({"type": TYPE_TEXT_DISPLAY, "content": "kart"})],
+            components: vec![json!({"type": TEXT_DISPLAY, "content": "kart"})],
             accent_color: None,
             video_components: None,
             buttons: vec![row.clone()],
@@ -1512,7 +1492,7 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let top = payload["components"].as_array().unwrap();
-        assert_eq!(top[top.len() - 2]["type"], TYPE_CONTAINER);
+        assert_eq!(top[top.len() - 2]["type"], CONTAINER);
         assert_eq!(top[top.len() - 1], row);
     }
 
@@ -1566,9 +1546,9 @@ mod tests {
     fn sensitive_custom_card_hides_text_and_media_without_mutating_source_card() {
         let mut post = sample_post();
         let source_components = vec![json!({
-            "type": TYPE_SECTION,
-            "components": [{"type": TYPE_TEXT_DISPLAY, "content": "Spotify başlık"}],
-            "accessory": {"type": TYPE_THUMBNAIL, "media": {"url": "https://cdn/cover.jpg"}}
+            "type": SECTION,
+            "components": [{"type": TEXT_DISPLAY, "content": "Spotify başlık"}],
+            "accessory": {"type": THUMBNAIL, "media": {"url": "https://cdn/cover.jpg"}}
         })];
         post.custom_card = Some(crate::converters::builtin::CustomCard {
             embed: None,
@@ -1599,8 +1579,8 @@ mod tests {
             embed: None,
             buttons: Vec::new(),
             components: vec![
-                json!({"type": TYPE_SECTION, "components": [], "accessory": {}}),
-                json!({"type": TYPE_SEPARATOR}),
+                json!({"type": SECTION, "components": [], "accessory": {}}),
+                json!({"type": SEPARATOR}),
             ],
             accent_color: None,
             video_components: None,
@@ -1638,18 +1618,17 @@ mod tests {
             .as_array()
             .unwrap()
             .clone();
-        assert_eq!(children[0]["type"], TYPE_SECTION);
-        assert_eq!(children[1]["type"], TYPE_MEDIA_GALLERY);
-        assert_eq!(children[2]["type"], TYPE_SEPARATOR);
+        assert_eq!(children[0]["type"], SECTION);
+        assert_eq!(children[1]["type"], MEDIA_GALLERY);
+        assert_eq!(children[2]["type"], SEPARATOR);
         assert_eq!(
             gallery_urls(&payload),
             vec!["attachment://spotify-preview.mp4"]
         );
 
         // Kart video için ayrı düzen verdiyse o kullanılır; galeri ilk bileşenin altına girer.
-        post.custom_card.as_mut().unwrap().video_components = Some(vec![
-            json!({"type": TYPE_TEXT_DISPLAY, "content": "kompakt"}),
-        ]);
+        post.custom_card.as_mut().unwrap().video_components =
+            Some(vec![json!({"type": TEXT_DISPLAY, "content": "kompakt"})]);
         let payload = build_payload(&card(&post, &options, &attached, &emojis));
         let children = container(&payload)["components"]
             .as_array()
@@ -1657,11 +1636,11 @@ mod tests {
             .clone();
         assert_eq!(children.len(), 2);
         assert_eq!(children[0]["content"], "kompakt");
-        assert_eq!(children[1]["type"], TYPE_MEDIA_GALLERY);
+        assert_eq!(children[1]["type"], MEDIA_GALLERY);
         let payload = build_payload(&card(&post, &options, &remote_only, &emojis));
         assert_eq!(
             container(&payload)["components"][0]["type"],
-            TYPE_SECTION,
+            SECTION,
             "video yoksa kompakt düzen kullanılmaz"
         );
 
@@ -1677,13 +1656,13 @@ mod tests {
     fn texts(payload: &Value) -> Vec<String> {
         let mut out = Vec::new();
         for component in components(payload) {
-            if component["type"] == TYPE_TEXT_DISPLAY {
+            if component["type"] == TEXT_DISPLAY {
                 out.push(component["content"].as_str().unwrap().to_string());
-            } else if component["type"] == TYPE_SECTION
+            } else if component["type"] == SECTION
                 && let Some(arr) = component["components"].as_array()
             {
                 for c in arr {
-                    if c["type"] == TYPE_TEXT_DISPLAY {
+                    if c["type"] == TEXT_DISPLAY {
                         out.push(c["content"].as_str().unwrap().to_string());
                     }
                 }
@@ -1695,7 +1674,7 @@ mod tests {
     fn gallery_urls(payload: &Value) -> Vec<String> {
         components(payload)
             .iter()
-            .find(|component| component["type"] == TYPE_MEDIA_GALLERY)
+            .find(|component| component["type"] == MEDIA_GALLERY)
             .map(|gallery| {
                 gallery["items"]
                     .as_array()
@@ -1715,7 +1694,7 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
 
         assert_eq!(payload["flags"], COMPONENTS_V2_FLAG);
-        assert_eq!(container(&payload)["type"], TYPE_CONTAINER);
+        assert_eq!(container(&payload)["type"], CONTAINER);
         assert!(
             container(&payload).get("accent_color").is_none(),
             "sol renkli çubuk kaldırıldı: {}",
@@ -1865,11 +1844,11 @@ mod tests {
         // Kullanıcı metni kartın **dışında**, en üstte ve alıntı bloğuna (`>`) çevrilmeden durur.
         assert_eq!(top_level(&payload), vec!["şuna bak\nmükemmel".to_string()]);
         assert_eq!(
-            payload["components"][0]["type"], TYPE_TEXT_DISPLAY,
+            payload["components"][0]["type"], TEXT_DISPLAY,
             "kullanıcı metni kartın üstünde olmalı"
         );
         assert_eq!(
-            payload["components"][1]["type"], TYPE_CONTAINER,
+            payload["components"][1]["type"], CONTAINER,
             "kart kullanıcı metninin altında olmalı"
         );
         assert!(
@@ -2215,7 +2194,7 @@ mod tests {
         assert!(
             !components(&payload)
                 .iter()
-                .any(|component| component["type"] == TYPE_MEDIA_GALLERY),
+                .any(|component| component["type"] == MEDIA_GALLERY),
             "link satırı görsel yuvası/galerisi üretmemeli"
         );
     }
@@ -2596,10 +2575,7 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         let all = components(&payload);
-        let gallery = all
-            .iter()
-            .position(|c| c["type"] == TYPE_MEDIA_GALLERY)
-            .unwrap();
+        let gallery = all.iter().position(|c| c["type"] == MEDIA_GALLERY).unwrap();
         let quote = all
             .iter()
             .position(|c| {
@@ -2753,7 +2729,7 @@ mod tests {
         let descriptions = |payload: &Value| -> Vec<Value> {
             components(payload)
                 .iter()
-                .find(|c| c["type"] == TYPE_MEDIA_GALLERY)
+                .find(|c| c["type"] == MEDIA_GALLERY)
                 .unwrap()["items"]
                 .as_array()
                 .unwrap()
@@ -2841,7 +2817,7 @@ mod tests {
         assert!(gallery_urls(&payload).is_empty());
         let section = components(&payload)
             .iter()
-            .find(|component| component["type"] == TYPE_SECTION)
+            .find(|component| component["type"] == SECTION)
             .expect("alıntı bölümü");
         assert_eq!(
             section["accessory"]["media"]["url"],
@@ -2909,7 +2885,7 @@ mod tests {
         let quote_index = children
             .iter()
             .position(|component| {
-                component["type"] == TYPE_TEXT_DISPLAY
+                component["type"] == TEXT_DISPLAY
                     && component["content"]
                         .as_str()
                         .unwrap_or_default()
@@ -2918,10 +2894,7 @@ mod tests {
             .expect("alıntı bileşeni");
 
         let before = &children[quote_index - 1];
-        assert_eq!(
-            before["type"], TYPE_SEPARATOR,
-            "alıntıdan önce ayraç olmalı"
-        );
+        assert_eq!(before["type"], SEPARATOR, "alıntıdan önce ayraç olmalı");
         assert_eq!(before["divider"], true, "ayraç ince çizgi çizmeli");
         assert_eq!(before["spacing"], 2, "ayraç büyük boşluk bırakmalı");
 
@@ -2971,7 +2944,7 @@ mod tests {
         assert_eq!(
             components(&plain)
                 .iter()
-                .filter(|component| component["type"] == TYPE_SEPARATOR)
+                .filter(|component| component["type"] == SEPARATOR)
                 .count(),
             0,
             "alıntı yokken ayraç eklenmez"
@@ -3076,9 +3049,9 @@ mod tests {
         // 3. seviyedeki alıntı bir Section (type 9) olarak oluşturulmalı ve Thumbnail (type 11) accessory taşımalı:
         let sec = comps
             .iter()
-            .find(|c| c["type"] == TYPE_SECTION)
+            .find(|c| c["type"] == SECTION)
             .expect("en alttaki alıntı section olmalı");
-        assert_eq!(sec["accessory"]["type"], TYPE_THUMBNAIL);
+        assert_eq!(sec["accessory"]["type"], THUMBNAIL);
         assert_eq!(sec["accessory"]["media"]["url"], "https://cdn/bottom.jpg");
 
         // Alıntı metni Section'ın components dizisinde bulunmalı:
@@ -3087,7 +3060,7 @@ mod tests {
 
         // Görsel thumbnail'a alındığı için ayrıca büyük media_gallery eklenmemeli:
         assert!(
-            !comps.iter().any(|c| c["type"] == TYPE_MEDIA_GALLERY),
+            !comps.iter().any(|c| c["type"] == MEDIA_GALLERY),
             "tek görsel thumbnail'a taşındığından ayrı media gallery olmamalı"
         );
     }
@@ -3205,7 +3178,7 @@ mod tests {
         assert_eq!(components(&payload)[1]["content"], "||merhaba dünya||");
         let gallery = components(&payload)
             .iter()
-            .find(|component| component["type"] == TYPE_MEDIA_GALLERY)
+            .find(|component| component["type"] == MEDIA_GALLERY)
             .expect("galeri");
         assert_eq!(gallery["items"][0]["spoiler"], true);
 
@@ -3233,7 +3206,7 @@ mod tests {
         assert_eq!(components(&payload)[1]["content"], "||merhaba dünya||");
         let gallery = components(&payload)
             .iter()
-            .find(|component| component["type"] == TYPE_MEDIA_GALLERY)
+            .find(|component| component["type"] == MEDIA_GALLERY)
             .expect("galeri");
         assert_eq!(
             gallery["items"][0]["spoiler"], true,
@@ -3479,9 +3452,9 @@ mod tests {
         );
 
         let mut parts = vec![
-            json!({"type": TYPE_TEXT_DISPLAY, "content": "başlık"}),
-            json!({"type": TYPE_TEXT_DISPLAY, "content": "açıklama"}),
-            json!({"type": TYPE_TEXT_DISPLAY, "content": "-# alt bilgi"}),
+            json!({"type": TEXT_DISPLAY, "content": "başlık"}),
+            json!({"type": TEXT_DISPLAY, "content": "açıklama"}),
+            json!({"type": TEXT_DISPLAY, "content": "-# alt bilgi"}),
         ];
         apply_spoiler_to_components(&mut parts);
         assert_eq!(parts.len(), 2);

@@ -7,13 +7,13 @@
 
 use serde_json::{Value, json};
 
+use super::components::ACTION_ROW;
 use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown};
 use crate::config::Config;
 use crate::converters::parser::{Platform, parse_message};
 use crate::settings::EngineSettings;
 use crate::utils::truncate_chars;
 
-const TYPE_ACTION_ROW: u64 = 1;
 /// Yerinde güncellenen bileşenlerin `id`'leri (bkz. `miniflux::BODY_COMPONENT_ID`).
 pub const GALLERY_COMPONENT_ID: u64 = 7411;
 const PAGER_COMPONENT_ID: u64 = 7412;
@@ -58,7 +58,7 @@ pub fn pager_row(post: &BuiltinPost, page: usize) -> Option<Value> {
 fn nav_row(page: usize, pages: usize, target: impl Fn(usize) -> String, indicator: &str) -> Value {
     let button = |label: &str, id: String, disabled: bool| json!({ "type": 2, "style": 2, "label": label, "custom_id": id, "disabled": disabled });
     json!({
-        "type": TYPE_ACTION_ROW,
+        "type": ACTION_ROW,
         "components": [
             button("◀", target(page.saturating_sub(1)), page == 0),
             button(&format!("{}/{pages}", page + 1), indicator.to_string(), true),
@@ -121,7 +121,7 @@ pub fn read_more_row(post: &BuiltinPost, hidden: bool) -> Option<Value> {
     let path = reddit::compact_path(&post.url)?;
     let flag = if hidden { 's' } else { 'a' };
     Some(json!({
-        "type": TYPE_ACTION_ROW,
+        "type": ACTION_ROW,
         "components": [{
             "type": 2, "style": 2, "label": "Devamını oku",
             "custom_id": format!("{TEXT_CUSTOM_ID_PREFIX}0:{flag}:{path}"),

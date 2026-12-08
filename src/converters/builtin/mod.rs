@@ -7,6 +7,7 @@
 pub mod amazon;
 pub mod bluesky;
 pub mod cache;
+pub mod components;
 mod coordination;
 pub mod facebook;
 pub mod hepsiburada;

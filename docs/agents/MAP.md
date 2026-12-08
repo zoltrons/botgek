@@ -114,6 +114,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/transport.rs` | Discord gönderim taşıması: sınırlı yanıt, rota bekleme, kör POST yeniden denemesi yok. |
 | `src/converters/builtin/raw.rs` | Ham Discord REST: kanal mesajı, webhook, etkileşim yanıtı, multipart. |
 | `src/converters/builtin/render.rs` | Medya planı, indirme, görünürlük kararı, sayı biçimleme. |
+| `src/converters/builtin/components.rs` | Components V2 tip kodları ve ortak parçalar (`text`, `section`, `thumbnail`, `separator`, `row`, `link_button`). Kartlar tip numarasını burada alır. |
 | `src/converters/builtin/v2.rs` | Components V2 kart gövdesi (`build_payload`). (~2460) |
 | `src/converters/builtin/media.rs` | Medya indirme, dosya adı/MIME, Discord dosya sınırı, `fx_gif_url`. |
 | `src/converters/builtin/preview.rs` | Yalnızca OG kullanan beş adaptörün ortak genel önizleme sınırı. |

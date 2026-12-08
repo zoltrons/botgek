@@ -17,6 +17,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use super::components::{self, row, section, separator, text, thumbnail};
 use super::render::{escape_markdown, format_count};
 use super::{Author, BuiltinPost, CustomCard, MAX_BODY_BYTES, Media, MediaKind};
 use crate::converters::parser::{ParsedPost, Platform};
@@ -40,11 +41,6 @@ const YOUTUBE_MUSIC_EMOJI: (&str, &str) = ("youtubemusic", "1563862603413983365"
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 // Components V2 bileşen türleri (yalnızca burada kullanılanlar).
-const TYPE_ACTION_ROW: u64 = 1;
-const TYPE_SECTION: u64 = 9;
-const TYPE_TEXT_DISPLAY: u64 = 10;
-const TYPE_THUMBNAIL: u64 = 11;
-const TYPE_SEPARATOR: u64 = 14;
 
 /// Parça listesinde sayfa başına parça.
 const TRACKS_PER_PAGE: usize = 10;
@@ -403,29 +399,21 @@ fn build_card(view: &EntityView, open_url: &str) -> CustomCard {
     };
     let header = format!("### [{title}]({open_url}){subtitle_line}");
 
-    let mut section_children = vec![text_component(header)];
+    let mut section_children = vec![text(header)];
     if !view.details.is_empty() {
-        section_children.push(text_component(format!("-# {}", view.details.join(" · "))));
+        section_children.push(text(format!("-# {}", view.details.join(" · "))));
     }
 
     let accessory = match view.image.as_deref().filter(|url| url.starts_with("http")) {
-        Some(image) => json!({
-            "type": TYPE_THUMBNAIL,
-            "media": { "url": image },
-            "description": "Spotify kapak görseli",
-        }),
+        Some(image) => thumbnail(image, "Spotify kapak görseli"),
         None => link_button("Spotify", open_url, SPOTIFY_EMOJI),
     };
 
-    let mut components = vec![json!({
-        "type": TYPE_SECTION,
-        "components": section_children,
-        "accessory": accessory,
-    })];
+    let mut components = vec![section(section_children, accessory)];
     if let Some((list, pager)) =
         target_from_url(open_url).and_then(|target| track_page(view, &target.kind, &target.id, 0))
     {
-        components.push(json!({ "type": TYPE_SEPARATOR, "spacing": 1 }));
+        components.push(separator(true, 1));
         components.push(list);
         components.extend(pager);
     }
@@ -444,10 +432,10 @@ fn build_card(view: &EntityView, open_url: &str) -> CustomCard {
         ),
     ];
 
-    let button_row = json!({ "type": TYPE_ACTION_ROW, "components": buttons });
+    let button_row = row(buttons);
     let video_components =
         preview_media(view).map(|_| compact_video_components(view, open_url, button_row.clone()));
-    components.push(json!({ "type": TYPE_SEPARATOR, "spacing": 1 }));
+    components.push(separator(true, 1));
     components.push(button_row);
 
     CustomCard {
@@ -476,7 +464,7 @@ fn compact_video_components(view: &EntityView, open_url: &str, button_row: Value
     if !view.details.is_empty() {
         header.push_str(&format!("\n-# {}", view.details.join(" · ")));
     }
-    vec![text_component(header), button_row]
+    vec![text(header), button_row]
 }
 
 /// `page` sayfasının parça listesi (metin) ve birden fazla sayfa varsa sayfa butonları.
@@ -522,14 +510,14 @@ fn track_page(
         .collect();
 
     let list = json!({
-        "type": TYPE_TEXT_DISPLAY,
+        "type": components::TEXT_DISPLAY,
         "id": TRACK_LIST_COMPONENT_ID,
         "content": lines.join("\n"),
     });
     let pager = (pages > 1).then(|| {
         let target = |page: usize| format!("{PAGE_CUSTOM_ID_PREFIX}{kind}:{id}:{page}");
         json!({
-            "type": TYPE_ACTION_ROW,
+            "type": components::ACTION_ROW,
             "id": PAGER_COMPONENT_ID,
             "components": [
                 page_button("◀", &target(page.saturating_sub(1)), page == 0),
@@ -653,20 +641,9 @@ fn youtube_music_search_url(view: &EntityView) -> String {
     )
 }
 
-/// `{"type": 10, "content": ...}` — markdown destekli metin bileşeni.
-fn text_component(content: impl Into<String>) -> Value {
-    json!({ "type": TYPE_TEXT_DISPLAY, "content": content.into() })
-}
-
-/// `{"type": 2, "style": 5, ...}` — platform logolu bağlantı (link) butonu.
-fn link_button(label: &str, url: &str, (emoji_name, emoji_id): (&str, &str)) -> Value {
-    json!({
-        "type": 2,
-        "style": 5,
-        "label": label,
-        "url": url,
-        "emoji": { "name": emoji_name, "id": emoji_id },
-    })
+/// Platform logolu bağlantı butonu.
+fn link_button(label: &str, url: &str, (name, id): (&str, &str)) -> Value {
+    components::link_button(label, url, Some(json!({ "name": name, "id": id })))
 }
 
 /// Nesne alanından boş olmayan metin okur.
@@ -816,10 +793,10 @@ mod tests {
              · Rick Astley\n-# 3:33 · Çıkış 1987-11-12"
         );
         assert!(
-            !compact.iter().any(|c| c["type"] == TYPE_SECTION),
+            !compact.iter().any(|c| c["type"] == components::SECTION),
             "küçük görsel yok"
         );
-        assert_eq!(compact[1]["type"], TYPE_ACTION_ROW);
+        assert_eq!(compact[1]["type"], components::ACTION_ROW);
 
         let media = preview_media(&view).expect("önizleme + kapak → video medyası");
         assert_eq!(media.kind, MediaKind::Video);
@@ -837,8 +814,8 @@ mod tests {
         assert_eq!(card.components.len(), 3);
 
         let section = &card.components[0];
-        assert_eq!(section["type"], TYPE_SECTION);
-        assert_eq!(section["accessory"]["type"], TYPE_THUMBNAIL);
+        assert_eq!(section["type"], components::SECTION);
+        assert_eq!(section["accessory"]["type"], components::THUMBNAIL);
         assert!(
             section["components"][0]["content"]
                 .as_str()
