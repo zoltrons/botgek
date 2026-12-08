@@ -102,8 +102,12 @@ jobs:
   build-and-package:
     name: Build arm64 package
     needs: [test]
-    runs-on: ubuntu-latest
-    # Soğuk cache'te çapraz derleme (QEMU + vendored OpenSSL/SQLite + LTO) uzun sürebilir;
+    # Yerel arm64 runner + bookworm container: `cross`'un aarch64 imajı Ubuntu 16.04 (GCC 5) idi ve
+    # libwebp'in NEON kodu (`vld1q_u8_x4`, GCC 10+) derlenmiyordu. Bookworm GCC 12 ve tam hedef
+    # glibc'yi (2.36) verir; çapraz derleme ve QEMU yoktur.
+    runs-on: ubuntu-24.04-arm
+    container: rust:1.99.1-bookworm
+    # Soğuk cache'te derleme (vendored OpenSSL/SQLite + LTO) uzun sürebilir;
     # üst sınır yalnızca asılı kalan işleri keser.
     timeout-minutes: 60
     permissions:
@@ -115,11 +119,10 @@ jobs:
           # Sürüm etiketten türetilir: etiketler + tam geçmiş gerekir.
           fetch-depth: 0
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-linux-gnu
-          toolchain: 1.99.1
+      # Container root olarak çalışır, çalışma dizini runner kullanıcısınındır: `build.rs`'in
+      # `git describe`'ı "dubious ownership" ile düşmesin.
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
@@ -131,17 +134,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
           cache-on-failure: true
 
-      - name: Install build tools (cross)
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
-
       - name: Compile Release Binary
         env:
           # Sürüm künyesi ikiliye gömülür: tag'de etiket adı, dalda tam geçmişten `git describe`.
           BOTGEK_BUILD_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           BOTGEK_GIT_SHA: ${{ github.sha }}
-        run: cross build --locked --release --target aarch64-unknown-linux-gnu
+        run: cargo build --locked --release --target aarch64-unknown-linux-gnu
 
       - name: Doğrula — glibc sembol sürümleri bookworm (2.36) ile uyumlu
         env:
@@ -149,7 +147,7 @@ jobs:
           BIN: target/aarch64-unknown-linux-gnu/release/botgek
         run: |
           set -euo pipefail
-          # `readelf` mimariden bağımsızdır (çapraz derlenmiş arm ikililerini de okur); yoksa ana makinenin `objdump`'ı denenir.
+          # `readelf` (binutils, bookworm imajında var); yoksa `objdump` denenir.
           if command -v readelf >/dev/null 2>&1; then
             dump="$(readelf -W --version-info --dyn-syms "$BIN")"
           elif command -v objdump >/dev/null 2>&1; then
