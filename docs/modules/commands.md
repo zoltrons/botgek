@@ -78,8 +78,8 @@ Bileşen/modal etiketleri `custom_id`nin ilk parçasıdır (oyun durumu loga sı
 ### `/gif-yap`
 
 X gönderisindeki videoları ya da GIF'leri bot kendisi animasyonlu WebP'ye çevirip Discord'a dosya olarak yükler
-(`builtin/animated_webp.rs`; dış GIF servisi ve yedek yoktur). Kaynak, her video için 480p'ye en yakın
-`video.twimg.com` MP4'üdür (`twitter::gif_sources_for`). 10 saniyeden uzun video kesilmez, reddedilir: önce
+(`builtin/animated_webp.rs`; dış GIF servisi ve yedek yoktur). Kaynak, her video için en yüksek bit hızlı
+`video.twimg.com` MP4'üdür (`twitter::gif_sources_for`); çözünürlük korunur, kare hızı 15'e iner, WebP kalitesi 80. 10 saniyeden uzun video kesilmez, reddedilir: önce
 FxTwitter'ın bildirdiği süreye, süre yoksa demux'taki kare zamanlarına bakılır. Hedef gönderi sırayla: verilen `link`, linksiz komutta kanaldaki son 25
 mesajda bulunan en yeni X bağlantısı ya da bot kartı, mesaj komutunda hedef mesaj. Bot kartında bağlantı
 Components V2 metninde durur ve serenity modelinde tutulmadığı için mesaj REST'ten ham JSON olarak okunur.

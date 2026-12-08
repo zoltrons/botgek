@@ -140,7 +140,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/spotify_video.rs` | Spotify 30 sn MP3 ─► kapaklı MP4. |
 | `src/converters/builtin/twitch.rs` | Twitch klibi (GraphQL). |
 | `src/converters/builtin/xbox.rs` | Xbox oyun klibi (sayfa durumu, doğrudan MP4). |
-| `src/converters/builtin/animated_webp.rs` | `/gif-yap`: X MP4 ─► animasyonlu WebP (OpenH264 + libwebp, ≤10 sn, 15 fps). |
+| `src/converters/builtin/animated_webp.rs` | `/gif-yap`: X MP4 ─► animasyonlu WebP (OpenH264 + libwebp, ≤10 sn, kaynak çözünürlüğü, 15 fps, q80). |
 | `src/converters/builtin/amazon.rs` | Amazon ürün kartı: datacat vekilinin Markdown çıktısından fiyat (varsa üstü çizili + indirim), puan, stok, künye; tek temiz link butonu. Kart `shop.rs`'te. (~700) |
 | `src/converters/builtin/trendyol.rs` | Trendyol ürün kartı: datacat vekilinin Markdown çıktısından alanlar, ortak kartla (`shop::build_card`) çizilir. (~340) |
 | `src/converters/builtin/hepsiburada.rs` | Hepsiburada ürün kartı: datacat vekilinin Markdown çıktısından alanlar, ortak kartla çizilir. (~295) |

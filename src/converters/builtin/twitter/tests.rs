@@ -546,24 +546,24 @@ fn urls_and_ids() {
 }
 
 #[test]
-fn gif_command_picks_the_480p_variant() {
-    let format = |url: &str, w: Option<u32>, h: Option<u32>, bitrate: Option<u64>| FxFormat {
-        url: Some(url.into()),
-        container: Some("mp4".into()),
-        bitrate,
-        width: w,
-        height: h,
-    };
-    let formats = [
-        format("https://v/vid/1920x1080/a.mp4", None, None, None),
-        format("https://v/vid/640x360/b.mp4", None, None, None),
-        format("https://v/c.mp4", Some(480), Some(852), None),
-        format("https://v/d.mp4", None, None, Some(1)),
-    ];
-    let best = formats.iter().min_by_key(|f| gif_variant_rank(f)).unwrap();
-    assert_eq!(best.url.as_deref(), Some("https://v/c.mp4"));
-    assert_eq!(gif_variant_rank(&formats[0]), (1, 1080));
-    assert_eq!(gif_variant_rank(&formats[3]), (2, 1));
+fn gif_command_picks_the_source_quality_variant() {
+    let tweet: FxTweet = serde_json::from_value(json!({
+        "media": { "videos": [{
+            "type": "video",
+            "url": "https://video.twimg.com/v/low.mp4",
+            "duration": 8.5,
+            "formats": [
+                { "url": "https://video.twimg.com/v/480.mp4", "container": "mp4", "bitrate": 950000 },
+                { "url": "https://video.twimg.com/v/1080.mp4", "container": "mp4", "bitrate": 10368000 },
+                { "url": "https://video.twimg.com/v/pl.m3u8", "container": "m3u8" }
+            ]
+        }]},
+    }))
+    .unwrap();
+    assert_eq!(
+        gif_sources(&tweet),
+        vec![("https://video.twimg.com/v/1080.mp4".to_string(), Some(8.5))]
+    );
 }
 
 #[tokio::test]

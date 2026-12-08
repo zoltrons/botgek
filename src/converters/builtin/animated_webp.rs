@@ -4,6 +4,8 @@
 //!
 //! Format seçimi ölçüme dayanır (540×370, 61 kare): WebP ~0,8 sn / ~1 MB / ~70 MB bellek;
 //! GIF aynı sürede 9 MB, APNG 19 MB, AVIF 3 kat yavaş ve tüm çekirdekleri kullanır.
+//! Kaynak çözünürlüğü korunur (en yüksek bit hızlı sürüm); boyut ve CPU kare hızı sınırıyla
+//! dizginlenir: 10 sn 1080p yatay video q80'de 30 fps ~30 MB (Discord sınırı 20 MB), 15 fps yarısı.
 //!
 //! Değişmezler:
 //! - Çözücü kendiliğinden flush **yapmaz** (`Flush::NoFlush`): X videoları B-kare taşır;
@@ -23,14 +25,15 @@ use shiguredo_mp4::boxes::SampleEntry;
 use shiguredo_mp4::demux::{Input, Mp4FileDemuxer};
 use tokio::sync::Semaphore;
 
-/// İndirilecek kaynak MP4'ün üst sınırı. ≤10 sn, 480p'ye yakın bir klip birkaç MB'tır.
-pub const MAX_SOURCE_BYTES: u64 = 10 * 1024 * 1024;
+/// İndirilecek kaynak MP4'ün üst sınırı. ≤10 sn, 1080p (~10 Mbps) bir klip ~13 MB'tır.
+pub const MAX_SOURCE_BYTES: u64 = 25 * 1024 * 1024;
 /// Çevrilen en uzun süre; daha uzun video reddedilir.
 pub const MAX_DURATION_MS: u64 = 10_000;
 /// Kare hızı üst sınırı; fazlası atlanır (dosya boyutu ve CPU).
 const MAX_FPS: u64 = 15;
-/// libwebp kayıplı kalite (0-100) ve yöntem (0 en hızlı).
-const QUALITY: f32 = 75.0;
+/// libwebp kayıplı kalite (0-100) ve yöntem (0 en hızlı). 1080p grenli film klibinde (SSIM, 1:1
+/// kırpma) 80 kaynaktan ayırt edilemiyor; 90 boyutu 1,7 katına çıkarıyor, 60-70 greni yumuşatıyor.
+const QUALITY: f32 = 80.0;
 const METHOD: usize = 0;
 
 /// Aynı anda tek dönüşüm.

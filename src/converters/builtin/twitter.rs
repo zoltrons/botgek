@@ -33,9 +33,6 @@ static TWEET_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 });
 static URL_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"https?://[^\s<>()\[\]]+").expect("geçerli URL regex"));
-/// Varyant URL'sindeki çözünürlük: `.../vid/640x360/...`.
-static VARIANT_SIZE_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/(\d{2,5})x(\d{2,5})/").expect("geçerli çözünürlük regex"));
 
 /// Ana kaynağa tanınan süre; dolarsa hazır yedek veri kartı götürür (Fx sıcak ~0,3 sn, soğuk ~0,9 sn).
 const PRIMARY_PATIENCE: Duration = Duration::from_millis(800);
@@ -47,8 +44,6 @@ const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_millis(500);
 const ENRICH_TIMEOUT: Duration = Duration::from_millis(4_000);
 const TITLE_LIMIT: usize = 180;
 const DESCRIPTION_LIMIT: usize = 400;
-/// GIF servisi kare kare çevirir: 1080p kaynak Discord'da gömülemeyen dev dosya üretir.
-const GIF_TARGET_SHORT_SIDE: u64 = 480;
 const OWN_HOSTS: [&str; 4] = ["x.com", "twitter.com", "t.co", "twimg.com"];
 const TRAILING_PUNCTUATION: [char; 6] = ['.', ',', ';', ':', '!', '?'];
 
@@ -624,7 +619,7 @@ pub enum GifError {
     TooLong,
 }
 
-/// `/gif-yap`: tweet'in (yoksa alıntının) videolarının kaynak MP4'leri (480p'ye en yakın).
+/// `/gif-yap`: tweet'in (yoksa alıntının) videolarının kaynak MP4'leri (en yüksek bit hızı).
 /// Bot bunları kendisi animasyonlu WebP'ye çevirir (`animated_webp`).
 pub async fn gif_sources_for(client: &reqwest::Client, url: &str) -> Result<Vec<String>, GifError> {
     let id = extract_tweet_id(url).ok_or_else(|| {
@@ -660,8 +655,8 @@ fn short_enough(videos: Vec<(String, Option<f64>)>) -> Vec<String> {
         .collect()
 }
 
-/// GIF'e çevrilecek videoların kaynak mp4'leri (`video.twimg.com`): her video için 480p'ye en
-/// yakın sürüm ve saniye cinsinden süresi. Çevrilemeyen video sayılmaz: yalnızca onu taşıyan
+/// GIF'e çevrilecek videoların kaynak mp4'leri (`video.twimg.com`): her video için en yüksek
+/// bit hızlı (kaynak kalitesindeki) sürüm ve saniye cinsinden süresi. Çevrilemeyen video sayılmaz: yalnızca onu taşıyan
 /// tweet'te alıntıya bakılır.
 fn gif_sources(tweet: &FxTweet) -> Vec<(String, Option<f64>)> {
     tweet
@@ -670,30 +665,13 @@ fn gif_sources(tweet: &FxTweet) -> Vec<(String, Option<f64>)> {
         .iter()
         .filter_map(|video| {
             mp4s(video)
-                .min_by_key(|format| gif_variant_rank(format))
+                .max_by_key(|format| format.bitrate.unwrap_or(0))
                 .and_then(|format| format.url.as_deref())
                 .or(video.url.as_deref())
                 .filter(|url| super::media::is_twimg_mp4(url))
                 .map(|url| (url.to_string(), video.duration))
         })
         .collect()
-}
-
-/// Küçük sıra daha iyi: kısa kenarı 480'i aşmayan en büyük, yoksa üstündeki en küçük; boyutu
-/// bilinmeyende en düşük bit hızı.
-fn gif_variant_rank(format: &FxFormat) -> (u8, u64) {
-    let size = match (format.width, format.height) {
-        (Some(width), Some(height)) => Some((u64::from(width), u64::from(height))),
-        _ => format.url.as_deref().and_then(|url| {
-            let caps = VARIANT_SIZE_REGEX.captures(url)?;
-            Some((caps[1].parse().ok()?, caps[2].parse().ok()?))
-        }),
-    };
-    match size.map(|(width, height)| width.min(height)) {
-        Some(short) if short <= GIF_TARGET_SHORT_SIDE => (0, GIF_TARGET_SHORT_SIDE - short),
-        Some(short) => (1, short),
-        None => (2, format.bitrate.unwrap_or(u64::MAX)),
-    }
 }
 
 /// Kaynağın çevirisini uygular. Yalnızca çevrilmesi gereken dilde ve X'in kendi (Grok) çevirisi
