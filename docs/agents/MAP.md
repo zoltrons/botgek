@@ -46,7 +46,7 @@ komut işleyicisi ─► `converters::convert_now`.
 | Panel API / oturum | `src/web/mod.rs`, `src/web/auth.rs` | web.md | `.route(` | `cargo test web::` |
 | Panel arayüzü | `src/web/ui/app.js`, `index.html`, `app.css` | web.md | `resolveSettings`, `apiFetch` | `node --check`, `node --test` |
 | MCP aracı ekle | `src/mcp.rs` (`tool_definitions` + dağıtım) | MCP.md, mcp.md | `tool_definitions` | `cargo test mcp::` |
-| Metrik, sayaç, gecikme | `src/telemetry.rs` | telemetry.md | sayaç adı | `cargo test telemetry` |
+| Metrik, sayaç, gecikme | `src/telemetry.rs` | telemetry.md | `Metric` | `cargo test telemetry` |
 | Kalıcı kart kaydı (SQLite) | `src/store.rs` | store.md | `remember`, `card_for_source` | `cargo test store::` |
 | Link önizleme / SSRF güvenliği | `preview.rs`, `safe_http.rs`, `opengraph.rs` | preview.md | `safe_http` | `cargo test preview` |
 | Sürüm, derleme, CI, Docker | `build.rs`, `release.sh`, `.github/workflows/`, `Dockerfile` | OPERATIONS.md | | CI dosyası değişince elle incele |
@@ -72,7 +72,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/letterboxd_feed.rs` | Letterboxd takip akışı: RSS yoklama, hız/geri çekilme, kanala kart gönderme. |
 | `src/settings.rs` | Ayar şeması, kapsam çözümleme (global ─► sunucu ─► kanal), doğrulama, atomik yazma, göç. (~2200) |
 | `src/store.rs` | SQLite: kart ─► paylaşan kullanıcı kaydı, Letterboxd takipleri, salt okunur sorgu. (~1100) |
-| `src/telemetry.rs` | Süreç içi sayaçlar ve gecikme histogramı. (~1260) |
+| `src/telemetry.rs` | Tek `Metric` tablosu: sayaç, gecikme dağılımı, izler. (~700) |
 | `src/benchmarks.rs` | Elle çalışan çevrimdışı ölçüm. |
 | `src/proptests.rs` | Geçmiş hatalar ve örtük değişmezler için `proptest` özellik testleri. |
 | `src/logs.rs` | MCP için 512 olaylık bellek içi log halkası. |

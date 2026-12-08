@@ -191,7 +191,7 @@ async fn get_text_with_timeout(
     if !response.status().is_success() {
         request.error();
         warn!(
-            host = host.name(),
+            host = ?host,
             status = response.status().as_u16(),
             "Upstream HTTP error"
         );
@@ -836,10 +836,16 @@ static CHANNEL_WEBHOOKS: LazyLock<moka::sync::Cache<ChannelId, Option<NamedWebho
             .expire_after(WebhookExpiry)
             .eviction_listener(|_, _, cause| match cause {
                 moka::notification::RemovalCause::Expired => {
-                    crate::telemetry::cache_expired(crate::telemetry::CacheKind::Webhook);
+                    crate::telemetry::cache(
+                        crate::telemetry::CacheKind::Webhook,
+                        crate::telemetry::Cache::Expired,
+                    );
                 }
                 moka::notification::RemovalCause::Size => {
-                    crate::telemetry::cache_evict(crate::telemetry::CacheKind::Webhook);
+                    crate::telemetry::cache(
+                        crate::telemetry::CacheKind::Webhook,
+                        crate::telemetry::Cache::Evict,
+                    );
                 }
                 _ => {}
             })
@@ -1060,23 +1066,38 @@ async fn channel_webhook(
 ) -> Option<NamedWebhook> {
     if !refresh && let Some(entry) = CHANNEL_WEBHOOKS.get(&channel_id) {
         if entry.is_some() {
-            crate::telemetry::cache_hit(crate::telemetry::CacheKind::Webhook);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Webhook,
+                crate::telemetry::Cache::Hit,
+            );
         } else {
-            crate::telemetry::cache_negative_hit(crate::telemetry::CacheKind::Webhook);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Webhook,
+                crate::telemetry::Cache::NegativeHit,
+            );
         }
         return entry;
     }
     let _single_flight = coordination::lock(format!("webhook:{channel_id}")).await;
     if !refresh && let Some(entry) = CHANNEL_WEBHOOKS.get(&channel_id) {
         if entry.is_some() {
-            crate::telemetry::cache_hit(crate::telemetry::CacheKind::Webhook);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Webhook,
+                crate::telemetry::Cache::Hit,
+            );
         } else {
-            crate::telemetry::cache_negative_hit(crate::telemetry::CacheKind::Webhook);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Webhook,
+                crate::telemetry::Cache::NegativeHit,
+            );
         }
         return entry;
     }
     CHANNEL_WEBHOOKS.invalidate(&channel_id);
-    crate::telemetry::cache_miss(crate::telemetry::CacheKind::Webhook);
+    crate::telemetry::cache(
+        crate::telemetry::CacheKind::Webhook,
+        crate::telemetry::Cache::Miss,
+    );
 
     let resolve_started = std::time::Instant::now();
     let resolved = resolve_webhook(ctx, client, config, channel_id).await;
@@ -1086,12 +1107,18 @@ async fn channel_webhook(
     );
     match resolved {
         Ok(Some(webhook)) => {
-            crate::telemetry::cache_put(crate::telemetry::CacheKind::Webhook);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Webhook,
+                crate::telemetry::Cache::Put,
+            );
             CHANNEL_WEBHOOKS.insert(channel_id, Some(webhook.clone()));
             Some(webhook)
         }
         Ok(None) => {
-            crate::telemetry::cache_put(crate::telemetry::CacheKind::Webhook);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Webhook,
+                crate::telemetry::Cache::Put,
+            );
             warn!(
                 "Taklit webhook'u için token alınamadı ({}): mesaj bot adına gönderilecek",
                 channel_id
@@ -1105,7 +1132,10 @@ async fn channel_webhook(
                 channel_id, err
             );
             if matches!(err, raw::DiscordError::Rejected(_)) {
-                crate::telemetry::cache_put(crate::telemetry::CacheKind::Webhook);
+                crate::telemetry::cache(
+                    crate::telemetry::CacheKind::Webhook,
+                    crate::telemetry::Cache::Put,
+                );
                 CHANNEL_WEBHOOKS.insert(channel_id, None);
             }
             None

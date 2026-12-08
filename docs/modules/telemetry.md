@@ -2,59 +2,47 @@
 
 ## Görev
 
-Süreç içi sayaçlar ve gecikme histogramları. Panelin `/api/metrics` ucu ve MCP araçları bunları okur. Dış
+Süreç içi sayaçlar ve gecikme dağılımları. Panelin `/api/metrics` ucu ve MCP araçları bunları okur. Dış
 bir metrik sistemi yoktur.
 
 ## Dosyalar
 
 | Dosya | İçerik |
 | --- | --- |
-| `src/telemetry.rs` | Sayaçlar, histogramlar, fazlar, REST rota sınıfları. |
+| `src/telemetry.rs` | `Metric` tablosu, yardımcı kayıt fonksiyonları, dönüşüm izleri, süreç özeti. |
 | `src/benchmarks.rs` | Çevrimdışı kart üretimi karşılaştırması (`#[ignore]`). |
-| `src/converters/builtin/twitter/benchmarks.rs` | X veri süresi ölçümü (`#[ignore]`). |
 
 ## Nasıl çalışır
 
-Tasarım ilkeleri:
-
-- Yeni bağımlılık yok. Sabit kovalı histogramlar ve atomik sayaçlar yeterlidir.
-- Etiket kümesi sabittir. Kanal ya da webhook kimliği etiket olmaz, kardinalite büyümez.
-- Sıcak yolda kilit yoktur. Her gözlem birkaç atomik işlemdir. JSON görüntüsü yalnızca istenince üretilir.
+- Tek tür: `Metric` (ayrık birleşim): `Conversion(platform_key)`, `Phase(Phase)`,
+  `Rest(RouteClass, Rest)`, `Http(HttpHost)`, `Cache(CacheKind, Cache)`, `Db(DbOp)`,
+  `Gateway(GatewayEvent)`. Hepsi tek `Mutex<BTreeMap<Metric, Stat>>` içinde tutulur.
+- `Stat`: sayı, hata, bayt ve 12 kovalı gecikme dağılımı (avg/p50/p95/p99/max, kova üst sınırından
+  yaklaşık; en büyük gözlemle sınırlı).
+- Adlar varyantlardan türetilir: `Cache(Webhook, NegativeHit)` → `cache.webhook.negative_hit`. Anlık
+  görüntü ilk parçaya göre gruplanır: `{"cache": {"webhook.negative_hit": {...}}}`.
+- Kayıt: `count(metric)`, `observe(metric, elapsed, ok)`; kısa yollar `record`, `record_phase`,
+  `cache`, `db_op`, `rest`, `rest_time`, `rest_attempt`, `gateway_event`. `PhaseTimer` düşünce süreyi
+  kaydeder. `InFlight` upstream isteğini sonuçta kaydeder; sonuçsuz düşürülürse (iptal) sayılmaz.
+- Basit sayaçlar atomik kalır: `DISCORD_READY`, `CACHE_HITS`, `OVERLOADS`, `COMMAND_PANICS`,
+  `CONVERSION_QUEUE_*`.
 - Sayaçlar yeniden başlatmada sıfırlanır.
-
-Parçalar:
-
-- **Platform sayaçları:** `record(platform, ok, elapsed)`. Platform listesi `PLATFORMS` sabitidir (12 platform).
-- **Fazlar:** `Phase` enum'u: `QueueWait`, `Fetch`, `Media`, `Render`, `WebhookWait`, `WebhookResolve`,
-  `WebhookSend`, `Send`, `Delete`, `Reaction`, `Total`, `Preview`. `PhaseTimer::new(phase)` düşünce süreyi
-  kaydeder.
-- **REST:** `RouteClass` ile altı rota sınıfı. `rest_request`, `rest_attempt`, `rest_retry`,
-  `rest_rate_limit_wait` kayıtları ve belirli durum kodları (400, 401, 403, 404, 408, 429, 500, 502, 503, 504)
-  için ayrı sayaç.
-- **Kuyruk:** `CONVERSION_QUEUE_ENQUEUED`, `COMPLETED`, `SATURATED`, `DEPTH`.
-- **Diğer:** `DISCORD_READY`, `CACHE_HITS`, `OVERLOADS`, gateway olay sayacı (`GatewayEvent`: Ready, Message, Reaction, Interaction, ShardStage, MessageUpdate, MessageDelete, Other), `COMMAND_PANICS` (komut işleyicisinde yakalanan panikler).
-- **Histogram:** 12 kovalı `Histogram`, son 64 örnek için tam yüzdelik hesabı yapar.
 
 ## Değişmezler
 
-- Yeni platform eklenince `PLATFORMS` dizisinin uzunluğu ve ona bağlı sabit boyutlu diziler güncellenmeli.
-- Yeni `Phase` eklenirse `ALL`, `name` ve `PHASES` boyutu birlikte değişir.
-- Etiket olarak kullanıcıdan gelen ya da sınırsız bir değer kullanmayın.
-- Yeni `HttpHost` eklenince `ALL`, `name` ve `classify` birlikte değişir; `HOSTS` boyutu `ALL`'dan gelir.
-- Dönüşüm izi (`trace`) task-local'dır: `http_success`/`http_error` kapsam içinde çağrılırsa ize girer,
-  `tokio::spawn` edilen görevdeki istek girmez.
+- Etiket olarak kullanıcıdan gelen ya da sınırsız bir değer kullanmayın: yalnızca enum varyantları
+  (ve `Rest::Status` için gerçek HTTP durum kodu).
+- Dönüşüm izi (`trace`) task-local'dır: `tokio::spawn` edilen görevdeki istek ize girmez.
 
 ## Değiştirirken
 
-Yeni bir ölçüm noktası: `PhaseTimer` ya da `record_phase` kullanın, MCP `bot_metrics` ve `bot_diagnostics`
-çıktısına snapshot üzerinden otomatik girer. `get_text` dışında yapılan upstream istekleri
-`track_http` ile sarın (ya da `InFlight` kullanın); aksi hâlde host sayaçlarında ve izlerde
-görünmezler. `InFlight` sonucu kaydedilmeden düşürülürse (iptal) istek sayılmaz.
+Yeni ölçüm: ilgili enum'a varyant ekleyin ya da `Metric`'e yeni aile ekleyin; ad ve anlık görüntü
+otomatik gelir. Upstream istekleri `track_http` ya da `InFlight` ile sarın, aksi hâlde host sayaçlarında
+ve izlerde görünmezler.
 
 ## Testler
 
 ```sh
 cargo test --locked telemetry
 cargo test --release --locked offline_card_baseline -- --ignored --nocapture
-cargo test --locked twitter::benchmarks -- --ignored --nocapture
 ```

@@ -185,22 +185,23 @@ Varsayılanlar: `bot_logs.limit=120`, `bot_logs.min_level=info`, `db_query.limit
 
 ### Telemetri kapsamı
 
-`bot_diagnostics` bölümleri:
+`bot_diagnostics` bölümleri (anlık görüntünün üst düzey anahtarları; ad biçimi `aile.alt.olay`):
 
-- `rest`: rota sınıfı başına istek/deneme, 2xx/4xx/5xx, 429, retry, rate-limit beklemesi,
-  toplam ve deneme gecikmesi, durum kodu dağılımı, yavaş çağrılar.
-- `pipeline`: kuyruk beklemesi, veri, render, medya, webhook çözümleme/bekleme/gönderim,
-  kart gönderimi, silme ve toplam süre histogramları.
-- `http`: VxTwitter, FxTwitter, syndication, Discord, Twitter CDN, Instagram (oturum API'si dahil),
-  Reddit, Spotify, Xbox, Letterboxd, TikTok ve diğer hostlar için istek/başarı/hata/bayt/gecikme.
-  Doğrudan JSON'a çözülen yanıtların (Reddit, Instagram oturumu) baytı sayılmaz.
-- `cache`: post, source ve webhook önbellekleri için hit/miss/expired/put/evict/negative.
+- `rest`: rota sınıfı başına istek, deneme (hata = 2xx dışı), durum kodu, retry, rate-limit beklemesi,
+  toplam süre, belirsiz/zaman aşımı/yavaş/geçersiz çağrılar.
+- `phase`: kuyruk beklemesi, veri, render, medya, webhook çözümleme/bekleme/gönderim, kart gönderimi,
+  silme ve toplam süre.
+- `http`: VxTwitter, FxTwitter, Discord, Twitter CDN, Instagram, Reddit, Spotify, Xbox, Letterboxd,
+  TikTok ve diğer hostlar için sayı/hata/bayt/gecikme. Doğrudan JSON'a çözülen yanıtların baytı sayılmaz.
+- `cache`: post ve webhook önbellekleri için hit/miss/expired/put/evict/negative_hit.
 - `db`: SQLite işlem türü başına çağrı/hata/gecikme; `db_stats` ayrıca WAL/SHM boyutu verir.
-- `gateway`: olay sayıları, son olay yaşı.
+- `gateway`: olay sayıları.
+- `conversion`: platform başına dönüşüm sayı/hata/gecikme; `conversion_queue`: kuyruk sayaçları.
 - `process`: RSS/peak RSS, sanal bellek, thread, açık fd, I/O, CPU, cgroup bellek/CPU/pids.
-- `conversion`: mevcut platform başarı/hata ve kuyruk sayaçları.
 - `traces`: önbellekte olmayan son 32 veri çekiminin istek istek zaman çizelgesi (host, başlangıç,
   süre, başarı, bayt). `tokio::spawn` ile başlatılan alt görevlerin istekleri ize girmez.
+
+Henüz gözlem olmayan bölüm boş nesne döner.
 
 429 ve 2 saniyeyi aşan Discord REST çağrıları `warn` seviyesinde loglanır; böylece
 `bot_logs` ile metrikler aynı olayı gösterebilir.

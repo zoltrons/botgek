@@ -372,7 +372,7 @@ fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "section": {
                         "type": "string",
-                        "enum": ["all", "rest", "pipeline", "http", "cache", "db", "process", "gateway", "conversion", "traces"],
+                        "enum": DIAGNOSTIC_SECTIONS,
                         "default": "all"
                     }
                 },
@@ -676,34 +676,36 @@ fn db_stats() -> Value {
     })
 }
 
-/// `bot_diagnostics` bölüm filtresi. Tam anlık görüntü her çağrıda yeniden üretilir;
-/// çağrı sıklığı düşük olduğu için bu maliyet kabul edilebilir.
+/// `bot_diagnostics` bölüm filtresi: anlık görüntünün üst düzey anahtarlarından biri.
 fn diagnostics_snapshot(section: &str) -> Result<Value, String> {
-    let full = crate::telemetry::detailed_snapshot();
-    let selected = match section {
-        "all" => return Ok(full),
-        "rest" => json!({"rest": full["rest"]}),
-        "pipeline" | "phases" => json!({"phases": full["phases"]}),
-        "http" => json!({"http": full["http"]}),
-        "cache" | "caches" => json!({"caches": full["caches"]}),
-        "db" => json!({"db": full["db"]}),
-        "process" => json!({"process": full["process"]}),
-        "gateway" => json!({"gateway": full["gateway"]}),
-        "traces" => json!({"traces": full["traces"]}),
-        "conversion" => json!({
-            "cache_hits": full["cache_hits"],
-            "overloads": full["overloads"],
-            "conversion_queue": full["conversion_queue"],
-            "native_conversions": full["native_conversions"]
-        }),
-        other => {
-            return Err(format!(
-                "bilinmeyen bölüm: {other}; all/rest/pipeline/http/cache/db/process/gateway/conversion/traces"
-            ));
-        }
-    };
-    Ok(selected)
+    let mut full = crate::telemetry::snapshot();
+    if section == "all" {
+        return Ok(full);
+    }
+    if !DIAGNOSTIC_SECTIONS.contains(&section) {
+        return Err(format!(
+            "bilinmeyen bölüm: {section}; {}",
+            DIAGNOSTIC_SECTIONS.join("/")
+        ));
+    }
+    // Henüz gözlem olmayan aile anlık görüntüde yoktur.
+    let value = full.get_mut(section).map_or_else(|| json!({}), Value::take);
+    Ok(json!({ section: value }))
 }
+
+const DIAGNOSTIC_SECTIONS: [&str; 11] = [
+    "all",
+    "conversion",
+    "phase",
+    "rest",
+    "http",
+    "cache",
+    "db",
+    "gateway",
+    "conversion_queue",
+    "process",
+    "traces",
+];
 
 async fn convert_preview(state: &WebState, args: &Value) -> Result<Value, String> {
     let url = string_arg(args, "url")?;
@@ -1152,18 +1154,10 @@ mod tests {
         assert!(deleted.is_ok(), "test card should be deleted: {deleted:?}");
 
         let snapshot = crate::telemetry::snapshot();
-        let route = snapshot["rest"]["routes"]
-            .as_array()
-            .expect("rest routes")
-            .iter()
-            .find(|route| route["route"] == "channel_message")
-            .expect("channel_message route");
+        let route = &snapshot["rest"]["channel_message.attempt"];
+        let attempts = route["count"].as_u64().unwrap_or(0);
         assert!(
-            route["requests"].as_u64().unwrap_or(0) >= 1,
-            "channel_message request recorded: {route}"
-        );
-        assert!(
-            route["success"].as_u64().unwrap_or(0) >= 1,
+            attempts > route["errors"].as_u64().unwrap_or(0),
             "channel_message success recorded: {route}"
         );
         println!(

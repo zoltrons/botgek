@@ -63,10 +63,16 @@ static CACHE: LazyLock<Cache<String, Arc<BuiltinPost>>> = LazyLock::new(|| {
         .expire_after(PostExpiry)
         .eviction_listener(|_, _, cause| match cause {
             RemovalCause::Expired => {
-                crate::telemetry::cache_expired(crate::telemetry::CacheKind::Post);
+                crate::telemetry::cache(
+                    crate::telemetry::CacheKind::Post,
+                    crate::telemetry::Cache::Expired,
+                );
             }
             RemovalCause::Size => {
-                crate::telemetry::cache_evict(crate::telemetry::CacheKind::Post);
+                crate::telemetry::cache(
+                    crate::telemetry::CacheKind::Post,
+                    crate::telemetry::Cache::Evict,
+                );
             }
             _ => {}
         })
@@ -84,11 +90,17 @@ static FAILURES: LazyLock<Cache<String, String>> = LazyLock::new(|| {
 pub async fn get(key: &str) -> Option<Arc<BuiltinPost>> {
     match CACHE.get(key) {
         Some(post) => {
-            crate::telemetry::cache_hit(crate::telemetry::CacheKind::Post);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Post,
+                crate::telemetry::Cache::Hit,
+            );
             Some(post)
         }
         None => {
-            crate::telemetry::cache_miss(crate::telemetry::CacheKind::Post);
+            crate::telemetry::cache(
+                crate::telemetry::CacheKind::Post,
+                crate::telemetry::Cache::Miss,
+            );
             None
         }
     }
@@ -96,14 +108,20 @@ pub async fn get(key: &str) -> Option<Arc<BuiltinPost>> {
 
 /// Gönderiyi önbelleğe yazar; sınır aşılırsa süresi dolanlar ve en eski girdiler atılır.
 pub async fn put(key: String, post: Arc<BuiltinPost>) {
-    crate::telemetry::cache_put(crate::telemetry::CacheKind::Post);
+    crate::telemetry::cache(
+        crate::telemetry::CacheKind::Post,
+        crate::telemetry::Cache::Put,
+    );
     CACHE.insert(key, post);
 }
 
 /// Yakın zamanda başarısız olmuş anahtarın hata metnini döndürür.
 pub async fn recent_failure(key: &str) -> Option<String> {
     let reason = FAILURES.get(key)?;
-    crate::telemetry::cache_negative_hit(crate::telemetry::CacheKind::Post);
+    crate::telemetry::cache(
+        crate::telemetry::CacheKind::Post,
+        crate::telemetry::Cache::NegativeHit,
+    );
     Some(reason)
 }
 

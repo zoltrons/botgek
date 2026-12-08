@@ -235,14 +235,12 @@ pub(super) async fn download_with(
     max_bytes: u64,
     headers: &[(&str, String)],
 ) -> Option<MediaFile> {
-    use crate::telemetry::{self, HttpHost};
-    let host = HttpHost::classify(url);
-    telemetry::http_request(host);
-    let started = std::time::Instant::now();
+    use crate::telemetry::{HttpHost, InFlight};
+    let request = InFlight::start(HttpHost::classify(url));
     let result = download_inner(url, max_bytes, headers).await;
     match &result {
-        Some(file) => telemetry::http_success(host, started.elapsed(), file.bytes.len()),
-        None => telemetry::http_error(host, started.elapsed()),
+        Some(file) => request.success(file.bytes.len()),
+        None => request.error(),
     }
     result
 }
