@@ -47,6 +47,7 @@ handler ─► converters::enqueue_message ─► kuyruk (32) ─► builtin::ha
 | Twitch | [twitch.md](platforms/twitch.md) | `twitch.rs` |
 | Xbox | [xbox.md](platforms/xbox.md) | `xbox.rs` |
 | Pixiv | [pixiv.md](platforms/pixiv.md) | `pixiv.rs` |
+| ArtStation | [artstation.md](platforms/artstation.md) | `artstation.rs` |
 | Tumblr | [tumblr.md](platforms/tumblr.md) | `tumblr.rs` |
 | Facebook | [facebook.md](platforms/facebook.md) | `facebook.rs` |
 | YouTube | [youtube.md](platforms/youtube.md) | `youtube.rs` |

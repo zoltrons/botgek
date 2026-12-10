@@ -219,18 +219,9 @@ pub async fn download_video(
 /// URL'deki medyayı indirir. Boyut `max_bytes`'ı aşarsa ya da içerik medya değilse
 /// (HTML hata sayfası vb.) `None` döner; böylece mesaj gönderimi bozulmaz.
 pub async fn download(url: &str, max_bytes: u64) -> Option<MediaFile> {
-    download_with(url, max_bytes, &[]).await
-}
-
-/// [`download`] ile aynı; her istekte ek başlıklar gönderir (ör. Pixiv Referer'ı).
-pub(super) async fn download_with(
-    url: &str,
-    max_bytes: u64,
-    headers: &[(&str, String)],
-) -> Option<MediaFile> {
     use crate::telemetry::{HttpHost, InFlight};
     let request = InFlight::start(HttpHost::classify(url));
-    let result = download_inner(url, max_bytes, headers).await;
+    let result = download_inner(url, max_bytes).await;
     match &result {
         Some(file) => request.success(file.bytes.len()),
         None => request.error(),
@@ -242,19 +233,14 @@ pub(super) async fn download_with(
 /// Discord'a yüklenir: istek bu yüzden ortak istemciyle değil, yalnızca herkese açık IP'lere
 /// sabitlenen ve her yönlendirmeyi doğrulayan [`super::safe_http::public_get`] ile atılır.
 /// Aksi hâlde bir alan adı ya da yönlendirme sunucunun iç ağındaki bir adresi okutabilirdi.
-async fn download_inner(
-    url: &str,
-    max_bytes: u64,
-    headers: &[(&str, String)],
-) -> Option<MediaFile> {
+async fn download_inner(url: &str, max_bytes: u64) -> Option<MediaFile> {
     if !url.starts_with("https://") {
         return None;
     }
 
-    let (_, response) =
-        super::safe_http::public_get_with(&download_url(url), MEDIA_TIMEOUT, USER_AGENT, headers)
-            .await
-            .ok()?;
+    let (_, response) = super::safe_http::public_get(&download_url(url), MEDIA_TIMEOUT, USER_AGENT)
+        .await
+        .ok()?;
     if let Some(len) = response.content_length()
         && len > max_bytes
     {

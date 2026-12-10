@@ -282,39 +282,20 @@ pub async fn resolve_media(
 ) -> ResolvedMedia {
     let mut resolved = direct_media(plan);
     attach_card_files(post, &mut resolved);
-    let pixiv = post.platform == crate::converters::parser::Platform::Pixiv;
-    let video_url = plan
+    let Some(video_url) = plan
         .video
         .as_ref()
-        .filter(|_| options.video_requires_download);
-    if !pixiv && video_url.is_none() {
+        .filter(|_| options.video_requires_download)
+    else {
         return resolved;
-    }
-    let reserve = if pixiv {
-        PIXIV_IMAGE_LIMIT * super::pixiv::MAX_PAGES as u64
-    } else {
-        options.max_video_bytes()
-    }
-    .div_ceil(1024 * 1024) as u32;
+    };
+    let reserve = options.max_video_bytes().div_ceil(1024 * 1024) as u32;
     resolved.memory_slot = MEDIA_SLOTS
         .clone()
         .try_acquire_many_owned(reserve)
         .ok()
         .map(Arc::new);
-    if pixiv {
-        if resolved.memory_slot.is_some() {
-            attach_pixiv_images(post, &mut resolved).await;
-        } else {
-            for url in &mut resolved.images {
-                if let Some(mirror) = super::pixiv::mirror(url) {
-                    *url = mirror;
-                }
-            }
-        }
-    }
-    if let Some(video_url) = video_url {
-        attach_video(client, post, video_url, options, &mut resolved).await;
-    }
+    attach_video(client, post, video_url, options, &mut resolved).await;
     if resolved.attachments.is_empty() {
         resolved.memory_slot = None;
     }
@@ -437,44 +418,6 @@ pub fn direct_media(plan: &MediaPlan) -> ResolvedMedia {
 /// bağlantısı kullanılır (kartta animasyonlu görsel gibi oynar), yoksa orijinal bağlantı korunur.
 pub fn remote_gif_url(url: &str) -> String {
     media::gif_convert_url(url).unwrap_or_else(|| url.to_string())
-}
-
-/// Tek Pixiv görseli için indirme sınırı. Discord sınırı ek başınadır; bu değer belleği korur.
-const PIXIV_IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
-
-/// Pixiv görselleri yalnızca Pixiv Referer'ıyla verilir ve Discord bu başlığı gönderemez;
-/// Referer istemeyen ayna da önbelleğinde olmayan görseli Discord'un bekleme süresinden geç
-/// verir. Görseller bu yüzden paralel indirilip mesaja ek olarak konur. Bütçe içinde
-/// indirilemeyen görsel aynadan gösterilir.
-async fn attach_pixiv_images(post: &BuiltinPost, resolved: &mut ResolvedMedia) {
-    let deadline = tokio::time::Instant::now() + VIDEO_MERGE_BUDGET;
-    let handles: Vec<_> = resolved
-        .images
-        .iter()
-        .map(|url| {
-            let url = url.clone();
-            tokio::spawn(async move {
-                let headers = super::pixiv::image_headers(&url)?;
-                media::download_with(&url, PIXIV_IMAGE_LIMIT, &headers).await
-            })
-        })
-        .collect();
-    let urls = std::mem::take(&mut resolved.images);
-    for (url, handle) in urls.into_iter().zip(handles) {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if let Some(file) = within(remaining, handle).await {
-            let name = attachment_name(&file.filename, post.sensitive);
-            resolved
-                .attachments
-                .push(media::to_attachment(file, post.sensitive));
-            resolved.images.push(format!("attachment://{name}"));
-        } else {
-            debug!("Pixiv görseli indirilemedi, aynadan gösteriliyor: {url}");
-            resolved
-                .images
-                .push(super::pixiv::mirror(&url).unwrap_or(url));
-        }
-    }
 }
 
 /// Bir indirme görevini **süre bütçesi** içinde bekler. Bütçe dolarsa görev iptal edilir
@@ -889,55 +832,5 @@ mod tests {
             image: image.map(str::to_string),
             site_name: Some("example.com".to_string()),
         }
-    }
-
-    #[tokio::test]
-    async fn pixiv_images_that_cannot_be_downloaded_fall_back_to_the_mirror() {
-        let mut post = sample_post();
-        post.platform = Platform::Pixiv;
-        // Pixiv görseli olmayan adres indirilmez; aynası da olmadığı için olduğu gibi kalır.
-        let mut resolved = ResolvedMedia {
-            images: vec![
-                "https://i.pximg.net/img-master/a b.jpg".to_string(),
-                "https://cdn.example/x.jpg".to_string(),
-            ],
-            ..ResolvedMedia::default()
-        };
-        attach_pixiv_images(&post, &mut resolved).await;
-        assert!(resolved.attachments.is_empty());
-        assert_eq!(
-            resolved.images,
-            [
-                "https://i.pximg.net/img-master/a b.jpg",
-                "https://cdn.example/x.jpg"
-            ]
-        );
-    }
-
-    #[tokio::test]
-    #[ignore = "requires live Pixiv access; run explicitly"]
-    async fn live_pixiv_images_are_attached() {
-        let mut post = sample_post();
-        post.platform = Platform::Pixiv;
-        let mut resolved = ResolvedMedia {
-            images: (0..4)
-                .map(|page| {
-                    format!(
-                        "https://i.pximg.net/img-master/img/2026/10/24/00/01/14/151194171_p{page}_master1200.jpg"
-                    )
-                })
-                .collect(),
-            ..ResolvedMedia::default()
-        };
-        let started = std::time::Instant::now();
-        attach_pixiv_images(&post, &mut resolved).await;
-        println!("{:?} {:?}", started.elapsed(), resolved.images);
-        assert_eq!(resolved.attachments.len(), 4);
-        assert!(
-            resolved
-                .images
-                .iter()
-                .all(|url| url.starts_with("attachment://"))
-        );
     }
 }

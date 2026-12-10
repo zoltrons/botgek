@@ -29,12 +29,10 @@ Gönderide medya yoksa alıntının medyası kullanılır. Medyasız gönderide 
 
 Varsayılan olarak hiçbir medya indirilmez. Görseller ve GIF'ler CDN bağlantısıyla kartta gösterilir
 (`direct_media`). İndirme yalnızca şunlar için zorunludur (`video_requires_download`): Reddit ve Spotify
-(TikTok videosu fxTikTok adresiyle, Twitch klibi imzalı CDN adresiyle uzaktan oynar). Bunun yanında Pixiv görselleri `Referer` gerektirdiği için indirilip eklenir, indirilemezse
-aynadan gösterilir. Facebook'un imzalı MP4'ü de dosya olarak eklenir.
+(TikTok videosu fxTikTok adresiyle, Twitch klibi imzalı CDN adresiyle uzaktan oynar). Görseller hiçbir platformda indirilip yeniden yüklenmez. Facebook'un imzalı MP4'ü de dosya olarak eklenir.
 
 `resolve_media` indirmeleri bütçeyle paralel yürütür. Kartlar bellekte toplam 100 MiB'lik bütçeyi paylaşır
-(`MEDIA_BUDGET_MIB`); yer yoksa kart beklemeden uzak bağlantıya düşer. Tek Pixiv görseli en çok
-`PIXIV_IMAGE_LIMIT` (5 MiB) olabilir. Bütçe dolarsa video kartta uzak bağlantıyla oynar
+(`MEDIA_BUDGET_MIB`); yer yoksa kart beklemeden uzak bağlantıya düşer. Bütçe dolarsa video kartta uzak bağlantıyla oynar
 ya da hiç gösterilmez (platforma göre). İndirilen dosyalar `attachment://ad` ile Media Gallery'ye bağlanır.
 Spoiler dosyaları `SPOILER_` önekiyle yüklenir ve referans adı eşleşmelidir.
 
@@ -115,5 +113,4 @@ kart üst düzeyde en çok `MAX_CONTAINER_CHILDREN` (30) çocuk taşır. Metin s
 
 ## Testler
 
-`cargo test --locked render`, `cargo test --locked v2`, `cargo test --locked media`. Pixiv canlı testi
-`live_pixiv_images_are_attached` `#[ignore]` işaretlidir.
+`cargo test --locked render`, `cargo test --locked v2`, `cargo test --locked media`.

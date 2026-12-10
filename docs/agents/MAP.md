@@ -150,6 +150,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/shop.rs` | Mağaza ürün kartı (Amazon/Trendyol/Hepsiburada ortak): `Product`, v1 embed kartı, tutar yardımcıları. (~295) |
 | `src/converters/builtin/zipline.rs` | Botun ürettiği videoları Zipline'a yükler (Discord eki yerine). |
 | `src/converters/builtin/pixiv.rs` | Pixiv eseri. |
+| `src/converters/builtin/artstation.rs` | ArtStation eseri: proje JSON'u datacat vekilinden, görseller `4k` CDN bağlantısıyla. |
 | `src/converters/builtin/tumblr.rs` | Tumblr (fxtumblr renderer + OG yedeği). |
 | `src/converters/builtin/facebook.rs` | Facebook gönderi/video/reel. |
 | `src/converters/builtin/youtube.rs` | YouTube topluluk gönderisi; 5 dk ve altı video (`COBALT_URL` ─► Zipline). |
@@ -185,7 +186,7 @@ Bunlardan birine dokunan hepsine bakar:
 | Terim | Anlam |
 | --- | --- |
 | Kart | Botun gönderdiği Components V2 mesajı; mağaza ürün kartı klasik embed'dir (`shop.rs`). |
-| `Platform` | Desteklenen 18 kaynak (`parser.rs`). Anahtarı küçük harf dize: `platform_key`. |
+| `Platform` | Desteklenen 19 kaynak (`parser.rs`). Anahtarı küçük harf dize: `platform_key`. |
 | `ParsedPost` | Ayrıştırılmış bağlantı: platform, kanonik URL, spoiler, kullanıcı yorumu. |
 | `BuiltinPost` | Platformdan bağımsız çekilmiş gönderi verisi (`builtin/model.rs`). |
 | `EngineSettings` / `GuildSettings` | Bir mesaj için çözümlenmiş etkin ayar. |

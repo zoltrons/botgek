@@ -6,6 +6,7 @@
 
 pub mod amazon;
 pub mod animated_webp;
+pub mod artstation;
 pub mod bluesky;
 pub mod cache;
 pub mod components;
@@ -122,6 +123,7 @@ pub fn platform_key(platform: Platform) -> &'static str {
         Platform::Trendyol => "trendyol",
         Platform::Hepsiburada => "hepsiburada",
         Platform::Steam => "steam",
+        Platform::ArtStation => "artstation",
     }
 }
 
@@ -301,6 +303,7 @@ pub async fn fetch(
             Platform::Trendyol => trendyol::fetch(client, parsed).await,
             Platform::Hepsiburada => hepsiburada::fetch(client, parsed).await,
             Platform::Steam => steam::fetch(client, parsed).await,
+            Platform::ArtStation => artstation::fetch(client, parsed).await,
             Platform::Facebook => facebook::fetch(client, parsed).await,
             Platform::YouTube => youtube::fetch(client, parsed, config.cobalt_url.as_ref()).await,
         }

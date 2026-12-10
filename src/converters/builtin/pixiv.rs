@@ -3,11 +3,12 @@
 //! izlenme/yorum sayıları ve çok sayfalı eserlerin tüm sayfaları (`/pages`) alınır.
 //!
 //! `i.pximg.net` yalnızca Pixiv'in `Referer`'ı ile görsel verir ve Discord'un medya vekili bu
-//! başlığı gönderemez. Görseller bu yüzden gönderimde [`image_headers`] ile indirilip mesaja
-//! ek olarak konur (bkz. `render::resolve_media`). İndirilemeyen görsel aynı yolu sunan
-//! `i.pixiv.re` aynasından gösterilir; ayna önbelleğinde olmayan görseli birkaç saniyede verdiği
-//! için Discord'da kırık kalabildiğinden yalnızca yedektir. Uç nokta belgelenmemiştir: okunamazsa
-//! sayfanın genel önizlemesine düşülür.
+//! başlığı gönderemez. Görseller indirilmez; aynı yolu `Referer` istemeden sunan `i.pixiv.re`
+//! aynasının bağlantısıyla gömülür. Uç nokta belgelenmemiştir: okunamazsa sayfanın genel
+//! önizlemesine düşülür.
+//!
+//! shortcut: ayna önbelleğinde olmayan görseli birkaç saniyede verir, Discord ilk gösterimde
+//! kırık çizebilir; sık olursa başka bir ayna ya da kendi vekilimiz gerekir.
 
 use serde::Deserialize;
 use tracing::debug;
@@ -20,8 +21,6 @@ const PIXIV: &str = "https://www.pixiv.net";
 const PXIMG: &str = "https://i.pximg.net/";
 /// `Referer` istemeyen görsel aynası (pixiv.cat); yol `i.pximg.net` ile aynıdır.
 const IMAGE_MIRROR: &str = "https://i.pixiv.re/";
-/// Kartta en fazla gösterilecek sayfa (Discord medya galerisi sınırı).
-pub(super) const MAX_PAGES: usize = 10;
 /// Açıklamanın altında gösterilecek en fazla etiket.
 const MAX_TAGS: usize = 6;
 
@@ -146,20 +145,14 @@ fn pximg_path(url: &str) -> Option<&str> {
     safe.then_some(path)
 }
 
-/// `i.pximg.net` adresinin ayna karşılığı (indirilemeyen görselin yedeği).
-pub fn mirror(url: &str) -> Option<String> {
+/// `i.pximg.net` adresinin `Referer` istemeyen ayna karşılığı.
+fn mirror(url: &str) -> Option<String> {
     pximg_path(url).map(|path| format!("{IMAGE_MIRROR}{path}"))
-}
-
-/// Pixiv görselini indirmek için gereken başlıklar; Pixiv görseli değilse `None`.
-pub fn image_headers(url: &str) -> Option<Vec<(&'static str, String)>> {
-    pximg_path(url)?;
-    Some(vec![("referer", format!("{PIXIV}/"))])
 }
 
 /// Açıklama HTML'idir: satır sonları korunur, `jump.php` yönlendirmeleri hedef adrese açılır,
 /// kalan etiketler atılır.
-fn comment_text(html: &str) -> String {
+pub(super) fn comment_text(html: &str) -> String {
     static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"(?is)<a\s[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#).expect("geçerli regex")
     });
@@ -214,10 +207,7 @@ fn image(url: &Urls, width: Option<u32>, height: Option<u32>) -> Option<Media> {
     Some(Media {
         alt: None,
         kind: MediaKind::Image,
-        url: url
-            .regular
-            .clone()
-            .filter(|url| pximg_path(url).is_some())?,
+        url: mirror(url.regular.as_deref()?)?,
         poster: None,
         width,
         height,
@@ -288,7 +278,6 @@ fn illust_post(illust: &Illust, pages: &[Page]) -> Result<BuiltinPost, String> {
     post.media = pages
         .iter()
         .filter_map(|page| image(&page.urls, page.width, page.height))
-        .take(MAX_PAGES)
         .collect();
     if post.media.is_empty()
         && let Some(first) = image(&illust.urls, illust.width, illust.height)
@@ -337,22 +326,17 @@ mod tests {
     }
 
     #[test]
-    fn only_pximg_images_get_the_referer_and_the_mirror_fallback() {
+    fn only_pximg_images_get_the_mirror() {
         let url = "https://i.pximg.net/img-master/img/2026/1_p0_master1200.jpg";
         assert_eq!(
             mirror(url).as_deref(),
             Some("https://i.pixiv.re/img-master/img/2026/1_p0_master1200.jpg")
-        );
-        assert_eq!(
-            image_headers(url),
-            Some(vec![("referer", "https://www.pixiv.net/".to_string())])
         );
         for foreign in [
             "https://evil.example/a.jpg",
             "https://i.pximg.net/a.jpg?x=1",
         ] {
             assert_eq!(mirror(foreign), None);
-            assert_eq!(image_headers(foreign), None);
         }
     }
 
@@ -399,7 +383,7 @@ mod tests {
         );
         assert!(!post.sensitive);
         assert_eq!(post.media.len(), 2);
-        assert!(post.media[1].url.starts_with("https://i.pximg.net/"));
+        assert!(post.media[1].url.starts_with("https://i.pixiv.re/"));
         assert!(post.media[1].url.ends_with("_p1_master1200.jpg"));
     }
 

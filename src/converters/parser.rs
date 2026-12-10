@@ -21,6 +21,7 @@ pub enum Platform {
     Trendyol,
     Hepsiburada,
     Steam,
+    ArtStation,
 }
 
 impl Platform {
@@ -44,6 +45,7 @@ impl Platform {
             Platform::Trendyol => "Trendyol",
             Platform::Hepsiburada => "Hepsiburada",
             Platform::Steam => "Steam",
+            Platform::ArtStation => "ArtStation",
         }
     }
 }
@@ -126,6 +128,10 @@ static XBOX_CLIP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 static PIXIV_ARTWORK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/[0-9]+[^\s|<>()]*")
         .expect("geçerli Pixiv regex")
+});
+static ARTSTATION_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)https?://(?:(?:www\.)?artstation\.com/artwork|[A-Za-z0-9_-]+\.artstation\.com/projects)/([A-Za-z0-9]+)[^\s|<>()]*")
+        .expect("geçerli ArtStation regex")
 });
 static TUMBLR_POST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.)?(?:[A-Za-z0-9-]+\.tumblr\.com/post/[0-9]+|tumblr\.com/(?:[^/\s|<>]+/post/[0-9]+|[^/\s|<>]+/[0-9]+))[^\s|<>()]*")
@@ -404,6 +410,7 @@ const BIT_AMAZON: u32 = 1 << 14;
 const BIT_TRENDYOL: u32 = 1 << 15;
 const BIT_HEPSIBURADA: u32 = 1 << 16;
 const BIT_STEAM: u32 = 1 << 17;
+const BIT_ARTSTATION: u32 = 1 << 18;
 
 /// Tek geçişte mesajdaki tüm `http(s)://` bağlantılarının alan adlarını ayırma yapmadan tarar
 /// ve yalnızca eşleşebilecek platformların bit maskesini döndürür.
@@ -476,6 +483,8 @@ fn candidate_platform_mask(raw: &str) -> u32 {
             mask |= BIT_XBOX;
         } else if host == b"pixiv.net" || host.ends_with(b".pixiv.net") {
             mask |= BIT_PIXIV;
+        } else if host == b"artstation.com" || host.ends_with(b".artstation.com") {
+            mask |= BIT_ARTSTATION;
         } else if host == b"tumblr.com" || host.ends_with(b".tumblr.com") {
             mask |= BIT_TUMBLR;
         } else if host == b"facebook.com" || host.ends_with(b".facebook.com") {
@@ -544,6 +553,7 @@ pub fn parse_message(raw_content: &str) -> Option<ParsedPost> {
         (BIT_TRENDYOL, parse_trendyol),
         (BIT_HEPSIBURADA, parse_hepsiburada),
         (BIT_STEAM, parse_steam),
+        (BIT_ARTSTATION, parse_artstation),
     ];
 
     for &(bit, parse) in parsers {
@@ -802,6 +812,21 @@ fn canonical_path_url(raw: &str, host: &str) -> Option<String> {
     let parsed = url::Url::parse(raw).ok()?;
     let path = parsed.path().trim_end_matches('/');
     (!path.is_empty()).then(|| format!("https://{host}{path}"))
+}
+
+/// `artstation.com/artwork/{hash}` ve `{kullanıcı}.artstation.com/projects/{hash}` → kanonik eser adresi.
+fn parse_artstation(raw_content: &str) -> Option<ParsedPost> {
+    match_url(
+        raw_content,
+        Platform::ArtStation,
+        &ARTSTATION_REGEX,
+        |caps| {
+            Some(format!(
+                "https://www.artstation.com/artwork/{}",
+                caps.get(1)?.as_str()
+            ))
+        },
+    )
 }
 
 fn parse_pixiv(raw_content: &str) -> Option<ParsedPost> {
@@ -1511,6 +1536,16 @@ mod tests {
                 "||https://www.pixiv.net/en/artworks/12345||",
                 Platform::Pixiv,
                 "https://www.pixiv.net/en/artworks/12345",
+            ),
+            (
+                "bak https://www.artstation.com/artwork/41aq9k?x=1",
+                Platform::ArtStation,
+                "https://www.artstation.com/artwork/41aq9k",
+            ),
+            (
+                "https://dardostudios.artstation.com/projects/41aq9k",
+                Platform::ArtStation,
+                "https://www.artstation.com/artwork/41aq9k",
             ),
             (
                 "not https://artist.tumblr.com/post/987654321?x=1",

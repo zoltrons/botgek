@@ -31,12 +31,13 @@ pub enum Module {
     Trendyol,
     Hepsiburada,
     Steam,
+    ArtStation,
     #[serde(rename = "ai_chat")]
     AiChat,
 }
 
 impl Module {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Twitter,
         Self::TikTok,
         Self::Instagram,
@@ -55,6 +56,7 @@ impl Module {
         Self::Trendyol,
         Self::Hepsiburada,
         Self::Steam,
+        Self::ArtStation,
         Self::AiChat,
     ];
 }
@@ -80,6 +82,7 @@ impl From<Platform> for Module {
             Platform::Trendyol => Self::Trendyol,
             Platform::Hepsiburada => Self::Hepsiburada,
             Platform::Steam => Self::Steam,
+            Platform::ArtStation => Self::ArtStation,
         }
     }
 }

@@ -20,6 +20,7 @@ Discord'da paylaşılan sosyal medya bağlantılarını Components V2 kartların
 | Twitch | Klip |
 | Xbox | Oyun klibi |
 | Pixiv | Çizim |
+| ArtStation | Eser: tüm görseller doğrudan bağlantıyla |
 | Tumblr | Gönderi |
 | Facebook | Gönderi, video, reel |
 | YouTube | Topluluk gönderisi |
