@@ -122,7 +122,7 @@ X verisi **her zaman FxTwitter'dan** çekilir; kart gönderimi veya webhook takl
 - Pixiv eserleri sitenin web istemcisinin `/ajax/illust/{id}` ve `/pages` uç noktalarından okunur:
   başlık, açıklama, etiketler, sanatçı, tarih, beğeni/yer imi/izlenme/yorum ve tüm sayfalar; R-18
   eserler hassas işaretlenir. `i.pximg.net` Pixiv `Referer`'ı olmadan 403 verdiği için görseller aynı
-  yolu sunan `i.pixiv.re` aynasından gösterilir.
+  yolu sunan phixiv vekilinden (`phixiv.net/i/`) gösterilir.
 - YouTube topluluk gönderileri gönderi sayfasının (`hl=en`) `ytInitialData` nesnesindeki
   `backstagePostRenderer`'dan okunur: kanal, bağlantıları korunmuş metin, tam beğeni sayısı, görsel(ler),
   paylaşılan video ve anket. YouTube yalnızca göreli tarih verdiği için kart zamanı yaklaşıktır.

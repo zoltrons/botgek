@@ -3,12 +3,15 @@
 //! izlenme/yorum sayıları ve çok sayfalı eserlerin tüm sayfaları (`/pages`) alınır.
 //!
 //! `i.pximg.net` yalnızca Pixiv'in `Referer`'ı ile görsel verir ve Discord'un medya vekili bu
-//! başlığı gönderemez. Görseller indirilmez; aynı yolu `Referer` istemeden sunan `i.pixiv.re`
-//! aynasının bağlantısıyla gömülür. Uç nokta belgelenmemiştir: okunamazsa sayfanın genel
+//! başlığı gönderemez. Görseller indirilmez; aynı yolu `Referer` istemeden sunan phixiv
+//! vekilinin (`phixiv.net/i/`) bağlantısıyla gömülür. Uç nokta belgelenmemiştir: okunamazsa sayfanın genel
 //! önizlemesine düşülür.
 //!
-//! shortcut: ayna önbelleğinde olmayan görseli birkaç saniyede verir, Discord ilk gösterimde
-//! kırık çizebilir; sık olursa başka bir ayna ya da kendi vekilimiz gerekir.
+//! `i.pixiv.re` aynası önbelleğinde olmayan görseli 15–25 sn'de verdiği için Discord'da kırık
+//! kalıyordu; phixiv aynı görseli soğukken ~1 sn'de verir (2026-12 ölçümü).
+//!
+//! shortcut: tek bir üçüncü taraf vekile bağlı; phixiv düşerse görseller kırılır, o zaman
+//! kendi vekilimiz (ör. datacat'e Referer'lı görsel yolu) gerekir.
 
 use serde::Deserialize;
 use tracing::debug;
@@ -19,8 +22,8 @@ use crate::converters::parser::{ParsedPost, Platform};
 
 const PIXIV: &str = "https://www.pixiv.net";
 const PXIMG: &str = "https://i.pximg.net/";
-/// `Referer` istemeyen görsel aynası (pixiv.cat); yol `i.pximg.net` ile aynıdır.
-const IMAGE_MIRROR: &str = "https://i.pixiv.re/";
+/// `Referer` istemeyen görsel vekili (phixiv); yol `i.pximg.net` ile aynıdır.
+const IMAGE_MIRROR: &str = "https://phixiv.net/i/";
 /// Açıklamanın altında gösterilecek en fazla etiket.
 const MAX_TAGS: usize = 6;
 
@@ -330,7 +333,7 @@ mod tests {
         let url = "https://i.pximg.net/img-master/img/2026/1_p0_master1200.jpg";
         assert_eq!(
             mirror(url).as_deref(),
-            Some("https://i.pixiv.re/img-master/img/2026/1_p0_master1200.jpg")
+            Some("https://phixiv.net/i/img-master/img/2026/1_p0_master1200.jpg")
         );
         for foreign in [
             "https://evil.example/a.jpg",
@@ -383,7 +386,7 @@ mod tests {
         );
         assert!(!post.sensitive);
         assert_eq!(post.media.len(), 2);
-        assert!(post.media[1].url.starts_with("https://i.pixiv.re/"));
+        assert!(post.media[1].url.starts_with("https://phixiv.net/i/"));
         assert!(post.media[1].url.ends_with("_p1_master1200.jpg"));
     }
 
