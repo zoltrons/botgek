@@ -71,15 +71,41 @@ pub(crate) fn converting(id: MessageId) -> bool {
     in_flight().contains(&id)
 }
 
+static CONVERSION_SLOTS: LazyLock<std::sync::Arc<Semaphore>> =
+    LazyLock::new(|| std::sync::Arc::new(Semaphore::new(CONVERSION_WORKERS)));
+
+fn spawn_job(job: ConversionJob, permit: tokio::sync::OwnedSemaphorePermit) {
+    crate::telemetry::record_phase(
+        crate::telemetry::Phase::QueueWait,
+        job.enqueued_at.elapsed(),
+    );
+    // Her iş kendi görevinde yürür: bir işteki panik yalnızca o kartı düşürür,
+    // kuyruk tüketicisini öldürmez.
+    tokio::spawn(async move {
+        let _permit = permit;
+        process_message(
+            &job.ctx,
+            &job.msg,
+            &job.client,
+            &job.config,
+            &job.settings,
+            &job.parsed,
+            None,
+        )
+        .await;
+        crate::telemetry::CONVERSION_QUEUE_COMPLETED
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
 fn conversion_sender() -> &'static Sender<ConversionJob> {
     CONVERSION_QUEUE.get_or_init(|| {
         let (sender, mut receiver) = mpsc::channel::<ConversionJob>(CONVERSION_QUEUE_CAPACITY);
-        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(CONVERSION_WORKERS));
         tokio::spawn(async move {
             loop {
                 // Kuyruktan yalnızca boş yuva varken alınır: bekleyen işler kanal kapasitesini
                 // tüketmeye devam eder, böylece backpressure (`try_send` → Full) korunur.
-                let Ok(permit) = slots.clone().acquire_owned().await else {
+                let Ok(permit) = CONVERSION_SLOTS.clone().acquire_owned().await else {
                     break;
                 };
                 let Some(job) = receiver.recv().await else {
@@ -87,27 +113,7 @@ fn conversion_sender() -> &'static Sender<ConversionJob> {
                 };
                 crate::telemetry::CONVERSION_QUEUE_DEPTH
                     .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-                crate::telemetry::record_phase(
-                    crate::telemetry::Phase::QueueWait,
-                    job.enqueued_at.elapsed(),
-                );
-                // Her iş kendi görevinde yürür: bir işteki panik yalnızca o kartı düşürür,
-                // kuyruk tüketicisini öldürmez.
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    process_message(
-                        &job.ctx,
-                        &job.msg,
-                        &job.client,
-                        &job.config,
-                        &job.settings,
-                        &job.parsed,
-                        None,
-                    )
-                    .await;
-                    crate::telemetry::CONVERSION_QUEUE_COMPLETED
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                });
+                spawn_job(job, permit);
             }
         });
         sender
@@ -129,6 +135,14 @@ pub async fn enqueue_message(
     let Some(job) = prepare_job(ctx, msg, client, config, settings).await else {
         return true;
     };
+
+    // Hızlı yol: boş işçi yuvası varsa `mpsc` kanalı ve tüketici uyanma sıçraması atlanır.
+    if let Ok(permit) = CONVERSION_SLOTS.clone().try_acquire_owned() {
+        crate::telemetry::CONVERSION_QUEUE_ENQUEUED
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        spawn_job(job, permit);
+        return true;
+    }
 
     crate::telemetry::CONVERSION_QUEUE_DEPTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match conversion_sender().try_send(job) {

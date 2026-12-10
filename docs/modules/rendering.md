@@ -28,8 +28,8 @@ kartıdır: `CustomCard.embed` doluysa gövde klasik embed + buton satırıdır 
 Gönderide medya yoksa alıntının medyası kullanılır. Medyasız gönderide link önizleme görseli planlanır.
 
 Varsayılan olarak hiçbir medya indirilmez. Görseller ve GIF'ler CDN bağlantısıyla kartta gösterilir
-(`direct_media`). İndirme yalnızca şunlar için zorunludur (`video_requires_download`): Reddit, Spotify
-ve Twitch (TikTok videosu fxTikTok adresiyle uzaktan oynar). Bunun yanında Pixiv görselleri `Referer` gerektirdiği için indirilip eklenir, indirilemezse
+(`direct_media`). İndirme yalnızca şunlar için zorunludur (`video_requires_download`): Reddit ve Spotify
+(TikTok videosu fxTikTok adresiyle, Twitch klibi imzalı CDN adresiyle uzaktan oynar). Bunun yanında Pixiv görselleri `Referer` gerektirdiği için indirilip eklenir, indirilemezse
 aynadan gösterilir. Facebook'un imzalı MP4'ü de dosya olarak eklenir.
 
 `resolve_media` indirmeleri bütçeyle paralel yürütür. Kartlar bellekte toplam 100 MiB'lik bütçeyi paylaşır
@@ -104,7 +104,7 @@ kart üst düzeyde en çok `MAX_CONTAINER_CHILDREN` (30) çocuk taşır. Metin s
   `TYPE_THUMBNAIL = 11`, `TYPE_MEDIA_GALLERY = 12`, `TYPE_SEPARATOR = 14`, `TYPE_CONTAINER = 17`).
 - Spoiler ek adı ile galeri referansı aynı olmalı.
 - İndirme zorunluluğu olan platformların listesi `video_requires_download` içindedir. Ekleme yaparken testi
-  (`only_reddit_spotify_twitch_and_tiktok_require_a_video_download`) güncelleyin.
+  (`only_reddit_and_spotify_require_a_video_download`) güncelleyin.
 
 ## Değiştirirken
 

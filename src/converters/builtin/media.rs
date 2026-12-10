@@ -274,7 +274,10 @@ async fn download_inner(
 
     let acceptable = mime.starts_with("image/")
         || mime.starts_with("video/")
-        || mime == "application/octet-stream";
+        || matches!(
+            mime.as_str(),
+            "application/octet-stream" | "binary/octet-stream"
+        );
     if !acceptable {
         return None;
     }

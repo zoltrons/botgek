@@ -34,12 +34,12 @@ static TWEET_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 static URL_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"https?://[^\s<>()\[\]]+").expect("geçerli URL regex"));
 
-/// Ana kaynağa tanınan süre; dolarsa hazır yedek veri kartı götürür (Fx sıcak ~0,3 sn, soğuk ~0,9 sn).
-const PRIMARY_PATIENCE: Duration = Duration::from_millis(800);
-/// Çeviri gereken gönderide dil ekli yanıta tanınan süre (Fx `/tr` ~0,5-0,8 sn).
-const TRANSLATION_BUDGET: Duration = Duration::from_millis(1_200);
-/// Harici link kartı kartı asla bekletmemeli.
-const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_millis(500);
+/// Ana kaynağa tanınan süre; dolarsa hazır yedek veri kartı götürür (canlı ölçüm: Fx p95 ~460 ms).
+const PRIMARY_PATIENCE: Duration = Duration::from_millis(500);
+/// Çeviri gereken gönderide dil ekli yanıta tanınan süre; aşarsa kart hemen gider ve `enrich` tamamlar.
+const TRANSLATION_BUDGET: Duration = Duration::from_millis(500);
+/// Harici link kartı `enrich` aşamasında çekilir, kartı hiç bekletmez.
+const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// Kart gönderildikten sonraki istekler (iplik, üst gönderi, geç çeviri) kritik yolda değil.
 const ENRICH_TIMEOUT: Duration = Duration::from_millis(4_000);
 const TITLE_LIMIT: usize = 180;
@@ -147,7 +147,6 @@ pub async fn fetch(
     let mut fetched = tokio::time::timeout(super::FETCH_FIRST_DATA_BUDGET, acquired)
         .await
         .map_err(|_| format!("X verisi zamanında gelmedi: {id}"))??;
-    attach_link_preview(&mut fetched.post).await;
     fetched.post.thread_lookup = looks_like_thread(&fetched.post);
     Ok(fetched)
 }
@@ -250,22 +249,12 @@ fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
         && (missing(post) || (engine.show_quote && post.quote.as_deref().is_some_and(missing)))
 }
 
-/// Medyasız, alıntısız gönderide X gibi metindeki harici bağlantının kartını ekler.
-async fn attach_link_preview(post: &mut BuiltinPost) {
-    if !post.media.is_empty() || post.quote.is_some() {
-        return;
-    }
-    let Some(url) = external_link(&post.text) else {
-        return;
-    };
-    let Some(preview) = fetch_link_preview(&url).await else {
-        return;
-    };
-    // Kart başlığı zaten bu adrese bağlı: sondaki çıplak adres tekrar olur.
-    if let Some(rest) = strip_trailing_link(&post.text, &url) {
-        post.text = rest;
-    }
-    post.link_preview = Some(preview);
+/// Medyasız, alıntısız ve henüz önizlemesi olmayan gönderide harici bağlantı var mı?
+fn needs_link_preview(post: &BuiltinPost) -> bool {
+    post.media.is_empty()
+        && post.quote.is_none()
+        && post.link_preview.is_none()
+        && external_link(&post.text).is_some()
 }
 
 /// Yalnızca yazarın kendi tweet'ine yanıtı iplik sayılır.
@@ -279,7 +268,7 @@ fn looks_like_thread(post: &BuiltinPost) -> bool {
 }
 
 /// Kart gönderildikten sonra paralel çözülen ek veri: iplik konumu, üst gönderinin metni, geç
-/// çeviri. Eklenecek bir şey yoksa `None`.
+/// çeviri ve harici bağlantı önizlemesi. Eklenecek bir şey yoksa `None`.
 pub async fn enrich(
     client: &reqwest::Client,
     post: &BuiltinPost,
@@ -294,7 +283,10 @@ pub async fn enrich(
         .as_deref()
         .filter(|parent| parent_missing(parent))
         .and_then(|parent| extract_tweet_id(&parent.url));
-    let (parent, position, translated) = tokio::join!(
+    let preview_url = needs_link_preview(post)
+        .then(|| external_link(&post.text))
+        .flatten();
+    let (parent, position, translated, preview) = tokio::join!(
         async { parent_post(client, parent_id.as_deref()?, engine).await },
         async {
             post.thread_lookup
@@ -318,7 +310,8 @@ pub async fn enrich(
                 Source::Vx.get(&req, target),
             )
             .await
-        }
+        },
+        async { fetch_link_preview(preview_url.as_deref()?).await }
     );
     let mut enriched = translated.unwrap_or_else(|| post.clone());
     if let Some(parent) = parent {
@@ -329,6 +322,14 @@ pub async fn enrich(
         enriched.thread_lookup = false;
         enriched.thread_position = position.or(post.thread_position);
     }
+    if let Some(preview) = preview {
+        if let Some(url) = preview_url.as_deref()
+            && let Some(rest) = strip_trailing_link(&enriched.text, url)
+        {
+            enriched.text = rest;
+        }
+        enriched.link_preview = Some(preview);
+    }
     Some(enriched)
 }
 
@@ -336,6 +337,7 @@ pub fn needs_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     post.thread_lookup
         || post.reply_to.as_deref().is_some_and(parent_missing)
         || translation_missing(post, engine)
+        || needs_link_preview(post)
 }
 
 /// İki çeviri kaynağını yarıştırır; eksik çeviriyi tamamlayan ilk yanıtta durur. Hiçbir çeviri

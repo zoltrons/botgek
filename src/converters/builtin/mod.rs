@@ -682,7 +682,15 @@ struct WebhookTarget {
 ///
 /// Sonuç gönderim aşamasına taşınır; böylece soğuk thread/forum kanallarında hedef kanal
 /// ikinci kez REST'ten çözülmez ve warmup ile gerçek gönderim arasında yarış oluşmaz.
-type WebhookWarmup = tokio::task::JoinHandle<(WebhookTarget, Option<NamedWebhook>)>;
+/// Taklit webhook'unun gönderim öncesi çözüm durumu.
+///
+/// Sıcak önbellekte (99% istek) ya da kesin yetkisiz/DM kanallarda görev (`tokio::spawn`)
+/// açılmadan eşzamanlı çözülür; yalnızca önbellek ıskasında arka plan görevi başlar.
+enum WebhookResolution {
+    Ready(WebhookTarget, NamedWebhook),
+    Unavailable,
+    Pending(tokio::task::JoinHandle<(WebhookTarget, Option<NamedWebhook>)>),
+}
 
 impl WebhookTarget {
     /// Kanal türü ve üst kanalına göre hedefi belirler.
@@ -713,27 +721,27 @@ pub(crate) fn is_thread_kind(kind: ChannelType) -> bool {
     )
 }
 
+/// Kanalın taklit hedefini yalnızca `ctx.cache`'ten (ağ isteği atmadan) çözer.
+fn cached_webhook_target(ctx: &Context, msg: &Message) -> Option<WebhookTarget> {
+    let channel_id = msg.channel_id;
+    let guild = ctx.cache.guild(msg.guild_id?)?;
+    let (kind, parent_id) = guild
+        .channels
+        .get(&channel_id)
+        .or_else(|| guild.threads.iter().find(|thread| thread.id == channel_id))
+        .map(|channel| (channel.kind, channel.parent_id))?;
+    Some(WebhookTarget::new(channel_id, kind, parent_id))
+}
+
 /// Mesajın bulunduğu kanalın taklit hedefini çözer.
 ///
 /// Önbellek çoğu durumda yeterli (kanallar ve üst kanal kimlikleri önbellekte durur); soğuk
 /// önbellekte kanal REST'ten okunur.
 async fn webhook_target(ctx: &Context, msg: &Message) -> WebhookTarget {
-    let channel_id = msg.channel_id;
-    let cached = msg
-        .guild_id
-        .and_then(|guild_id| ctx.cache.guild(guild_id))
-        .and_then(|guild| {
-            // Alt başlıklar Discord'dan `threads` listesinde, normal kanallar `channels`
-            // haritasında gelir; ikisi de kontrol edilir.
-            guild
-                .channels
-                .get(&channel_id)
-                .or_else(|| guild.threads.iter().find(|thread| thread.id == channel_id))
-                .map(|channel| (channel.kind, channel.parent_id))
-        });
-    if let Some((kind, parent_id)) = cached {
-        return WebhookTarget::new(channel_id, kind, parent_id);
+    if let Some(target) = cached_webhook_target(ctx, msg) {
+        return target;
     }
+    let channel_id = msg.channel_id;
 
     match ctx.http.get_channel(channel_id).await {
         Ok(Channel::Guild(channel)) => {
@@ -802,9 +810,9 @@ async fn resolve_channel_nsfw(ctx: &Context, msg: &Message) -> Option<bool> {
 
 /// Çözülmüş webhook'un önbellekte kalma süresi.
 const WEBHOOK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Webhook kullanılamayan kanal (yetki yok/DM) kaydının süresi: izin verilince kısa sürede
-/// yeniden denenir.
-const WEBHOOK_NEGATIVE_TTL: Duration = Duration::from_secs(60);
+/// Webhook kullanılamayan kanal (yetki yok/DM) kaydının süresi: 403 döngüsünü önler,
+/// izin verilince makul sürede yeniden denenir.
+const WEBHOOK_NEGATIVE_TTL: Duration = Duration::from_secs(15 * 60);
 
 struct WebhookExpiry;
 
@@ -1198,44 +1206,51 @@ async fn send_via_webhook(
     msg: &Message,
     payload: &serde_json::Value,
     files: &[serenity::all::CreateAttachment],
-    warmup: Option<WebhookWarmup>,
+    warmup: Option<WebhookResolution>,
     wait: Duration,
 ) -> Result<MessageId, raw::DiscordError> {
     let _webhook_send = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::WebhookSend);
     let mut last_error = raw::DiscordError::Unavailable;
-    let (target, mut warmed) = if let Some(warmup) = warmup {
-        let wait_started = std::time::Instant::now();
-        let result = tokio::time::timeout(wait, warmup).await;
-        crate::telemetry::record_phase(
-            crate::telemetry::Phase::WebhookWait,
-            wait_started.elapsed(),
-        );
-        match result {
-            Ok(Ok(result)) => result,
-            Ok(Err(err)) => {
-                warn!(
-                    "Webhook warmup görevi başarısız oldu: {err}; gönderim sırasında yeniden çözümlenecek"
-                );
-                let target = webhook_target(ctx, msg).await;
-                let webhook = channel_webhook(ctx, client, config, target.channel_id, false).await;
-                (target, webhook)
-            }
-            Err(_) => {
-                // Veri hazır ama webhook hâlâ çözümleniyor: kartı bekletmek yerine bot adına
-                // gönder. Warmup görevi arka planda sürer ve sonucu önbelleğe yazar, böylece
-                // sonraki kart yeniden çözümleme maliyeti ödemez.
-                info!(
-                    "Taklit webhook'u {} ms içinde hazır olmadı; kart bot adına gönderilecek ({})",
-                    wait.as_millis(),
-                    msg.id
-                );
-                return Err(raw::DiscordError::Unavailable);
+    let (target, mut warmed) = match warmup {
+        Some(WebhookResolution::Ready(target, webhook)) => (target, Some(webhook)),
+        Some(WebhookResolution::Unavailable) => return Err(raw::DiscordError::Unavailable),
+        Some(WebhookResolution::Pending(handle)) => {
+            let wait_started = std::time::Instant::now();
+            let result = tokio::time::timeout(wait, handle).await;
+            crate::telemetry::record_phase(
+                crate::telemetry::Phase::WebhookWait,
+                wait_started.elapsed(),
+            );
+            match result {
+                Ok(Ok((target, Some(webhook)))) => (target, Some(webhook)),
+                Ok(Ok((_, None))) => return Err(raw::DiscordError::Unavailable),
+                Ok(Err(err)) => {
+                    warn!(
+                        "Webhook warmup görevi başarısız oldu: {err}; gönderim sırasında yeniden çözümlenecek"
+                    );
+                    let target = webhook_target(ctx, msg).await;
+                    let webhook =
+                        channel_webhook(ctx, client, config, target.channel_id, false).await;
+                    (target, webhook)
+                }
+                Err(_) => {
+                    // Veri hazır ama webhook hâlâ çözümleniyor: kartı bekletmek yerine bot adına
+                    // gönder. Warmup görevi arka planda sürer ve sonucu önbelleğe yazar, böylece
+                    // sonraki kart yeniden çözümleme maliyeti ödemez.
+                    info!(
+                        "Taklit webhook'u {} ms içinde hazır olmadı; kart bot adına gönderilecek ({})",
+                        wait.as_millis(),
+                        msg.id
+                    );
+                    return Err(raw::DiscordError::Unavailable);
+                }
             }
         }
-    } else {
-        let target = webhook_target(ctx, msg).await;
-        let webhook = channel_webhook(ctx, client, config, target.channel_id, false).await;
-        (target, webhook)
+        None => {
+            let target = webhook_target(ctx, msg).await;
+            let webhook = channel_webhook(ctx, client, config, target.channel_id, false).await;
+            (target, webhook)
+        }
     };
 
     for attempt in 0..2 {
@@ -1356,21 +1371,67 @@ fn delete_wait(id: MessageId) -> Option<Duration> {
 /// eskiden gönderim anında bekleniyordu; artık dönüşümün kritik yolundan çıkar: kart
 /// gönderilirken webhook hazır olur. Başarısızlık önbelleğe yazılır ([`channel_webhook`]),
 /// bu yüzden gönderim yine tek denemede bot mesajına düşer.
+/// Botun ilgili kanalda `MANAGE_WEBHOOKS` iznine sahip olup olmadığını önbellekten okur.
+/// Sunucu, kanal veya bot üyesi önbellekte yoksa `None` döner (REST yolu çalışır).
+fn cached_can_manage_webhooks(
+    ctx: &Context,
+    guild_id: serenity::all::GuildId,
+    channel_id: ChannelId,
+) -> Option<bool> {
+    let bot_id = ctx.cache.current_user().id;
+    let guild = ctx.cache.guild(guild_id)?;
+    let member = guild.members.get(&bot_id)?;
+    let channel = guild.channels.get(&channel_id)?;
+    let perms = guild.user_permissions_in(channel, member);
+    Some(
+        perms.contains(serenity::all::Permissions::MANAGE_WEBHOOKS)
+            || perms.contains(serenity::all::Permissions::ADMINISTRATOR),
+    )
+}
+
 fn spawn_webhook_warmup(
     ctx: &Context,
     client: &reqwest::Client,
     config: &Config,
     msg: &Message,
-) -> WebhookWarmup {
+) -> WebhookResolution {
+    let Some(guild_id) = msg.guild_id else {
+        return WebhookResolution::Unavailable;
+    };
+    // Sıcak yol: hedef ve webhook önbellekteyse görev açmadan, klonlamadan 0 ms'de dön.
+    if let Some(target) = cached_webhook_target(ctx, msg) {
+        if let Some(entry) = CHANNEL_WEBHOOKS.get(&target.channel_id) {
+            return if let Some(webhook) = entry {
+                crate::telemetry::cache(
+                    crate::telemetry::CacheKind::Webhook,
+                    crate::telemetry::Cache::Hit,
+                );
+                WebhookResolution::Ready(target, webhook)
+            } else {
+                crate::telemetry::cache(
+                    crate::telemetry::CacheKind::Webhook,
+                    crate::telemetry::Cache::NegativeHit,
+                );
+                WebhookResolution::Unavailable
+            };
+        }
+        if cached_can_manage_webhooks(ctx, guild_id, target.channel_id) == Some(false) {
+            return WebhookResolution::Unavailable;
+        }
+    }
+
     let ctx = ctx.clone();
     let client = client.clone();
     let config = config.clone();
     let msg = msg.clone();
-    tokio::spawn(async move {
+    WebhookResolution::Pending(tokio::spawn(async move {
         let target = webhook_target(&ctx, &msg).await;
+        if cached_can_manage_webhooks(&ctx, guild_id, target.channel_id) == Some(false) {
+            return (target, None);
+        }
         let webhook = channel_webhook(&ctx, &client, &config, target.channel_id, false).await;
         (target, webhook)
-    })
+    }))
 }
 
 /// Etkileşim yanıtı üzerinden kart teslimi.
@@ -1767,8 +1828,16 @@ fn spawn_enrichment(job: Enrichment) {
             SentVia::Webhook => None,
             _ => Some(job.msg.author.id),
         };
-        // Zenginleşen kart ek getirebilir (Steam fiyat grafiği); düzenleme onu yükler.
-        let resolved = render::with_card_files(&job.resolved, &post);
+        // Zenginleşen kart harici bağlantı önizlemesi (görseli dahil) veya ek (Steam fiyat
+        // grafiği) getirebilir; düzenleme bunları yeni karta yansıtır.
+        let base = if post.link_preview != job.source.link_preview
+            && job.resolved.attached_video.is_none()
+        {
+            render::direct_media(&render::plan_media(&post, &job.options))
+        } else {
+            job.resolved.clone()
+        };
+        let resolved = render::with_card_files(&base, &post);
         let mut payload = v2_payload(
             &job.msg,
             &job.parsed,
@@ -2130,7 +2199,7 @@ async fn send_components_v2(
     resolved: &render::ResolvedMedia,
     emojis: &EmojiSettings,
     identity: Option<&Impersonation>,
-    warmup: Option<WebhookWarmup>,
+    warmup: Option<WebhookResolution>,
     webhook_wait: Duration,
     delivery: Option<&InteractionDelivery>,
 ) -> Result<(MessageId, SentVia), raw::DiscordError> {
@@ -2159,7 +2228,9 @@ async fn send_components_v2(
         return Ok((message_id, SentVia::interaction(delivery)));
     }
 
-    if let Some(identity) = identity {
+    if let Some(identity) = identity
+        && !matches!(warmup, Some(WebhookResolution::Unavailable))
+    {
         // Webhook mesajları Discord'da yanıt olamaz (dokümante edilmemiş alan yok sayılır):
         // bu yüzden webhook denenir; başarısız olursa mesaj bot adına (yanıtla) gönderilir.
         let payload = v2_payload(

@@ -235,6 +235,10 @@ impl Db {
         // WAL: okuma/yazma paralel çalışır ve ani kapanmada veri kaybolmaz.
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
+        // 8 MiB bellek sayfa önbelleği + bellekte geçici tablolar: periyodik okumalarda
+        // (Letterboxd takip akışı vb.) disk G/Ç ve cgroup CPU kısılmasını önler.
+        connection.pragma_update(None, "cache_size", -8000)?;
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS cards (

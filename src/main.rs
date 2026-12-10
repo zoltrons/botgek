@@ -80,7 +80,7 @@ fn parse_cli_arg(arg: Option<&str>) -> CliAction {
 /// Kart gönderiminde/veri çekiminde kullanılan uçlar. Her biri için DNS + TCP + TLS
 /// el sıkışması bir kez ödenir; bağlantı havuzu atıl kalırsa **her dönüşüm** bu maliyeti
 /// yeniden öder (ölçülen: Discord POST'unda ~150-250 ms).
-const KEEPALIVE_TARGETS: [(&str, &str); 8] = [
+const KEEPALIVE_TARGETS: [(&str, &str); 11] = [
     // X verisi (FxTwitter API) — açıkça FxTwitter seçildiyse kullanılan yol
     (
         "https://api.fxtwitter.com/i/status/20",
@@ -103,7 +103,7 @@ const KEEPALIVE_TARGETS: [(&str, &str); 8] = [
     ),
     // Aşağıdakiler veri fazının kritik yolundaki uçlar; robots.txt birkaç yüz bayttır.
     // Ölçülen soğuk bağlantı bedeli: Reddit OAuth ~100 ms, Instagram ~160 ms,
-    // Instagram uygulama API'si ~500 ms, Xbox ~90 ms.
+    // Instagram uygulama API'si ~500 ms, Xbox ~90 ms, Twitch GQL ~150 ms, TikTok ~200 ms.
     (
         "https://oauth.reddit.com/robots.txt",
         converters::builtin::USER_AGENT,
@@ -118,6 +118,18 @@ const KEEPALIVE_TARGETS: [(&str, &str); 8] = [
     ),
     (
         "https://www.xbox.com/robots.txt",
+        converters::builtin::USER_AGENT,
+    ),
+    (
+        "https://gql.twitch.tv/",
+        converters::builtin::USER_AGENT,
+    ),
+    (
+        "https://www.tiktok.com/robots.txt",
+        converters::builtin::USER_AGENT,
+    ),
+    (
+        "https://tnktok.com/",
         converters::builtin::USER_AGENT,
     ),
 ];
@@ -301,6 +313,7 @@ async fn main() {
         .http2_keep_alive_interval(std::time::Duration::from_secs(30))
         .http2_keep_alive_timeout(std::time::Duration::from_secs(10))
         .http2_keep_alive_while_idle(true)
+        .http2_adaptive_window(true)
         .tcp_nodelay(true)
         // hyper'ın varsayılanı 16 KiB: YouTube izleme sayfasının yanıt başlıkları ~17 KiB tutuyor
         // (2026-12-01) ve istek `PROTOCOL_ERROR` ile düşüyordu.

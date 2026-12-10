@@ -21,9 +21,7 @@ videoyu kartın içinde oynatır.
 - En iyi kalite 720p ile sınırlıdır (`MAX_QUALITY`).
 - Kart Twitch moru (`0x9146FF`) vurgulu bir `CustomCard`'dır: bölüm, küçük görsel, ayraç, link butonları
   (klip, kanal, varsa VOD anı).
-- Video gönderimde dosya olarak eklenir ki imza süresi dolunca eski mesajlardaki oynatıcı bozulmasın.
-  Discord sınırına ya da süre bütçesine sığmazsa imzalı adres kartta uzaktan oynar. Twitch
-  `video_requires_download` listesindedir.
+- Video kartta imzalı MP4 adresiyle doğrudan uzaktan oynar (indirme fazı 0 ms).
 - Uç nokta belgelenmemiştir. Sorgu başarısız olursa sayfanın genel OG önizlemesine düşülür.
 
 ## Değişmezler

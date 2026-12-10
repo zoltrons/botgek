@@ -1,10 +1,9 @@
 //! Discord transport: bounded responses, route/global cooldowns, no blind POST retries.
 use std::{
     collections::HashMap,
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::Mutex;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -80,15 +79,22 @@ pub async fn send(
         let _route = super::coordination::lock(format!("rest:{route}")).await;
         for attempt in 0..3 {
             let wait = {
-                let mut cooldowns = COOLDOWNS.lock().await;
-                cooldowns.retain(|_, until| *until > Instant::now());
-                cooldowns
-                    .get(&route)
-                    .into_iter()
-                    .chain(cooldowns.get("global"))
-                    .max()
-                    .map(|until| until.saturating_duration_since(Instant::now()))
-                    .unwrap_or_default()
+                let mut cooldowns = COOLDOWNS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if cooldowns.is_empty() {
+                    Duration::ZERO
+                } else {
+                    let now = Instant::now();
+                    cooldowns.retain(|_, until| *until > now);
+                    cooldowns
+                        .get(&route)
+                        .into_iter()
+                        .chain(cooldowns.get("global"))
+                        .max()
+                        .map(|until| until.saturating_duration_since(now))
+                        .unwrap_or_default()
+                }
             };
             if wait > Duration::from_secs(90) {
                 return Err(Error::RateLimited(wait));
@@ -109,7 +115,10 @@ pub async fn send(
             };
             let status = response.status().as_u16();
             let headers = response.headers().clone();
-            let mut bytes = Vec::new();
+            let initial_cap = response
+                .content_length()
+                .map_or(1024, |len| len.min(super::MAX_BODY_BYTES as u64) as usize);
+            let mut bytes = Vec::with_capacity(initial_cap);
             loop {
                 match response.chunk().await {
                     Ok(Some(chunk)) => {
@@ -143,7 +152,9 @@ pub async fn send(
                     route.clone()
                 };
                 if let Some(until) = Instant::now().checked_add(wait) {
-                    let mut cooldowns = COOLDOWNS.lock().await;
+                    let mut cooldowns = COOLDOWNS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     cooldowns
                         .entry(key)
                         .and_modify(|old| *old = (*old).max(until))

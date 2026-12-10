@@ -93,14 +93,14 @@ X verisi **her zaman FxTwitter'dan** çekilir; kart gönderimi veya webhook takl
   görüntülenme dahil tüm metrikleri ve topluluk notunu verir. Alıntının alıntısı (3. seviye) çekilmez.
 - Otomatik çeviri açıksa dil ekli uç (`/tr`) düz yanıtla **paralel** istenir: gönderinin dili yanıt
   gelmeden bilinmez, dil ekli yanıt ise düz yanıtın tamamını içerir. İngilizce/Türkçe gönderide beklenmez
-  ve bırakılır; yabancı dilde (kök ya da alıntı) isteklerin başından itibaren **1,2 sn** beklenir, dolarsa
-  kart orijinal metinle gider. Yalnızca X'in Grok çevirisi kullanılır.
-- Yedek vxTwitter da baştan paralel istenir. FxTwitter **800 ms** içinde yanıt vermez ya da hata
+  ve bırakılır; yabancı dilde (kök ya da alıntı) isteklerin başından itibaren **500 ms** beklenir, dolarsa
+  kart orijinal metinle gider ve arka planda (`enrich`) güncellenir. Yalnızca X'in Grok çevirisi kullanılır.
+- Yedek vxTwitter da baştan paralel istenir. FxTwitter **500 ms** içinde yanıt vermez ya da hata
   verirse kart vxTwitter verisiyle (görüntülenmesiz, uzun metin kesik) gider.
 - Hiçbir kaynak ilk veriyi vermezse 3 sn sonra vazgeçilir ve orijinal mesaj korunur.
 - `/dönüştür kaynak:vxTwitter` vxTwitter'ı ana kaynak yapar (FxTwitter'ın medyayı, ör. GIF'i bozduğu
   gönderiler için); yedek o zaman FxTwitter'dır.
-- X bağlantı önizlemesi veriden sonra çalışır ve 500 ms ile sınırlıdır.
+- X bağlantı önizlemesi kart gönderildikten sonra (`enrich`) çalışır (2 sn zaman aşımı) ve kritik yolu bekletmez.
 
 ## Platform motorları
 

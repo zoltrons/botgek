@@ -20,6 +20,11 @@ const FXTIKTOK_VIDEO: &str = "https://tnktok.com/generate/video/";
 
 /// TikTok gönderisini çeker ve kart verisine dönüştürür.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+    // Bağlantıda sayısal kimlik varsa fxTikTok yönlendirmesini arka planda ısıt: Discord'un
+    // WebhookExecute sırasında soğuk tnktok.com yanıtını saniyelerce beklemesini önler.
+    if let Some(id) = video_id_from_url(&parsed.original_url) {
+        warm_fxtiktok(client, &id);
+    }
     // Doğrudan `/photo/` bağlantısı boş sayfa döndürür: ilk istek `/video/` sayfasına atılır.
     let url = photo_as_video(&parsed.original_url);
     match fetch_page(client, url.as_deref().unwrap_or(&parsed.original_url)).await {
@@ -29,6 +34,35 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
             fetch_oembed(client, parsed).await
         }
     }
+}
+
+/// `…/video/<kimlik>` ya da `…/photo/<kimlik>` yolundan sayısal gönderi kimliğini çıkarır.
+fn video_id_from_url(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    let mut segments = url.path_segments()?;
+    while let Some(seg) = segments.next() {
+        if matches!(seg, "video" | "photo") {
+            let id = segments.next()?;
+            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// fxTikTok video yönlendirmesini kritik yolu bekletmeden ısıtır.
+fn warm_fxtiktok(client: &reqwest::Client, id: &str) {
+    let client = client.clone();
+    let url = format!("{FXTIKTOK_VIDEO}{id}");
+    tokio::spawn(async move {
+        let _ = client
+            .head(&url)
+            .header("user-agent", USER_AGENT)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+    });
 }
 
 /// Gönderi sayfası botun kendi User-Agent'ıyla istenir: tarayıcı kimliğiyle TikTok WAF sınama
