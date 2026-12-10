@@ -120,18 +120,12 @@ const KEEPALIVE_TARGETS: [(&str, &str); 11] = [
         "https://www.xbox.com/robots.txt",
         converters::builtin::USER_AGENT,
     ),
-    (
-        "https://gql.twitch.tv/",
-        converters::builtin::USER_AGENT,
-    ),
+    ("https://gql.twitch.tv/", converters::builtin::USER_AGENT),
     (
         "https://www.tiktok.com/robots.txt",
         converters::builtin::USER_AGENT,
     ),
-    (
-        "https://tnktok.com/",
-        converters::builtin::USER_AGENT,
-    ),
+    ("https://tnktok.com/", converters::builtin::USER_AGENT),
 ];
 
 /// Boştaki bağlantının havuzda tutulduğu süre.
