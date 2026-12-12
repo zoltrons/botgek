@@ -1,5 +1,6 @@
 services:
   botgek:
+    stop_grace_period: 30s
     build:
       context: .
       dockerfile: Dockerfile

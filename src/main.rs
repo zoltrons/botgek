@@ -399,7 +399,14 @@ async fn main() {
         shard_manager.shutdown_all().await;
     });
 
-    if let Err(err) = client.start().await {
+    let result = client.start().await;
+    if tokio::time::timeout(std::time::Duration::from_secs(20), converters::drain())
+        .await
+        .is_err()
+    {
+        tracing::warn!("Kapanışta dönüşümler 20 saniyede tamamlanamadı");
+    }
+    if let Err(err) = result {
         error!("Bot çalışırken kritik hata oluştu: {:?}", err);
         // Sıfır olmayan çıkış: systemd/Docker yeniden başlatma politikası devreye girsin.
         std::process::exit(1);

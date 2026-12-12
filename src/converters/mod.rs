@@ -53,25 +53,57 @@ struct Active {
     done: tokio::sync::watch::Sender<()>,
 }
 
-type Jobs = std::collections::HashMap<MessageId, Active>;
+#[derive(Default)]
+struct Jobs {
+    active: std::collections::HashMap<MessageId, Active>,
+    closing: bool,
+}
+
+impl Jobs {
+    fn reserve(&mut self, id: MessageId) -> bool {
+        if self.closing {
+            return false;
+        }
+        let std::collections::hash_map::Entry::Vacant(slot) = self.active.entry(id) else {
+            return false;
+        };
+        slot.insert(Active::default());
+        true
+    }
+
+    fn close(&mut self) -> Vec<tokio::sync::watch::Receiver<()>> {
+        self.closing = true;
+        self.active
+            .values()
+            .map(|job| job.done.subscribe())
+            .collect()
+    }
+}
+
+/// Yeni kabulü durdur ve kuyruk dahil mevcut işlerin bırakılmasını bekle.
+pub async fn drain() {
+    let pending = in_flight().close();
+    for mut done in pending {
+        let _ = done.changed().await;
+    }
+}
+
 static IN_FLIGHT: LazyLock<std::sync::Mutex<Jobs>> = LazyLock::new(Default::default);
 
 struct InFlight(MessageId);
 
 impl InFlight {
     fn new(id: MessageId) -> Option<Self> {
-        let mut jobs = in_flight();
-        let std::collections::hash_map::Entry::Vacant(slot) = jobs.entry(id) else {
+        if !in_flight().reserve(id) {
             return None;
-        };
-        slot.insert(Active::default());
+        }
         Some(Self(id))
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        in_flight().remove(&self.0);
+        in_flight().active.remove(&self.0);
     }
 }
 
@@ -82,12 +114,15 @@ fn in_flight() -> std::sync::MutexGuard<'static, Jobs> {
 }
 
 fn change(id: MessageId) -> Change {
-    in_flight().get(&id).map_or(Change::None, |job| job.change)
+    in_flight()
+        .active
+        .get(&id)
+        .map_or(Change::None, |job| job.change)
 }
 
 fn mark(id: MessageId, change: Change) -> Option<tokio::sync::watch::Receiver<()>> {
     let mut jobs = in_flight();
-    let job = jobs.get_mut(&id)?;
+    let job = jobs.active.get_mut(&id)?;
     if job.change != Change::Deleted {
         job.change = change;
     }
@@ -424,6 +459,19 @@ async fn process_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_rejects_new_jobs_and_waits_for_existing_ones() {
+        let mut jobs = Jobs::default();
+        let id = MessageId::new(1);
+        assert!(jobs.reserve(id));
+        let mut pending = jobs.close();
+        assert!(!jobs.reserve(MessageId::new(2)));
+        assert_eq!(pending.len(), 1);
+        assert!(!pending[0].has_changed().unwrap());
+        jobs.active.remove(&id);
+        assert!(pending[0].changed().await.is_err());
+    }
 
     #[tokio::test]
     async fn edits_wait_for_release_and_deletion_wins() {

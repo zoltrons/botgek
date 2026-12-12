@@ -61,6 +61,7 @@ ya da token temizlenmez). `CaptureLayer` kendi içinde log üretmez, böylece ge
 
 ## Değişmezler
 
+- Discord istemcisi durduğunda otomatik dönüşüm kabulü kapanır. Kuyruktaki ve çalışan işler için toplam 20 saniye beklenir.
 - `KEEPALIVE_INTERVAL` her zaman `POOL_IDLE_TIMEOUT` değerinden küçüktür. Test bunu doğrular.
 - Gizli değerler (`ADMIN_TOKEN`, `MCP_TOKEN`, `INSTAGRAM_SESSIONID`, `DISCORD_TOKEN`) loglanmaz ve
   yanıtlarda yankılanmaz. Karşılaştırma `utils::secret_matches` ile sabit zamanlıdır.
