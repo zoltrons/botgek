@@ -48,8 +48,9 @@ The bot serves a development/debug MCP server at `/mcp` on the WebUI address, gu
   from behavior changes when they affect unrelated code.
 - Aim for at most 80 Clippy-counted lines and 5 parameters per new function. CI enforces 140
   lines and 7 parameters via `clippy.toml`. Extract a coherent operation when a limit is reached.
+  These ceilings also apply to tests and build scripts. No local exceptions are permitted.
   Do not group unrelated arguments or raise thresholds just to pass CI.
-- Keep lint exceptions local. Prefer `#[expect(clippy::..., reason = "...")]` on the smallest
+- For other lints, keep exceptions local. Prefer `#[expect(clippy::..., reason = "...")]` on the smallest
   item and explain the invariant that requires it. Never disable a lint project-wide to fix a
   single finding. Do not remove assertions, ignore tests or loosen fixtures to get green checks.
 - Return or handle production errors explicitly. For a retry, document why replay is safe.

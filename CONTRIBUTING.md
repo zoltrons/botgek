@@ -47,7 +47,8 @@ cargo test --locked
 
 - Biçimlendirme `rustfmt` ile, lint'ler Clippy `-D warnings` ile zorunludur.
 - Yeni işlevlerde hedef 80 satır ve 5 parametredir. Clippy sınırı 140 satır ve 7 parametredir.
-  Satır sayısını Clippy hesaplar. İstisnayı ilgili öğede gerekçeli `#[expect(..., reason = "...")]`
+  Satır sayısını Clippy hesaplar. Testler ve derleme betikleri dahil bu iki sınır için istisna yoktur.
+  Diğer lint kurallarında istisnayı ilgili öğede gerekçeli `#[expect(..., reason = "...")]`
   ile sınırlayın. Mevcut istisna gereksiz hale geldiğinde kaldırın.
 - AI araçlarıyla çalışırken [AGENTS.md](AGENTS.md) içindeki değişiklik ve doğrulama kurallarını uygulayın.
 - Ağ erişiminde zaman aşımı, yanıt boyutu sınırı ve hata davranışı tanımlanmalıdır.

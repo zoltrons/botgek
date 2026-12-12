@@ -118,8 +118,13 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 redundant_clone = "warn"
-todo = "warn"
-dbg_macro = "warn"
+# Mandatory in production and tests. Limits are configured in clippy.toml.
+too_many_lines = "forbid"
+too_many_arguments = "forbid"
+allow_attributes_without_reason = "forbid"
+unimplemented = "forbid"
+todo = "forbid"
+dbg_macro = "forbid"
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
@@ -140,11 +145,7 @@ items_after_statements = "allow"
 assert_is_empty = "allow"
 # shortcut: 2026-12-08'de CI (-D warnings) için kapatıldı; ~318 uyarı elle refactor ister.
 # Modül refactor edildikçe tek tek "warn"a alın.
-too_many_lines = "warn"
-allow_attributes_without_reason = "warn"
-unimplemented = "warn"
 excessive_nesting = "allow"
-too_many_arguments = "warn"
 struct_field_names = "allow"
 struct_excessive_bools = "allow"
 fn_params_excessive_bools = "allow"
