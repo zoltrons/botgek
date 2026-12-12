@@ -55,7 +55,7 @@ kartının kare aksesuarı posteri kırptığı için akış V2 kullanmaz. Buton
   (`DiaryEntry::message`); okunamazsa embed avatarsız, RSS posteriyle gider. Metinsiz (yalnızca izleme)
   kayıtta "izledi" yazar. Embed yazar adında emoji gösteremediği için rozet yoktur.
 - Yeni kayıt: kimliği kanalın `last_entry` değerinden büyük olan. Tur başına kanal başına en fazla 5 kayıt
-  eskiden yeniye gönderilir.
+  eskiden yeniye gönderilir. İlerleme her gönderimden sonra, sıradaki istekten önce yazılır.
 - Hız: istekler tek tek, aralarında en az 1 sn; her hesap en sık 30 sn'de bir yoklanır. RSS `no-store`'dur ve
   hız sınırı başlığı yoktur; ölçümde ~2,3 istek/sn'de 429 görülmedi. 429/403/503'te aralık ikiye katlanır
   (en fazla 60 sn), başarıda yarıya iner.

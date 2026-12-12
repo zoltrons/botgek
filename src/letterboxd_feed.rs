@@ -99,7 +99,12 @@ async fn deliver(
         }
         gone = channel_gone(result.as_ref().err());
         let (next, stop) = after_send(result.err().as_ref(), seen, entry.id, newest);
-        seen = next;
+        // Bir sonraki ağ çağrısından önce ilerlemeyi kalıcılaştır.
+        if !gone && next > seen {
+            let (channel, user) = (sub.channel_id, sub.username.clone());
+            store::blocking(move || store::set_letterboxd_last_entry(channel, &user, next)).await;
+            seen = next;
+        }
         if stop {
             break;
         }
@@ -110,11 +115,6 @@ async fn deliver(
         let (channel, user) = (sub.channel_id, sub.username.clone());
         store::blocking(move || store::unfollow_letterboxd(channel, &user)).await;
         info!(channel = %sub.channel_id, user = %sub.username, "Kanal yok; Letterboxd takibi kaldırıldı");
-        return;
-    }
-    if seen > sub.last_entry {
-        let (channel, user) = (sub.channel_id, sub.username.clone());
-        store::blocking(move || store::set_letterboxd_last_entry(channel, &user, seen)).await;
     }
 }
 
