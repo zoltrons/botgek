@@ -1,11 +1,3 @@
-#![cfg_attr(
-    test,
-    allow(
-        clippy::too_many_lines,
-        clippy::type_complexity,
-        reason = "table-driven tests are long by design"
-    )
-)]
 mod ai;
 mod alerts;
 #[cfg(test)]

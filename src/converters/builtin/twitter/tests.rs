@@ -39,6 +39,7 @@ fn translated(lang: &str, text: &str) -> BuiltinPost {
 }
 
 type Reply = Result<BuiltinPost, String>;
+type TimedReply = (u64, Reply);
 
 async fn after(ms: u64, result: Reply) -> Reply {
     tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -216,7 +217,14 @@ async fn acquire_merges_sources() {
     let de_tr = || Ok(translated("de", "Günaydın"));
     let err = |msg: &str| Err(msg.to_string());
     // (ana, dil ekli, yedek, beklenen metin ve önbelleğe uygunluk)
-    let cases: Vec<(&str, (u64, Reply), Option<(u64, Reply)>, (u64, Reply), Want)> = vec![
+    type AcquireCase = (
+        &'static str,
+        TimedReply,
+        Option<TimedReply>,
+        TimedReply,
+        Want,
+    );
+    let cases: Vec<AcquireCase> = vec![
         (
             "çeviri gerekmez",
             (10, ok("fx")),
@@ -349,13 +357,15 @@ async fn late_translation_completes_missing_parts() {
         ..LinkPreview::default()
     });
     // (ad, gönderi, fx, vx, beklenen kök metni, beklenen alıntı metni)
-    let cases: Vec<(
-        &str,
+    type ExpectedTranslation = (&'static str, Option<&'static str>);
+    type TranslationCase = (
+        &'static str,
         BuiltinPost,
-        (u64, Reply),
-        (u64, Reply),
-        Option<(&str, Option<&str>)>,
-    )> = vec![
+        TimedReply,
+        TimedReply,
+        Option<ExpectedTranslation>,
+    );
+    let cases: Vec<TranslationCase> = vec![
         (
             "fx çevirisiz, vx tamamlar",
             post("ja", "こんにちは"),

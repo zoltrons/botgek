@@ -1090,6 +1090,14 @@ mod tests {
             .build()
             .unwrap();
 
+        check_panel_assets_and_info(&client, &base).await;
+        check_health_and_security_headers(&client, &base).await;
+        check_settings_limits_and_logs(&client, &base, &settings_path).await;
+        check_concurrent_settings_and_logout(&client, &base, &settings_path).await;
+        server.abort();
+    }
+
+    async fn check_panel_assets_and_info(client: &reqwest::Client, base: &str) {
         // 1) Panel (HTML) servis edilir: dinamik alanlar ve gömülü varlık bağlantıları.
         let page = client
             .get(format!("{base}/"))
@@ -1195,7 +1203,9 @@ mod tests {
             "eski çift alan API'de görünmemeli"
         );
         assert_eq!(settings["modules"]["ai_chat"], true);
+    }
 
+    async fn check_health_and_security_headers(client: &reqwest::Client, base: &str) {
         // 6) Güvenlik başlıkları varlıklarda da geçerli; sertleştirilmiş CSP satır içi
         //    script'e izin vermez (panel bu yüzden /app.js'ten yüklenir).
         let health = client
@@ -1265,7 +1275,13 @@ mod tests {
                 "{path} satır içi script izni verilmemeli: {csp}"
             );
         }
+    }
 
+    async fn check_settings_limits_and_logs(
+        client: &reqwest::Client,
+        base: &str,
+        settings_path: &std::path::Path,
+    ) {
         assert_eq!(
             client
                 .post(format!("{base}/api/settings"))
@@ -1306,7 +1322,7 @@ mod tests {
             serde_json::json!(["42"])
         );
         let disk: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(settings_path).unwrap()).unwrap();
         assert_eq!(disk, saved["settings"]);
         assert_eq!(
             client
@@ -1350,6 +1366,13 @@ mod tests {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    async fn check_concurrent_settings_and_logout(
+        client: &reqwest::Client,
+        base: &str,
+        settings_path: &std::path::Path,
+    ) {
         let first = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
@@ -1370,7 +1393,7 @@ mod tests {
             .await
             .unwrap();
         let persisted: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(settings_path).unwrap()).unwrap();
         assert_eq!(
             published, persisted,
             "concurrent writes publish the same state to memory and disk"
@@ -1432,8 +1455,8 @@ mod tests {
             "eski sekmenin kaydı uygulanmamalı"
         );
         let published = current;
-        std::fs::remove_file(&settings_path).unwrap();
-        std::fs::create_dir(&settings_path).unwrap();
+        std::fs::remove_file(settings_path).unwrap();
+        std::fs::create_dir(settings_path).unwrap();
         let failed = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
@@ -1453,7 +1476,7 @@ mod tests {
                 .unwrap(),
             published
         );
-        std::fs::remove_dir(&settings_path).unwrap();
+        std::fs::remove_dir(settings_path).unwrap();
         assert_eq!(
             client
                 .post(format!("{base}/api/auth/logout"))
@@ -1473,7 +1496,6 @@ mod tests {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
-        server.abort();
     }
 
     /// `/mcp`, panel oturumundan bağımsızdır: Bearer token ister ve hem 2026-07-28
@@ -1571,40 +1593,7 @@ mod tests {
         assert!(text.contains("\"semver\""), "{text}");
         assert!(text.contains(crate::version::SEMVER), "{text}");
 
-        // `logging/setLevel` bir istektir: boş gövdeli 202 değil, JSON-RPC sonucu alır.
-        let set_level = http
-            .post(format!("{base}/mcp"))
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-            .json(&serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "logging/setLevel",
-                "params": {"level": "debug"}
-            }))
-            .send()
-            .await
-            .expect("log seviyesi");
-        assert_eq!(set_level.status(), StatusCode::OK);
-        let set_level: serde_json::Value = set_level.json().await.expect("JSON gövde");
-        assert_eq!(set_level["id"], 5);
-        assert!(set_level["result"].is_object(), "{set_level}");
-
-        // Bilinmeyen araç, araç sonucu değil protokol hatasıdır (-32602).
-        let unknown = http
-            .post(format!("{base}/mcp"))
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-            .json(&serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "tools/call",
-                "params": {"name": "olmayan_arac", "arguments": {}}
-            }))
-            .send()
-            .await
-            .expect("bilinmeyen araç");
-        let unknown: serde_json::Value = unknown.json().await.expect("JSON gövde");
-        assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
-
+        check_mcp_protocol(&http, &base, TOKEN).await;
         // Ayarlar MCP üzerinden değiştirilebilir: aynı normalizasyon ve diske yazma.
         let patched = http
             .post(format!("{base}/mcp"))
@@ -1644,5 +1633,41 @@ mod tests {
         assert_eq!(legacy["result"]["protocolVersion"], "2024-11-05");
 
         server.abort();
+    }
+
+    async fn check_mcp_protocol(http: &reqwest::Client, base: &str, token: &str) {
+        // `logging/setLevel` bir istektir: boş gövdeli 202 değil, JSON-RPC sonucu alır.
+        let set_level = http
+            .post(format!("{base}/mcp"))
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "logging/setLevel",
+                "params": {"level": "debug"}
+            }))
+            .send()
+            .await
+            .expect("log seviyesi");
+        assert_eq!(set_level.status(), StatusCode::OK);
+        let set_level: serde_json::Value = set_level.json().await.expect("JSON gövde");
+        assert_eq!(set_level["id"], 5);
+        assert!(set_level["result"].is_object(), "{set_level}");
+
+        // Bilinmeyen araç, araç sonucu değil protokol hatasıdır (-32602).
+        let unknown = http
+            .post(format!("{base}/mcp"))
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "olmayan_arac", "arguments": {}}
+            }))
+            .send()
+            .await
+            .expect("bilinmeyen araç");
+        let unknown: serde_json::Value = unknown.json().await.expect("JSON gövde");
+        assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     }
 }
