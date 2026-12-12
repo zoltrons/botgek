@@ -124,6 +124,18 @@ pub async fn source_edited(
         return;
     }
 
+    let parsed = parser::parse_message(content);
+    let id = event.id;
+    let existing = crate::store::blocking(move || crate::store::card_for_source(id)).await;
+
+    let action = edit_action(
+        existing.as_ref().map(|card| card.source_url.as_str()),
+        parsed.as_ref().map(|parsed| parsed.original_url.as_str()),
+    );
+    if action == EditAction::Keep {
+        return;
+    }
+
     // Olay yalnızca değişen alanları taşır; dönüşüm hattı tam mesaj ister.
     let mut message = match event.channel_id.message(&ctx.http, event.id).await {
         Ok(message) => message,
@@ -137,17 +149,6 @@ pub async fn source_edited(
     }
     // Gecikmiş bir olay daha yeni bir sürümün kartını kaldırmasın.
     if message.content != content || message.edited_timestamp != Some(edited_at) {
-        return;
-    }
-    let parsed = parser::parse_message(content);
-    let id = event.id;
-    let existing = crate::store::blocking(move || crate::store::card_for_source(id)).await;
-
-    let action = edit_action(
-        existing.as_ref().map(|card| card.source_url.as_str()),
-        parsed.as_ref().map(|parsed| parsed.original_url.as_str()),
-    );
-    if action == EditAction::Keep {
         return;
     }
     info!(message = %event.id, edited_at = %edited_at, "Kaynak mesaj düzenlendi");
