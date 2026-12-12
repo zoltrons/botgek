@@ -114,9 +114,11 @@ pub async fn handle(
     convert_for_command(
         ctx,
         command,
-        &link,
-        None,
-        false,
+        &super::Source {
+            content: link,
+            reply_to: None,
+            alternative_x_source: false,
+        },
         client,
         config,
         app_settings,

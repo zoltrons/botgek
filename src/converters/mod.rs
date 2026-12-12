@@ -2,9 +2,7 @@ pub mod builtin;
 pub mod parser;
 pub mod tracking;
 
-use serenity::all::{
-    ChannelId, Context, GuildId, Member, Message, MessageId, MessageReference, User,
-};
+use serenity::all::{CommandInteraction, Context, Message, MessageId, MessageReference};
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 use tokio::sync::Semaphore;
@@ -285,6 +283,15 @@ fn interaction_settings(settings: &GuildSettings) -> GuildSettings {
     settings
 }
 
+/// Komuttan dönüştürülecek metni ve yanıtlanacak mesajı çıkarır.
+pub(crate) struct CommandSource {
+    pub content: String,
+    /// Mesaj komutunda hedef mesaj; sohbet komutunda `None`.
+    pub reply_to: Option<MessageId>,
+    /// `kaynak:vxTwitter` seçildi: X verisi yedek kaynaktan çekilir.
+    pub alternative_x_source: bool,
+}
+
 /// Etkileşimden gelen bağlantıyı **bekleyerek** dönüştürür.
 ///
 /// Otomatik mesaj akışından farkları:
@@ -300,24 +307,21 @@ fn interaction_settings(settings: &GuildSettings) -> GuildSettings {
 /// `actor` **komutu kullanan** kullanıcıdır: rol filtresinden o geçer, kartın "Gönderen"
 /// etiketinde o görünür ve kartı silme yetkisi ona kaydedilir (mesaj komutunda da hedef
 /// mesajın yazarı değil).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Komutun Discord bağlamı ve dönüşüm girdileri çağırandan ayrı alınır"
-)]
 pub async fn convert_now(
     ctx: &Context,
-    content: &str,
-    actor: &User,
-    actor_member: Option<&Member>,
-    guild_id: Option<GuildId>,
-    channel_id: ChannelId,
-    // Mesaj komutunda kartın yanıt olarak bağlanacağı hedef mesaj.
-    reply_to: Option<MessageId>,
+    source: &CommandSource,
+    command: &CommandInteraction,
     client: &reqwest::Client,
     config: &Config,
     settings: &GuildSettings,
     delivery: Option<&builtin::InteractionDelivery>,
 ) -> Result<(parser::Platform, bool), ConvertError> {
+    let content = source.content.as_str();
+    let reply_to = source.reply_to;
+    let actor = &command.user;
+    let actor_member = command.member.as_deref();
+    let guild_id = command.guild_id;
+    let channel_id = command.channel_id;
     let Some(parsed) = parser::parse_message(content) else {
         return Err(ConvertError::Unsupported);
     };

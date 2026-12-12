@@ -39,7 +39,7 @@ use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::converters::builtin::{miniflux, pager, raw, spotify};
-use crate::converters::{self, ConvertError};
+use crate::converters::{self, CommandSource as Source, ConvertError};
 use crate::settings::AppSettings;
 
 /// Sohbet girdisi komutunun adı. Discord komut adları küçük harf olmalıdır.
@@ -306,31 +306,15 @@ async fn dispatch(
         return;
     };
 
-    convert_for_command(
-        ctx,
-        command,
-        &source.content,
-        source.reply_to,
-        source.alternative_x_source,
-        http_client,
-        config,
-        app_settings,
-    )
-    .await;
+    convert_for_command(ctx, command, &source, http_client, config, app_settings).await;
 }
 
 /// Komuttan gelen metni karta dönüştürür ve etkileşimi yanıtlar (`/dönüştür`, mesaj komutu,
 /// `/steam`). Etkileşim henüz yanıtlanmamış olmalıdır: önce ertelenir.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Komutun Discord bağlamı ve dönüşüm girdileri çağırandan ayrı alınır"
-)]
-pub(crate) async fn convert_for_command(
+async fn convert_for_command(
     ctx: &Context,
     command: &CommandInteraction,
-    content: &str,
-    reply_to: Option<MessageId>,
-    alternative_x_source: bool,
+    source: &Source,
     http_client: &reqwest::Client,
     config: &Config,
     app_settings: &Arc<RwLock<AppSettings>>,
@@ -358,7 +342,7 @@ pub(crate) async fn convert_for_command(
         command.channel_id,
         parent_id,
     );
-    settings.engine.x_alternative_source = alternative_x_source;
+    settings.engine.x_alternative_source = source.alternative_x_source;
 
     // Bot kanal üyesi değilse (DM/grup DM, botsuz sunucuda user install) kart normal kanal
     // mesajı olarak gönderilemez, etkileşim yanıtı düzenlenerek teslim edilir.
@@ -374,12 +358,8 @@ pub(crate) async fn convert_for_command(
     // kaydedilir (mesaj komutunda hedef mesajın yazarına değil).
     let result = converters::convert_now(
         ctx,
-        content,
-        &command.user,
-        command.member.as_deref(),
-        command.guild_id,
-        command.channel_id,
-        reply_to,
+        source,
+        command,
         http_client,
         config,
         &settings,
@@ -471,15 +451,6 @@ fn is_convert_command(command: &CommandInteraction) -> bool {
         CommandType::Message => command.data.name == CONVERT_MESSAGE_COMMAND,
         _ => false,
     }
-}
-
-/// Komuttan dönüştürülecek metni ve yanıtlanacak mesajı çıkarır.
-struct Source {
-    content: String,
-    /// Mesaj komutunda hedef mesaj; sohbet komutunda `None`.
-    reply_to: Option<MessageId>,
-    /// `kaynak:vxTwitter` seçildi: X verisi yedek kaynaktan çekilir.
-    alternative_x_source: bool,
 }
 
 fn source(data: &CommandData) -> Option<Source> {

@@ -1201,10 +1201,6 @@ async fn resolve_webhook(
 ///
 /// Mesajın bulunduğu kanal bir alt başlık veya forum gönderisiyse webhook **üst kanalda**
 /// çözümlenir ve gönderim `thread_id` ile o alt başlığa yapılır (bkz. [`webhook_target`]).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Gönderim bağlamı ve ödünç alınan kart verileri ayrı ömürlere sahip"
-)]
 async fn send_via_webhook(
     ctx: &Context,
     client: &reqwest::Client,
@@ -1212,9 +1208,9 @@ async fn send_via_webhook(
     msg: &Message,
     payload: &serde_json::Value,
     files: &[serenity::all::CreateAttachment],
-    warmup: Option<WebhookResolution>,
-    wait: Duration,
+    webhook: WebhookPlan<'_>,
 ) -> Result<MessageId, raw::DiscordError> {
+    let WebhookPlan { warmup, wait, .. } = webhook;
     let _webhook_send = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::WebhookSend);
     let mut last_error = raw::DiscordError::Unavailable;
     let (target, mut warmed) = match warmup {
@@ -1493,10 +1489,6 @@ pub enum HandleResult {
 }
 
 /// Native kart akışı. `Failed` dönerse özgün mesaj olduğu gibi bırakılır.
-#[expect(
-    clippy::too_many_lines,
-    reason = "Gönderim aşamaları ortak gecikme bütçesi ve telemetri kullanıyor"
-)]
 pub async fn handle(
     ctx: &Context,
     msg: &Message,
@@ -1606,17 +1598,21 @@ pub async fn handle(
     }
     match send_components_v2(
         ctx,
-        msg,
         client,
         config,
-        parsed,
-        &post,
-        &options,
-        &resolved,
-        &engine.emojis,
-        identity.as_ref(),
-        webhook_warmup,
-        webhook_wait,
+        &CardContent {
+            msg,
+            parsed,
+            post: &post,
+            options: &options,
+            resolved: &resolved,
+            emojis: &engine.emojis,
+        },
+        WebhookPlan {
+            identity: identity.as_ref(),
+            warmup: webhook_warmup,
+            wait: webhook_wait,
+        },
         delivery,
     )
     .await
@@ -1643,23 +1639,7 @@ pub async fn handle(
                     via,
                 });
             }
-            let total = started.elapsed();
-            crate::telemetry::record(platform_key(parsed.platform), true, total);
-            info!(
-                "Mesaj Components V2 kart olarak dönüştürüldü ({:?}, taklit: {}, veri {} ms, medya {} ms, gönderim {} ms, toplam {} ms{}): {}",
-                parsed.platform,
-                impersonated,
-                fetched.as_millis(),
-                media_done.checked_sub(fetched).unwrap().as_millis(),
-                total.checked_sub(media_done).unwrap().as_millis(),
-                total.as_millis(),
-                if total > LATENCY_TARGET {
-                    " — hedef 1 sn aşıldı"
-                } else {
-                    ""
-                },
-                parsed.original_url
-            );
+            record_sent(parsed, impersonated, fetched, media_done, started.elapsed());
             if in_interaction {
                 // Etkileşim yanıtı kartın kendisidir: kanal üyeliği olmadığı için reaksiyon
                 // eklenemez, ama kart sonraki mesajlarda tanınabilsin diye kaydedilir.
@@ -1861,12 +1841,14 @@ fn spawn_enrichment(job: Enrichment) {
         };
         let resolved = render::with_card_files(&base, &post);
         let mut payload = v2_payload(
-            &job.msg,
-            &job.parsed,
-            &post,
-            &job.options,
-            &resolved,
-            &job.engine.emojis,
+            &CardContent {
+                msg: &job.msg,
+                parsed: &job.parsed,
+                post: &post,
+                options: &job.options,
+                resolved: &resolved,
+                emojis: &job.engine.emojis,
+            },
             None,
             sender,
         );
@@ -2172,24 +2154,63 @@ fn card_allowed_mentions(msg: &Message, tag_sender: bool) -> Option<serde_json::
     Some(value)
 }
 
+fn record_sent(
+    parsed: &ParsedPost,
+    impersonated: bool,
+    fetched: Duration,
+    media_done: Duration,
+    total: Duration,
+) {
+    crate::telemetry::record(platform_key(parsed.platform), true, total);
+    info!(
+        "Mesaj Components V2 kart olarak dönüştürüldü ({:?}, taklit: {}, veri {} ms, medya {} ms, gönderim {} ms, toplam {} ms{}): {}",
+        parsed.platform,
+        impersonated,
+        fetched.as_millis(),
+        media_done.checked_sub(fetched).unwrap().as_millis(),
+        total.checked_sub(media_done).unwrap().as_millis(),
+        total.as_millis(),
+        if total > LATENCY_TARGET {
+            " — hedef 1 sn aşıldı"
+        } else {
+            ""
+        },
+        parsed.original_url
+    );
+}
+
+struct CardContent<'a> {
+    msg: &'a Message,
+    parsed: &'a ParsedPost,
+    post: &'a BuiltinPost,
+    options: &'a render::RenderOptions,
+    resolved: &'a render::ResolvedMedia,
+    emojis: &'a EmojiSettings,
+}
+
+struct WebhookPlan<'a> {
+    identity: Option<&'a Impersonation>,
+    warmup: Option<WebhookResolution>,
+    wait: Duration,
+}
+
 /// V2 kart gövdesini üretir (yanıt bağlantısı dahil).
 ///
 /// `sender` verilirse kartın üstünde paylaşanın etiketi durur ve [`card_allowed_mentions`]
 /// sayesinde ping atmaz; `impersonation` verilirse mesaj kullanıcının adıyla gider (taklit).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Gönderim bağlamı ve ödünç alınan kart verileri ayrı ömürlere sahip"
-)]
 fn v2_payload(
-    msg: &Message,
-    parsed: &ParsedPost,
-    post: &BuiltinPost,
-    options: &render::RenderOptions,
-    resolved: &render::ResolvedMedia,
-    emojis: &EmojiSettings,
+    card: &CardContent<'_>,
     impersonation: Option<&Impersonation>,
     sender: Option<UserId>,
 ) -> serde_json::Value {
+    let CardContent {
+        msg,
+        parsed,
+        post,
+        options,
+        resolved,
+        emojis,
+    } = *card;
     let mut payload = v2::build_payload(&v2::V2Card {
         post,
         options,
@@ -2212,39 +2233,21 @@ fn v2_payload(
 
 /// Components V2 kartını gönderir. Taklit istenmişse önce webhook denenir, olmazsa
 /// mesaj bot adına gönderilir (kart yine tek parça kalır).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Gönderim bağlamı ve ödünç alınan kart verileri ayrı ömürlere sahip"
-)]
 async fn send_components_v2(
     ctx: &Context,
-    msg: &Message,
     client: &reqwest::Client,
     config: &Config,
-    parsed: &ParsedPost,
-    post: &BuiltinPost,
-    options: &render::RenderOptions,
-    resolved: &render::ResolvedMedia,
-    emojis: &EmojiSettings,
-    identity: Option<&Impersonation>,
-    warmup: Option<WebhookResolution>,
-    webhook_wait: Duration,
+    card: &CardContent<'_>,
+    webhook: WebhookPlan<'_>,
     delivery: Option<&InteractionDelivery>,
 ) -> Result<(MessageId, SentVia), raw::DiscordError> {
+    let msg = card.msg;
+    let resolved = card.resolved;
     let _send = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::Send);
     // DM/grup DM: bot kanal üyesi olmadığı için kart yalnızca etkileşim yanıtı olarak
     // düzenlenebilir; taklit/webhook yolu kullanılmaz.
     if let Some(delivery) = delivery.filter(|delivery| !delivery.fallback_only) {
-        let payload = v2_payload(
-            msg,
-            parsed,
-            post,
-            options,
-            resolved,
-            emojis,
-            None,
-            Some(msg.author.id),
-        );
+        let payload = v2_payload(card, None, Some(msg.author.id));
         let message_id = raw::edit_interaction_response(
             client,
             delivery.application_id,
@@ -2256,21 +2259,12 @@ async fn send_components_v2(
         return Ok((message_id, SentVia::interaction(delivery)));
     }
 
-    if let Some(identity) = identity
-        && !matches!(warmup, Some(WebhookResolution::Unavailable))
+    if let Some(identity) = webhook.identity
+        && !matches!(webhook.warmup, Some(WebhookResolution::Unavailable))
     {
         // Webhook mesajları Discord'da yanıt olamaz (dokümante edilmemiş alan yok sayılır):
         // bu yüzden webhook denenir; başarısız olursa mesaj bot adına (yanıtla) gönderilir.
-        let payload = v2_payload(
-            msg,
-            parsed,
-            post,
-            options,
-            resolved,
-            emojis,
-            Some(identity),
-            None,
-        );
+        let payload = v2_payload(card, Some(identity), None);
         match send_via_webhook(
             ctx,
             client,
@@ -2278,8 +2272,7 @@ async fn send_components_v2(
             msg,
             &payload,
             &resolved.attachments,
-            warmup,
-            webhook_wait,
+            webhook,
         )
         .await
         {
@@ -2294,16 +2287,7 @@ async fn send_components_v2(
 
     // Kart bot adına gider (taklit kapalı ya da webhook yok): paylaşanın etiketi kartın üstüne
     // konur, böylece linki kimin attığı görünür.
-    let payload = v2_payload(
-        msg,
-        parsed,
-        post,
-        options,
-        resolved,
-        emojis,
-        None,
-        Some(msg.author.id),
-    );
+    let payload = v2_payload(card, None, Some(msg.author.id));
     let sent = raw::send_channel_message(
         client,
         &config.discord_token,
