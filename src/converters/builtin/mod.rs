@@ -1201,7 +1201,10 @@ async fn resolve_webhook(
 ///
 /// Mesajın bulunduğu kanal bir alt başlık veya forum gönderisiyse webhook **üst kanalda**
 /// çözümlenir ve gönderim `thread_id` ile o alt başlığa yapılır (bkz. [`webhook_target`]).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Gönderim bağlamı ve ödünç alınan kart verileri ayrı ömürlere sahip"
+)]
 async fn send_via_webhook(
     ctx: &Context,
     client: &reqwest::Client,
@@ -1490,6 +1493,10 @@ pub enum HandleResult {
 }
 
 /// Native kart akışı. `Failed` dönerse özgün mesaj olduğu gibi bırakılır.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Gönderim aşamaları ortak gecikme bütçesi ve telemetri kullanıyor"
+)]
 pub async fn handle(
     ctx: &Context,
     msg: &Message,
@@ -2169,7 +2176,10 @@ fn card_allowed_mentions(msg: &Message, tag_sender: bool) -> Option<serde_json::
 ///
 /// `sender` verilirse kartın üstünde paylaşanın etiketi durur ve [`card_allowed_mentions`]
 /// sayesinde ping atmaz; `impersonation` verilirse mesaj kullanıcının adıyla gider (taklit).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Gönderim bağlamı ve ödünç alınan kart verileri ayrı ömürlere sahip"
+)]
 fn v2_payload(
     msg: &Message,
     parsed: &ParsedPost,
@@ -2202,7 +2212,10 @@ fn v2_payload(
 
 /// Components V2 kartını gönderir. Taklit istenmişse önce webhook denenir, olmazsa
 /// mesaj bot adına gönderilir (kart yine tek parça kalır).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Gönderim bağlamı ve ödünç alınan kart verileri ayrı ömürlere sahip"
+)]
 async fn send_components_v2(
     ctx: &Context,
     msg: &Message,

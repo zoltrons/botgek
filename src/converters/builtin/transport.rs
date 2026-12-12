@@ -56,6 +56,10 @@ pub fn retry_after(headers: &reqwest::header::HeaderMap, body: &str) -> Duration
 static COOLDOWNS: LazyLock<Mutex<HashMap<String, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Yeniden deneme bütçesi ve belirsiz gönderim kararı aynı döngüyü paylaşıyor"
+)]
 pub async fn send(
     client: &reqwest::Client,
     request: reqwest::RequestBuilder,

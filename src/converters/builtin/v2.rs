@@ -420,6 +420,10 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
 /// (varsa) topluluk notu, alıntı(lar),
 /// medya galerisi, metrikler ve alt bilgi. Platforma özel kartı olmayan tüm gönderiler
 /// bu yolu kullanır.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Kart bileşenlerinin sırası ve ortak bileşen bütçesi birlikte yönetiliyor"
+)]
 fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     let mut children: Vec<Value> = Vec::new();
     let hidden = hidden(card);

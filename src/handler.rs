@@ -548,7 +548,10 @@ pub(crate) fn can_manage_messages(
             return allowed(guild.user_permissions_in(channel, member));
         }
     }
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "Kanal önbellekte yoksa üye izinlerine geri dönülür"
+    )]
     member.permissions(&ctx.cache).is_ok_and(allowed)
 }
 

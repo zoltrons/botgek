@@ -46,6 +46,10 @@ pub struct PricePoint {
 
 /// Grafiği PNG olarak çizer. En az iki fiyat değişimi ya da tek değişimden sonra geçen süre
 /// gerekir; çizilecek bir şey yoksa `None`. `money` tutarı eksen yazısına çevirir (`$8.25`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "Grafik katmanlarının çizim sırası tek yüzeyde korunuyor"
+)]
 pub fn render(points: &[PricePoint], now: i64, money: impl Fn(u64) -> String) -> Option<Vec<u8>> {
     let points = merge(points);
     let first = points.first()?;

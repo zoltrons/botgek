@@ -300,7 +300,10 @@ fn interaction_settings(settings: &GuildSettings) -> GuildSettings {
 /// `actor` **komutu kullanan** kullanıcıdır: rol filtresinden o geçer, kartın "Gönderen"
 /// etiketinde o görünür ve kartı silme yetkisi ona kaydedilir (mesaj komutunda da hedef
 /// mesajın yazarı değil).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Komutun Discord bağlamı ve dönüşüm girdileri çağırandan ayrı alınır"
+)]
 pub async fn convert_now(
     ctx: &Context,
     content: &str,

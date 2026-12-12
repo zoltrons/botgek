@@ -34,7 +34,7 @@ komut işleyicisi ─► `converters::convert_now`.
 | Gönderim, webhook taklidi, silme | `builtin/mod.rs` (`handle`), `raw.rs`, `transport.rs` | pipeline.md | `send_via_webhook`, `delete_original` | `cargo test builtin` |
 | Önbellek, tek uçuş, hata önbelleği | `builtin/cache.rs`, `coordination.rs` | pipeline.md | `post_cache_key` | `cargo test cache` |
 | Kuyruk, eşzamanlılık, `/dönüştür` akışı | `src/converters/mod.rs` | converters.md | `enqueue_message`, `convert_now` | `cargo test converters::` |
-| Kaynak mesaj düzenlendi/silindi | `src/converters/tracking.rs`, `handler.rs` | handler.md | `message_update`, `message_delete` | `cargo test handler` (tracking'in testi yok) |
+| Kaynak mesaj düzenlendi/silindi | `src/converters/tracking.rs`, `handler.rs` | handler.md | `message_update`, `message_delete` | `cargo test --locked converters::tracking` + `cargo test --locked converters::tests` |
 | Slash/mesaj komutu ekle-değiştir | `src/commands/mod.rs` | commands.md | `register`, `everywhere` | `cargo test commands::` |
 | Komut kancası, panik koruması | `src/commands/hooks.rs` | commands.md | `pre_command`, `post_command` | `cargo test hooks` |
 | Letterboxd takip akışı (`/letterboxd`) | `src/letterboxd_feed.rs`, `src/commands/letterboxd.rs` | platforms/letterboxd.md | `diary`, `follow_letterboxd` | `cargo test letterboxd` |

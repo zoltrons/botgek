@@ -46,6 +46,10 @@ cargo test --locked
 ## Kod beklentileri
 
 - Biçimlendirme `rustfmt` ile, lint'ler Clippy `-D warnings` ile zorunludur.
+- Yeni işlevlerde hedef 80 satır ve 5 parametredir. Clippy sınırı 140 satır ve 7 parametredir.
+  Satır sayısını Clippy hesaplar. İstisnayı ilgili öğede gerekçeli `#[expect(..., reason = "...")]`
+  ile sınırlayın. Mevcut istisna gereksiz hale geldiğinde kaldırın.
+- AI araçlarıyla çalışırken [AGENTS.md](AGENTS.md) içindeki değişiklik ve doğrulama kurallarını uygulayın.
 - Ağ erişiminde zaman aşımı, yanıt boyutu sınırı ve hata davranışı tanımlanmalıdır.
 - Kullanıcı girdisinden gelen URL'lerde public adres ve yönlendirme doğrulaması atlanmamalıdır.
 - Yeni bağımlılık ekliyorsanız gerekçesini ve alternatiflerini PR'da belirtin.

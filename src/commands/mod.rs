@@ -321,7 +321,10 @@ async fn dispatch(
 
 /// Komuttan gelen metni karta dönüştürür ve etkileşimi yanıtlar (`/dönüştür`, mesaj komutu,
 /// `/steam`). Etkileşim henüz yanıtlanmamış olmalıdır: önce ertelenir.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Komutun Discord bağlamı ve dönüşüm girdileri çağırandan ayrı alınır"
+)]
 pub(crate) async fn convert_for_command(
     ctx: &Context,
     command: &CommandInteraction,

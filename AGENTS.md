@@ -38,3 +38,26 @@ Read the matching module doc before changing a module.
 
 The bot serves a development/debug MCP server at `/mcp` on the WebUI address, guarded by
 `MCP_TOKEN`. Setup, client registration, call examples, tools, and limits: [docs/MCP.md](docs/MCP.md).
+
+## AI-assisted changes
+
+- Start with a concrete failure case and the behavior that must remain unchanged. Inspect the
+  callers, the relevant module invariants and the existing test before editing.
+- Keep one behavioral change per commit. Stage named paths, inspect the staged diff and run
+  `git diff --cached --check`. Preserve unrelated edits. Separate formatting and refactors
+  from behavior changes when they affect unrelated code.
+- Aim for at most 80 Clippy-counted lines and 5 parameters per new function. CI enforces 140
+  lines and 7 parameters via `clippy.toml`. Extract a coherent operation when a limit is reached.
+  Do not group unrelated arguments or raise thresholds just to pass CI.
+- Keep lint exceptions local. Prefer `#[expect(clippy::..., reason = "...")]` on the smallest
+  item and explain the invariant that requires it. Never disable a lint project-wide to fix a
+  single finding. Do not remove assertions, ignore tests or loosen fixtures to get green checks.
+- Return or handle production errors explicitly. For a retry, document why replay is safe.
+  Never repeat a Discord send with an unknown outcome. Bound queues, external waits and retries.
+  Release synchronous locks before awaiting. Keep task guards alive through the final side effect.
+- For fixes, add a regression test or record the concrete testing gap. For concurrent changes
+  exercise different event orders, cancellation and cleanup. Use deterministic signals in tests.
+  Keep live services, production data and credentials out of fixtures and logs.
+- Run the narrow test after each change. Before handoff run `cargo fmt --all --check`,
+  `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`. Follow
+  CONTRIBUTING.md for panel changes. Report skipped checks and remaining risks explicitly.
