@@ -33,24 +33,39 @@ struct ConversionJob {
     /// Kuyruğa giriş anı; işçi aldığında bekleme süresi metriklenir.
     enqueued_at: std::time::Instant,
     /// Kaynak mesaj iş bitene kadar "dönüşümde" sayılır.
-    _in_flight: InFlight,
+    guard: InFlight,
 }
 
 static CONVERSION_QUEUE: OnceLock<Sender<ConversionJob>> = OnceLock::new();
 
-/// Kuyruğa girip kartı henüz kaydedilmemiş kaynak mesajlar. Kart kaydı `finish()` içinde
-/// yazıldığı için bu sürede gelen düzenleme kartı bulamaz ve ikinci kart üretirdi
-/// (bkz. [`tracking::source_edited`]). En fazla kuyruk + işçi kadar kimlik tutar.
-static IN_FLIGHT: LazyLock<std::sync::Mutex<std::collections::HashSet<MessageId>>> =
-    LazyLock::new(Default::default);
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Change {
+    #[default]
+    None,
+    Edited,
+    Deleted,
+}
 
-/// Kimliği iş bitene (ya da görev paniklenene) kadar [`IN_FLIGHT`]'ta tutar.
+#[derive(Default)]
+struct Active {
+    change: Change,
+    // İş bırakılınca gönderici düşer ve bekleyen olaylar uyanır.
+    done: tokio::sync::watch::Sender<()>,
+}
+
+type Jobs = std::collections::HashMap<MessageId, Active>;
+static IN_FLIGHT: LazyLock<std::sync::Mutex<Jobs>> = LazyLock::new(Default::default);
+
 struct InFlight(MessageId);
 
 impl InFlight {
-    fn new(id: MessageId) -> Self {
-        in_flight().insert(id);
-        Self(id)
+    fn new(id: MessageId) -> Option<Self> {
+        let mut jobs = in_flight();
+        let std::collections::hash_map::Entry::Vacant(slot) = jobs.entry(id) else {
+            return None;
+        };
+        slot.insert(Active::default());
+        Some(Self(id))
     }
 }
 
@@ -60,15 +75,23 @@ impl Drop for InFlight {
     }
 }
 
-fn in_flight() -> std::sync::MutexGuard<'static, std::collections::HashSet<MessageId>> {
+fn in_flight() -> std::sync::MutexGuard<'static, Jobs> {
     IN_FLIGHT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Bu kaynak mesajın dönüşümü hâlâ sürüyor mu?
-pub(crate) fn converting(id: MessageId) -> bool {
-    in_flight().contains(&id)
+fn change(id: MessageId) -> Change {
+    in_flight().get(&id).map_or(Change::None, |job| job.change)
+}
+
+fn mark(id: MessageId, change: Change) -> Option<tokio::sync::watch::Receiver<()>> {
+    let mut jobs = in_flight();
+    let job = jobs.get_mut(&id)?;
+    if job.change != Change::Deleted {
+        job.change = change;
+    }
+    Some(job.done.subscribe())
 }
 
 static CONVERSION_SLOTS: LazyLock<std::sync::Arc<Semaphore>> =
@@ -83,6 +106,7 @@ fn spawn_job(job: ConversionJob, permit: tokio::sync::OwnedSemaphorePermit) {
     // kuyruk tüketicisini öldürmez.
     tokio::spawn(async move {
         let _permit = permit;
+        let _guard = job.guard;
         process_message(
             &job.ctx,
             &job.msg,
@@ -346,6 +370,7 @@ async fn prepare_job(
 
     // 2. Modüle Özel Rol Tabanlı Allowlist / Blacklist Filtresi
     let role_filter = settings.role_filter(parsed.platform.into());
+    let guard = InFlight::new(msg.id)?;
     if !crate::policy::allows(
         ctx,
         msg.guild_id,
@@ -366,7 +391,7 @@ async fn prepare_job(
         settings: settings.clone(),
         parsed,
         enqueued_at: std::time::Instant::now(),
-        _in_flight: InFlight::new(msg.id),
+        guard,
     })
 }
 
@@ -400,17 +425,20 @@ async fn process_message(
 mod tests {
     use super::*;
 
-    #[test]
-    fn source_stays_in_flight_until_its_job_is_dropped() {
+    #[tokio::test]
+    async fn edits_wait_for_release_and_deletion_wins() {
         let id = MessageId::new(424_242);
-        assert!(!converting(id));
-        let guard = InFlight::new(id);
-        assert!(converting(id), "kuyruktaki iş düzenlemeyi bekletmeli");
+        let guard = InFlight::new(id).unwrap();
+        assert!(InFlight::new(id).is_none());
+        let mut waiter = mark(id, Change::Edited).unwrap();
+        assert_eq!(change(id), Change::Edited);
+        mark(id, Change::Deleted);
+        mark(id, Change::Edited);
+        assert_eq!(change(id), Change::Deleted);
+        assert!(!waiter.has_changed().unwrap());
         drop(guard);
-        assert!(
-            !converting(id),
-            "iş bitince (ya da kuyruk reddedince) kimlik bırakılmalı"
-        );
+        assert!(waiter.changed().await.is_err());
+        assert!(InFlight::new(id).is_some());
     }
 
     #[tokio::test]

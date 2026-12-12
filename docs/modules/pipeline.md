@@ -61,7 +61,7 @@ Sıra, gerçek kodda ayrıntılı yorumlanmıştır. Özet:
    (`send_channel_message`), etkileşimde etkileşim yanıtı (`InteractionDelivery`). `fallback_only` ise
    kanal mesajı 403 dönünce kart etkileşim yanıtına yazılır. Webhook belirsizse ya da
    token eskiyse bir kez yenilenir.
-5. Başarıdan sonra `finish()`: `DELETE_ORIGINAL` ve etkin `engine.delete_original` açıksa ve mesajda ek/çıkartma yoksa orijinal mesaj silinir, `store` kaydı yazılır,
+5. Başarıdan sonra `finish()`: `DELETE_ORIGINAL` ve etkin `engine.delete_original` açıksa ve düzenlenmemiş, eksiz, çıkartmasız mesaj REST üzerinden doğrulanırsa orijinal mesaj silinir, `store` kaydı yazılır,
    telemetri güncellenir.
 6. Ertelenmiş zenginleştirme (`spawn_enrichment`): kartın kritik yolunda olmayan ek veri (iplik konumu
    `🧵 2/4`, yanıtlanan X gönderisinin metni) kart gönderildikten sonra `enrich` ile çekilir ve kart geldiği

@@ -8,7 +8,7 @@
 //! - Kaynak silinirse kart da silinir.
 //! - Kaynak düzenlenirse: bağlantı değişmediyse hiçbir şey yapılmaz; bağlantı değiştiyse eski
 //!   kart silinir ve yeni bağlantı varsa normal akıştan yeniden dönüştürülür.
-//! - Mesajın dönüşümü sürerken gelen düzenleme yok sayılır (kart henüz kaydedilmemiştir).
+//! - Mesajın dönüşümü sürerken gelen düzenleme kart kaydının tamamlanmasını bekler.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +27,9 @@ const EDIT_WINDOW: Duration = Duration::from_secs(3600);
 
 /// Silinen mesajdan üretilmiş kart varsa onu da siler.
 pub async fn source_deleted(ctx: &Context, source_id: MessageId) {
+    if let Some(mut done) = super::mark(source_id, super::Change::Deleted) {
+        let _ = done.changed().await;
+    }
     let Some(card) = crate::store::blocking(move || crate::store::card_for_source(source_id)).await
     else {
         return;
@@ -37,11 +40,14 @@ pub async fn source_deleted(ctx: &Context, source_id: MessageId) {
 /// Toplu silmede (`message_delete_bulk`) her kaynak için [`source_deleted`] çalışır.
 pub async fn sources_deleted(ctx: &Context, source_ids: &[MessageId]) {
     for id in source_ids {
+        super::mark(*id, super::Change::Deleted);
+    }
+    for id in source_ids {
         source_deleted(ctx, *id).await;
     }
 }
 
-async fn delete_card(ctx: &Context, card: &crate::store::SourceCard) {
+async fn delete_card(ctx: &Context, card: &crate::store::SourceCard) -> bool {
     match card
         .channel_id
         .delete_message(&ctx.http, card.card_id)
@@ -52,10 +58,11 @@ async fn delete_card(ctx: &Context, card: &crate::store::SourceCard) {
         Err(err) if is_not_found(&err) => {}
         Err(err) => {
             warn!(card = %card.card_id, "Kart silinemedi: {err:?}");
-            return;
+            return false;
         }
     }
     crate::converters::builtin::forget_author(card.card_id).await;
+    true
 }
 
 fn is_not_found(err: &serenity::Error) -> bool {
@@ -110,27 +117,10 @@ pub async fn source_edited(
         return;
     }
     // Kart henüz kaydedilmedi: kayıt aranırsa bulunamaz ve düzenleme ikinci kart üretirdi.
-    if too_old(event.id) || super::converting(event.id) {
-        return;
+    if let Some(mut done) = super::mark(event.id, super::Change::Edited) {
+        let _ = done.changed().await;
     }
-
-    let parsed = parser::parse_message(content);
-    let id = event.id;
-    let existing = crate::store::blocking(move || crate::store::card_for_source(id)).await;
-
-    let action = edit_action(
-        existing.as_ref().map(|card| card.source_url.as_str()),
-        parsed.as_ref().map(|parsed| parsed.original_url.as_str()),
-    );
-    if action == EditAction::Keep {
-        return;
-    }
-    info!(message = %event.id, edited_at = %edited_at, "Kaynak mesaj düzenlendi");
-
-    if let Some(card) = &existing {
-        delete_card(ctx, card).await;
-    }
-    if action == EditAction::RemoveCard {
+    if too_old(event.id) {
         return;
     }
 
@@ -145,6 +135,32 @@ pub async fn source_edited(
     if message.author.bot || message.author.id == ctx.cache.current_user().id {
         return;
     }
+    // Gecikmiş bir olay daha yeni bir sürümün kartını kaldırmasın.
+    if message.content != content || message.edited_timestamp != Some(edited_at) {
+        return;
+    }
+    let parsed = parser::parse_message(content);
+    let id = event.id;
+    let existing = crate::store::blocking(move || crate::store::card_for_source(id)).await;
+
+    let action = edit_action(
+        existing.as_ref().map(|card| card.source_url.as_str()),
+        parsed.as_ref().map(|parsed| parsed.original_url.as_str()),
+    );
+    if action == EditAction::Keep {
+        return;
+    }
+    info!(message = %event.id, edited_at = %edited_at, "Kaynak mesaj düzenlendi");
+
+    if let Some(card) = &existing
+        && !delete_card(ctx, card).await
+    {
+        return;
+    }
+    if action == EditAction::RemoveCard {
+        return;
+    }
+
     message.guild_id = message.guild_id.or(event.guild_id);
     if message.member.is_none() {
         message.member = event.member.clone().flatten();

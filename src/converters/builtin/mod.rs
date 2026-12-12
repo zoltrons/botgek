@@ -1342,6 +1342,15 @@ async fn delete_user_message(ctx: &Context, msg: &Message) -> bool {
     if let Some(wait) = delete_wait(msg.id) {
         tokio::time::sleep(wait).await;
     }
+    if super::change(msg.id) != super::Change::None {
+        return false;
+    }
+    let Ok(current) = msg.channel_id.message(&ctx.http, msg.id).await else {
+        return false;
+    };
+    if !unchanged_source(msg, &current) || super::change(msg.id) != super::Change::None {
+        return false;
+    }
     match msg.delete(&ctx.http).await {
         Ok(()) => true,
         Err(err) => {
@@ -1585,6 +1594,9 @@ pub async fn handle(
     let webhook_wait = webhook_wait(media_done);
 
     // Kart **yalnızca** Components V2 olarak gönderilir (klasik embed yedeği yoktur).
+    if delivery.is_none() && super::change(msg.id) != super::Change::None {
+        return HandleResult::Busy;
+    }
     match send_components_v2(
         ctx,
         msg,
@@ -2311,7 +2323,10 @@ async fn send_components_v2(
 }
 /// `DELETE_ORIGINAL` bot genelinde üst anahtardır; sunucu/kanal ayarı yalnızca silmeyi kapatabilir.
 fn should_delete_original(config: &Config, engine: &EngineSettings, msg: &Message) -> bool {
-    config.delete_original && engine.delete_original && !carries_files(msg)
+    config.delete_original
+        && engine.delete_original
+        && msg.edited_timestamp.is_none()
+        && !carries_files(msg)
 }
 
 /// Mesajda kartın taşımadığı dosya (ek, çıkartma) var mı? Varsa silmek onları geri dönüşsüz yok eder.
@@ -2319,12 +2334,15 @@ fn carries_files(msg: &Message) -> bool {
     !msg.attachments.is_empty() || !msg.sticker_items.is_empty()
 }
 
+fn unchanged_source(original: &Message, current: &Message) -> bool {
+    original.content == current.content
+        && original.edited_timestamp == current.edited_timestamp
+        && !carries_files(current)
+}
+
 /// Apps → Sil izni ve "AI tetiklenmesin" kuralı mesaj metninden bağımsız çalışır.
 ///
-/// Silme **arka planda** yapılır: kart kullanıcıya çoktan görünmüştür, bu REST çağrısı dönüşüm
-/// süresine eklenmez (ve mesaj işleme döngüsü serbest kalır). Silme,
-/// kart gönderildikten **sonra** ve [`DELETE_MIN_AGE`] kadar gecikmeyle yapılır (hayalet
-/// mesaj önlemi).
+/// Silme tamamlanana kadar iş kaydı tutulur.
 async fn finish(
     ctx: &Context,
     msg: &Message,
@@ -2357,27 +2375,19 @@ async fn finish(
     if !delete_original {
         return;
     }
-    // Kart gönderildi; orijinal mesaj arka planda silinir. Silme yine en az DELETE_MIN_AGE
-    // yaşına gelene kadar bekler: gönderenin istemcisi optimistic mesajını eşleştirebilsin.
-    let ctx = ctx.clone();
-    let msg = msg.clone();
-    let source_url = source_url.to_string();
-    tokio::spawn(async move {
-        let delete_started = std::time::Instant::now();
-        let deleted = delete_user_message(&ctx, &msg).await;
-        crate::telemetry::record_phase(crate::telemetry::Phase::Delete, delete_started.elapsed());
-        // Orijinal kaldı: kart ona bağlanır, yoksa düzenleme ikinci kart üretir, silme kartı bırakır.
-        if !deleted {
-            remember_card_for_source(
-                message_id,
-                msg.channel_id,
-                msg.author.id,
-                msg.id,
-                source_url,
-            )
-            .await;
-        }
-    });
+    let delete_started = std::time::Instant::now();
+    let deleted = delete_user_message(ctx, msg).await;
+    crate::telemetry::record_phase(crate::telemetry::Phase::Delete, delete_started.elapsed());
+    if !deleted {
+        remember_card_for_source(
+            message_id,
+            msg.channel_id,
+            msg.author.id,
+            msg.id,
+            source_url.to_string(),
+        )
+        .await;
+    }
 }
 
 #[cfg(test)]
@@ -2589,6 +2599,15 @@ mod message_tests {
         )
         .expect("kayıtlı bağlantı kullanılmalı");
         assert_eq!(parsed.platform, Platform::Spotify);
+    }
+
+    #[test]
+    fn edited_source_is_preserved() {
+        let original = Message::default();
+        let mut current = original.clone();
+        assert!(unchanged_source(&original, &current));
+        current.content.push_str("yeni açıklama");
+        assert!(!unchanged_source(&original, &current));
     }
 
     /// DELETE_ORIGINAL açıkken bile dosyalı mesaj silinmemeli: kart dosyayı taşımaz.
