@@ -420,10 +420,6 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
 /// (varsa) topluluk notu, alıntı(lar),
 /// medya galerisi, metrikler ve alt bilgi. Platforma özel kartı olmayan tüm gönderiler
 /// bu yolu kullanır.
-#[expect(
-    clippy::too_many_lines,
-    reason = "Kart bileşenlerinin sırası ve ortak bileşen bütçesi birlikte yönetiliyor"
-)]
 fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     let mut children: Vec<Value> = Vec::new();
     let hidden = hidden(card);
@@ -483,11 +479,106 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         }
         children.push(preview);
     }
+    // Gönderinin kendi medyası alıntının üstünde durur (X düzeni); alıntının medyası altında kalır.
+    let mut quote_start = children.len();
+    let QuoteLayout {
+        nested_has_thumbnail,
+        quote_shown,
+        quote_note,
+    } = append_quote(card, &mut children, &mut body, hidden);
+    let mut read_more = None;
+    if reddit_body {
+        // Kullanıcı notu, alıntı ve önizleme de aynı 4000 karakterlik sınıra sayılır. Sınır aşılırsa
+        // en uzun metin düğmesiz kesilirdi (not geri gelmez); gövde kalan yere sığacak kadar kısalır.
+        let used = card.user_comment.map_or(0, |c| c.trim().chars().count())
+            + total_text_chars(&[], &children)
+            + body.iter().map(|part| part.chars().count()).sum::<usize>();
+        let limit = REDDIT_BODY_LIMIT
+            .min(CUMULATIVE_TEXT_LIMIT.saturating_sub(used + REDDIT_FOOTER_RESERVE))
+            .max(REDDIT_BODY_MIN);
+        if post_text.chars().count() > limit {
+            read_more = pager::read_more_row(card.post, hidden);
+        }
+        let link = read_more.is_none().then_some(card.post.url.as_str());
+        body.insert(body_index, clamp_body(post_text, limit, link));
+    }
+    if !body.is_empty() {
+        // Reddit başlığı bir başlık satırıdır; altındaki metinle arasına boş satır gerekmez.
+        let joined = match body.split_first() {
+            Some((title, rest)) if title.starts_with("### ") && !rest.is_empty() => {
+                format!("{title}\n{}", rest.join("\n\n"))
+            }
+            _ => body.join("\n\n"),
+        };
+        let wrapped = spoiler_wrap(&joined, hidden);
+        if !wrapped.is_empty() {
+            children.insert(body_pos, text(wrapped));
+            quote_start += 1;
+            if let Some(row) = read_more {
+                children.insert(body_pos + 1, row);
+                quote_start += 1;
+            }
+        } else if let Some(row) = read_more {
+            children.insert(body_pos, row);
+            quote_start += 1;
+        }
+    }
+    if let Some(gallery) = media_gallery(card, nested_has_thumbnail) {
+        let mut at = if card.post.media.is_empty() {
+            children.len()
+        } else {
+            quote_start
+        };
+        children.insert(at, gallery);
+        // Yalnızca uzak URL'li görseller sayfalanır (indirilen `attachment://` dosyalar değil).
+        if !nested_has_thumbnail
+            && card
+                .resolved
+                .images
+                .iter()
+                .all(|url| url.starts_with("http"))
+            && let Some(row) = pager::pager_row(card.post, 0)
+        {
+            at += 1;
+            children.insert(at, row);
+        }
+    }
+    children.extend(quote_note);
+    // Alıntıdan sonra çizgisiz küçük boşluk: metrik satırı alıntının metriği gibi okunmasın.
+    if quote_shown {
+        children.push(components::separator(false, 1));
+    }
+    if let Some(metrics) = metrics_line(card.post, card.options, card.emojis) {
+        children.push(text(metrics));
+    }
+    children.push(text(meta_line(card)));
+
+    if children.len() > MAX_CONTAINER_CHILDREN {
+        let last = children.pop();
+        children.truncate(MAX_CONTAINER_CHILDREN - 1);
+        if let Some(meta) = last {
+            children.push(meta);
+        }
+    }
+
+    children
+}
+
+struct QuoteLayout {
+    nested_has_thumbnail: bool,
+    quote_shown: bool,
+    quote_note: Option<Value>,
+}
+
+fn append_quote(
+    card: &V2Card<'_>,
+    children: &mut Vec<Value>,
+    body: &mut Vec<String>,
+    hidden: bool,
+) -> QuoteLayout {
     let mut nested_has_thumbnail = false;
     let mut quote_shown = false;
     let mut quote_note = None;
-    // Gönderinin kendi medyası alıntının üstünde durur (X düzeni); alıntının medyası altında kalır.
-    let mut quote_start = children.len();
     if card.options.show_quote
         && let Some(quote) = card.post.quote.as_deref()
     {
@@ -587,82 +678,11 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             }
         }
     }
-    let mut read_more = None;
-    if reddit_body {
-        // Kullanıcı notu, alıntı ve önizleme de aynı 4000 karakterlik sınıra sayılır. Sınır aşılırsa
-        // en uzun metin düğmesiz kesilirdi (not geri gelmez); gövde kalan yere sığacak kadar kısalır.
-        let used = card.user_comment.map_or(0, |c| c.trim().chars().count())
-            + total_text_chars(&[], &children)
-            + body.iter().map(|part| part.chars().count()).sum::<usize>();
-        let limit = REDDIT_BODY_LIMIT
-            .min(CUMULATIVE_TEXT_LIMIT.saturating_sub(used + REDDIT_FOOTER_RESERVE))
-            .max(REDDIT_BODY_MIN);
-        if post_text.chars().count() > limit {
-            read_more = pager::read_more_row(card.post, hidden);
-        }
-        let link = read_more.is_none().then_some(card.post.url.as_str());
-        body.insert(body_index, clamp_body(post_text, limit, link));
+    QuoteLayout {
+        nested_has_thumbnail,
+        quote_shown,
+        quote_note,
     }
-    if !body.is_empty() {
-        // Reddit başlığı bir başlık satırıdır; altındaki metinle arasına boş satır gerekmez.
-        let joined = match body.split_first() {
-            Some((title, rest)) if title.starts_with("### ") && !rest.is_empty() => {
-                format!("{title}\n{}", rest.join("\n\n"))
-            }
-            _ => body.join("\n\n"),
-        };
-        let wrapped = spoiler_wrap(&joined, hidden);
-        if !wrapped.is_empty() {
-            children.insert(body_pos, text(wrapped));
-            quote_start += 1;
-            if let Some(row) = read_more {
-                children.insert(body_pos + 1, row);
-                quote_start += 1;
-            }
-        } else if let Some(row) = read_more {
-            children.insert(body_pos, row);
-            quote_start += 1;
-        }
-    }
-    if let Some(gallery) = media_gallery(card, nested_has_thumbnail) {
-        let mut at = if card.post.media.is_empty() {
-            children.len()
-        } else {
-            quote_start
-        };
-        children.insert(at, gallery);
-        // Yalnızca uzak URL'li görseller sayfalanır (indirilen `attachment://` dosyalar değil).
-        if !nested_has_thumbnail
-            && card
-                .resolved
-                .images
-                .iter()
-                .all(|url| url.starts_with("http"))
-            && let Some(row) = pager::pager_row(card.post, 0)
-        {
-            at += 1;
-            children.insert(at, row);
-        }
-    }
-    children.extend(quote_note);
-    // Alıntıdan sonra çizgisiz küçük boşluk: metrik satırı alıntının metriği gibi okunmasın.
-    if quote_shown {
-        children.push(components::separator(false, 1));
-    }
-    if let Some(metrics) = metrics_line(card.post, card.options, card.emojis) {
-        children.push(text(metrics));
-    }
-    children.push(text(meta_line(card)));
-
-    if children.len() > MAX_CONTAINER_CHILDREN {
-        let last = children.pop();
-        children.truncate(MAX_CONTAINER_CHILDREN - 1);
-        if let Some(meta) = last {
-            children.push(meta);
-        }
-    }
-
-    children
 }
 
 /// Reddit metin gönderisinin kartta gösterilen en uzun gövdesi; devamı "Devamını oku" düğmesiyle okunur.

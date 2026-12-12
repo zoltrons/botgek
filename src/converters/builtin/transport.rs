@@ -56,10 +56,6 @@ pub fn retry_after(headers: &reqwest::header::HeaderMap, body: &str) -> Duration
 static COOLDOWNS: LazyLock<Mutex<HashMap<String, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Yeniden deneme bütçesi ve belirsiz gönderim kararı aynı döngüyü paylaşıyor"
-)]
 pub async fn send(
     client: &reqwest::Client,
     request: reqwest::RequestBuilder,
@@ -199,21 +195,30 @@ pub async fn send(
         telemetry::rest(class, telemetry::Rest::Timeout);
         Err(Error::Ambiguous)
     };
+    record_result(class, total_started, &result);
+    result
+}
+
+fn record_result(
+    class: crate::telemetry::RouteClass,
+    total_started: Instant,
+    result: &Result<String, Error>,
+) {
+    use crate::telemetry;
     telemetry::rest_time(class, telemetry::Rest::Total, total_started.elapsed());
-    match &result {
+    match result {
         Err(Error::Ambiguous) => telemetry::rest(class, telemetry::Rest::Ambiguous),
         Err(Error::InvalidPayload) => telemetry::rest(class, telemetry::Rest::Invalid),
         _ => {}
     }
     if total_started.elapsed() >= Duration::from_secs(2) {
         telemetry::rest(class, telemetry::Rest::Slow);
-        warn!(
+        tracing::warn!(
             route = ?class,
             elapsed_ms = total_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
             "Slow Discord REST call"
         );
     }
-    result
 }
 
 #[cfg(test)]

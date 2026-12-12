@@ -46,10 +46,6 @@ pub struct PricePoint {
 
 /// Grafiği PNG olarak çizer. En az iki fiyat değişimi ya da tek değişimden sonra geçen süre
 /// gerekir; çizilecek bir şey yoksa `None`. `money` tutarı eksen yazısına çevirir (`$8.25`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "Grafik katmanlarının çizim sırası tek yüzeyde korunuyor"
-)]
 pub fn render(points: &[PricePoint], now: i64, money: impl Fn(u64) -> String) -> Option<Vec<u8>> {
     let points = merge(points);
     let first = points.first()?;
@@ -176,8 +172,13 @@ pub fn render(points: &[PricePoint], now: i64, money: impl Fn(u64) -> String) ->
         );
     }
 
+    draw_months(&mut pixmap, &font, &plot, baseline);
+    pixmap.encode_png().ok()
+}
+
+fn draw_months(pixmap: &mut Pixmap, font: &FontRef<'_>, plot: &Plot, baseline: f32) {
     // Ay işaretleri: en çok 8 yazı; ocak ayı (ve ilk işaret) yılı gösterir.
-    let ticks = month_ticks(first.at, end);
+    let ticks = month_ticks(plot.start, plot.end);
     let step = match ticks.len() {
         0..=8 => 1,
         9..=16 => 2,
@@ -194,7 +195,7 @@ pub fn render(points: &[PricePoint], now: i64, money: impl Fn(u64) -> String) ->
         if x < LEFT + 24.0 || x > WIDTH as f32 - RIGHT - 24.0 {
             continue;
         }
-        vline(&mut pixmap, x, baseline);
+        vline(pixmap, x, baseline);
         let label = if month == 0 || first_label {
             year.to_string()
         } else {
@@ -202,8 +203,8 @@ pub fn render(points: &[PricePoint], now: i64, money: impl Fn(u64) -> String) ->
         };
         first_label = false;
         draw_text(
-            &mut pixmap,
-            &font,
+            pixmap,
+            font,
             &label,
             x,
             baseline + 34.0,
@@ -211,8 +212,6 @@ pub fn render(points: &[PricePoint], now: i64, money: impl Fn(u64) -> String) ->
             MUTED,
         );
     }
-
-    pixmap.encode_png().ok()
 }
 
 /// Aynı fiyatın art arda gelen kayıtlarını birleştirir (SteamDB aynı indirimi iki kez yazabilir).
