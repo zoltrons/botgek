@@ -67,9 +67,7 @@ pub async fn send(
     let class = RouteClass::classify(&route);
     telemetry::rest(class, telemetry::Rest::Request);
     let total_started = Instant::now();
-    let request = if let Ok(request) = request.build() {
-        request
-    } else {
+    let Ok(request) = request.build() else {
         telemetry::rest(class, telemetry::Rest::Invalid);
         telemetry::rest_time(class, telemetry::Rest::Total, total_started.elapsed());
         return Err(Error::InvalidPayload);
@@ -104,12 +102,10 @@ pub async fn send(
             }
             tokio::time::sleep(wait).await;
             let attempt_started = Instant::now();
-            let mut response = if let Ok(response) = client
+            let Ok(mut response) = client
                 .execute(request.try_clone().ok_or(Error::InvalidPayload)?)
                 .await
-            {
-                response
-            } else {
+            else {
                 telemetry::rest_attempt(class, attempt_started.elapsed(), None);
                 return Err(Error::Ambiguous);
             };
@@ -135,9 +131,7 @@ pub async fn send(
                     }
                 }
             }
-            let body = if let Ok(body) = String::from_utf8(bytes) {
-                body
-            } else {
+            let Ok(body) = String::from_utf8(bytes) else {
                 telemetry::rest_attempt(class, attempt_started.elapsed(), None);
                 return Err(Error::Ambiguous);
             };

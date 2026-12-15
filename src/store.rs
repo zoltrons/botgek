@@ -700,7 +700,7 @@ fn run_readonly(
         }
         values.push(
             (0..columns.len())
-                .map(|index| value_to_json(row.get_ref(index)?))
+                .map(|index| Ok(value_to_json(row.get_ref(index)?)))
                 .collect::<Result<Vec<_>, rusqlite::Error>>()?,
         );
     }
@@ -881,11 +881,9 @@ fn default_path() -> String {
 
 /// SQLite değerini JSON'a çevirir. BLOB içeriği bilinçli olarak yalnızca boyutla temsil
 /// edilir: teşhis sorguları ikili veri dökmemeli.
-fn value_to_json(
-    value: rusqlite::types::ValueRef<'_>,
-) -> Result<serde_json::Value, rusqlite::Error> {
+fn value_to_json(value: rusqlite::types::ValueRef<'_>) -> serde_json::Value {
     use rusqlite::types::ValueRef;
-    Ok(match value {
+    match value {
         ValueRef::Null => serde_json::Value::Null,
         ValueRef::Integer(number) => serde_json::Value::from(number),
         ValueRef::Real(number) => serde_json::Number::from_f64(number)
@@ -894,7 +892,7 @@ fn value_to_json(
             serde_json::Value::String(String::from_utf8_lossy(text).into_owned())
         }
         ValueRef::Blob(blob) => serde_json::Value::String(format!("<blob {} bytes>", blob.len())),
-    })
+    }
 }
 
 fn now_unix() -> i64 {

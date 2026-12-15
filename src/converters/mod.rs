@@ -2,7 +2,9 @@ pub mod builtin;
 pub mod parser;
 pub mod tracking;
 
-use serenity::all::{CommandInteraction, Context, Message, MessageId, MessageReference};
+use serenity::all::{
+    CommandInteraction, Context, Message, MessageId, MessageReference, MessageReferenceKind,
+};
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 use tokio::sync::Semaphore;
@@ -352,7 +354,7 @@ pub async fn convert_now(
     msg.author = actor.clone();
     msg.content = content.to_string();
     if let Some(target_id) = reply_to {
-        let mut reference = MessageReference::new(Default::default(), channel_id)
+        let mut reference = MessageReference::new(MessageReferenceKind::default(), channel_id)
             .message_id(target_id)
             .fail_if_not_exists(false);
         if let Some(guild_id) = guild_id {
@@ -400,10 +402,8 @@ async fn prepare_job(
     config: &Config,
     settings: &GuildSettings,
 ) -> Option<ConversionJob> {
-    let parsed = match parser::parse_message(&msg.content) {
-        Some(p) => p,
-        None => return None, // Desteklenen bir bağlantı bulunamadı
-    };
+    // Desteklenen bir bağlantı yoksa iş yok.
+    let parsed = parser::parse_message(&msg.content)?;
 
     // 1. Modül Etkinlik Kontrolü
     if !settings.enabled(parsed.platform.into()) {

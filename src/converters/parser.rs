@@ -25,7 +25,7 @@ pub enum Platform {
 }
 
 impl Platform {
-    pub fn display_name(&self) -> &'static str {
+    pub fn display_name(self) -> &'static str {
         match self {
             Platform::Twitter => "Twitter",
             Platform::TikTok => "TikTok",
@@ -596,22 +596,17 @@ fn count_spoiler_pipes(s: &str) -> usize {
             let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
             i += ticks;
             let mut j = i;
-            let mut closed = false;
             while j < bytes.len() {
                 if bytes[j] == b'`' {
                     let run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
                     if run == ticks {
                         i = j + run;
-                        closed = true;
                         break;
                     }
                     j += run;
                 } else {
                     j += 1;
                 }
-            }
-            if !closed {
-                continue;
             }
         } else if bytes[i..].starts_with(b"||") {
             count += 1;

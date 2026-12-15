@@ -7,6 +7,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
+use std::fmt::Write as _;
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -219,7 +220,10 @@ pub async fn login(
     if getrandom::fill(&mut random).is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let session: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let session = random.iter().fold(String::with_capacity(64), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    });
     let mut sessions = auth.sessions.lock().await;
     sessions.retain(|_, created| created.elapsed() < SESSION_TTL);
     if let Some(previous) = session_cookie(&headers) {

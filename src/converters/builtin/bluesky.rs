@@ -317,13 +317,11 @@ fn apply_link_facets(text: &str, facets: Option<&[Facet]>) -> String {
 
     let mut ranges: Vec<(usize, usize, String)> = Vec::new();
     for facet in facets {
-        let index = match facet.index.as_ref() {
-            Some(index) => index,
-            None => continue,
+        let Some(index) = facet.index.as_ref() else {
+            continue;
         };
-        let (start, end) = match (index.byte_start, index.byte_end) {
-            (Some(start), Some(end)) => (start, end),
-            _ => continue,
+        let (Some(start), Some(end)) = (index.byte_start, index.byte_end) else {
+            continue;
         };
         let uri = facet
             .features

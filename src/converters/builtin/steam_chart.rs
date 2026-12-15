@@ -334,6 +334,10 @@ enum Align {
 
 /// Yazıyı `y` dikey ortası olacak şekilde çizer: glif çizgileri tiny-skia yoluna çevrilip
 /// kenar yumuşatmalı doldurulur.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "x/y çizim koordinatları ve glif `g`, geometri kodunun yerleşik adları"
+)]
 fn draw_text(
     pixmap: &mut Pixmap,
     font: &FontRef<'_>,

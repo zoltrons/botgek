@@ -43,6 +43,10 @@ struct User {
 }
 
 #[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "alan adları dış API JSON anahtarlarının aynası"
+)]
 struct Asset {
     asset_type: String,
     #[serde(default)]
@@ -91,8 +95,8 @@ fn project_post(body: &str) -> Result<BuiltinPost, String> {
         &user.full_name
     };
     let mut author = Author::new(name.trim(), user.username.trim());
-    author.avatar = user.medium_avatar_url.clone();
-    author.profile_url = user.permalink.clone();
+    author.avatar.clone_from(&user.medium_avatar_url);
+    author.profile_url.clone_from(&user.permalink);
 
     let mut post = BuiltinPost::new(Platform::ArtStation, &project.permalink, author);
     let title = project.title.trim();

@@ -329,7 +329,7 @@ pub(super) fn from_html(
         canonical.clone(),
         Author::new(platform.display_name(), ""),
     );
-    post.title = title.clone();
+    post.title.clone_from(&title);
     post.extra_label = Some(
         match platform {
             Platform::Twitch => "Clip",

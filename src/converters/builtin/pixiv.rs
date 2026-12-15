@@ -35,6 +35,10 @@ struct Envelope<T> {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_field_names,
+    reason = "alan adları dış API JSON anahtarlarının aynası"
+)]
 struct Illust {
     illust_id: String,
     illust_title: String,

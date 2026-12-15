@@ -242,7 +242,7 @@ pub async fn fetch(
     if let Some(token) = oauth_token(client, client_id).await {
         let url = by_id_url(&id);
         match get_json_with_bearer::<RedditListing>(client, &url, &token).await {
-            Ok(listing) => match listings_to_post(vec![listing], None) {
+            Ok(listing) => match listings_to_post(&[listing], None) {
                 Ok(mut post) => {
                     if let Some(comment_id) = comment_id {
                         post = graph_reply_card(client, post, &token, &id, comment_id).await;
@@ -258,8 +258,8 @@ pub async fn fetch(
 
     // 2) Kimliksiz yol: engellenmemiş IP'lerde (ör. ev bağlantısı) çalışır.
     let url = format!("https://www.reddit.com/comments/{id}.json?{query}");
-    let listings = get_reddit_json(client, &url).await?;
-    let mut post = listings_to_post(listings, comment_id)?;
+    let listings: Vec<RedditListing> = get_reddit_json(client, &url).await?;
+    let mut post = listings_to_post(&listings, comment_id)?;
     prefill_link_preview(&mut post);
     Ok(post)
 }
@@ -324,7 +324,7 @@ fn comments_query(comment_id: Option<&str>) -> String {
 
 /// JSON gönderi listesini karta çevirir (crosspost ise asıl içerik ebeveyn gönderdedir).
 fn listings_to_post(
-    listings: Vec<RedditListing>,
+    listings: &[RedditListing],
     comment_id: Option<&str>,
 ) -> Result<BuiltinPost, String> {
     let post = listings
@@ -340,12 +340,10 @@ fn listings_to_post(
         .unwrap_or(post);
 
     let built = reddit_to_post(post, content);
-    Ok(
-        match comment_id.and_then(|id| find_comment(&listings, id)) {
-            Some(comment) => reply_card(comment, None, built),
-            None => built,
-        },
-    )
+    Ok(match comment_id.and_then(|id| find_comment(listings, id)) {
+        Some(comment) => reply_card(comment, None, built),
+        None => built,
+    })
 }
 
 /// Gönderi kimliği linkte varsa linki olduğu gibi döner; yoksa (mobil paylaşım linki)
@@ -485,7 +483,7 @@ fn comment_post(comment: &RedditPost) -> Option<BuiltinPost> {
     // Yer tutucu yalnız medya karta konduysa silinir; kimliksiz JSON yolunda medya gelmez.
     if card.media.is_empty() && !comment.inline_media.is_empty() {
         card.text = reddit_text(&INLINE_MEDIA_REGEX.replace_all(body, ""));
-        card.media = comment.inline_media.clone();
+        card.media.clone_from(&comment.inline_media);
     }
     Some(card)
 }
@@ -1844,7 +1842,7 @@ mod tests {
             {"data":{"children":[{"data":{"id":"comment1","author":"yorumcu","body":"yorum metni","permalink":"/r/test/comments/post1/baslik/comment1/"}},{"data":{"id":"deleted","author":null,"body":"[deleted]"}}]}}
         ]"#;
         let post = listings_to_post(
-            serde_json::from_str(json).expect("listing geçerli olmalı"),
+            &serde_json::from_str::<Vec<RedditListing>>(json).expect("listing geçerli olmalı"),
             Some("comment1"),
         )
         .expect("gönderi dönüşmeli");
@@ -1861,7 +1859,7 @@ mod tests {
         assert_eq!(quote.text, "**Gönderi**");
 
         let deleted = listings_to_post(
-            serde_json::from_str(json).expect("listing geçerli olmalı"),
+            &serde_json::from_str::<Vec<RedditListing>>(json).expect("listing geçerli olmalı"),
             Some("deleted"),
         )
         .expect("silinmiş yorum kartı bozmaz");
@@ -1899,7 +1897,7 @@ mod tests {
             {"data":{"children":[{"data":{"id":"c1","author":"yorumcu","body":"eksi","score":-42,"ups":-42}}]}}
         ]"#;
         let post = listings_to_post(
-            serde_json::from_str(json).expect("listing geçerli olmalı"),
+            &serde_json::from_str::<Vec<RedditListing>>(json).expect("listing geçerli olmalı"),
             Some("c1"),
         )
         .expect("negatif skor yanıtı bozmamalı");

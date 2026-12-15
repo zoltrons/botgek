@@ -269,12 +269,12 @@ pub async fn fetch(
 
     let _single_flight = coordination::lock(key.clone()).await;
 
-    if let Some(cached) = cache::get(&key).await {
+    if let Some(cached) = cache::get(&key) {
         crate::telemetry::CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         debug!("Gönderi önbellekten alındı: {}", parsed.original_url);
         return Ok(cached);
     }
-    if let Some(reason) = cache::recent_failure(&key).await {
+    if let Some(reason) = cache::recent_failure(&key) {
         return Err(reason);
     }
 
@@ -313,14 +313,14 @@ pub async fn fetch(
     let post = match post {
         Ok(post) => post,
         Err(reason) => {
-            cache::put_failure(key, reason.clone()).await;
+            cache::put_failure(key, reason.clone());
             return Err(reason);
         }
     };
 
     let post = std::sync::Arc::new(post);
     if cacheable {
-        cache::put(key, post.clone()).await;
+        cache::put(key, post.clone());
     }
     Ok(post)
 }
@@ -1713,10 +1713,14 @@ fn card_source(card: &serde_json::Value, stored: Option<&str>) -> Option<ParsedP
                 if let Some(content) = map.get("content").and_then(serde_json::Value::as_str) {
                     out.push(content);
                 }
-                map.values().for_each(|child| texts(child, out, hidden));
+                for child in map.values() {
+                    texts(child, out, hidden);
+                }
             }
             serde_json::Value::Array(items) => {
-                items.iter().for_each(|child| texts(child, out, hidden));
+                for child in items {
+                    texts(child, out, hidden);
+                }
             }
             _ => {}
         }
@@ -1867,11 +1871,9 @@ async fn enrich_and_cache(job: &Enrichment) -> Option<std::sync::Arc<BuiltinPost
     let enriched = std::sync::Arc::new(enriched);
     // Önbellekte hâlâ aynı gönderi duruyorsa tamamlanmış hâliyle değiştirilir: sonraki paylaşım
     // kartı ilk seferde eksiksiz gönderir. Eksik (önbelleğe alınmamış) sonuç önbelleğe girmez.
-    if cache::get(&job.cache_key)
-        .await
-        .is_some_and(|cached| std::sync::Arc::ptr_eq(&cached, &job.source))
+    if cache::get(&job.cache_key).is_some_and(|cached| std::sync::Arc::ptr_eq(&cached, &job.source))
     {
-        cache::put(job.cache_key.clone(), enriched.clone()).await;
+        cache::put(job.cache_key.clone(), enriched.clone());
     }
     changed.then_some(enriched)
 }
@@ -2045,7 +2047,7 @@ pub async fn regenerate(
     let parsed = card_source(card, stored.as_deref())
         .ok_or("Kartta yeniden üretilecek bağlantı bulunamadı.")?;
 
-    cache::forget(&post_cache_key(&parsed, engine)).await;
+    cache::forget(&post_cache_key(&parsed, engine));
     let mut msg = Message::default();
     msg.id = message_id;
     msg.channel_id = channel_id;
@@ -2797,7 +2799,7 @@ mod message_tests {
         // Components V2 bayrağı olan bot kartı, kart kaydı hiç olmasa bile tanınmalı
         // (AI tetiklenmemesi bu sayede garanti).
         let card_id = MessageId::new(9_001);
-        let card = components_v2_message_fixture(card_id, bot_id, "", vec![], None);
+        let card = components_v2_message_fixture(card_id, bot_id, "", None);
         assert!(
             !is_native_message(card_id).await,
             "bu kimlik için kayıt yok"
@@ -2808,43 +2810,30 @@ mod message_tests {
         );
 
         // İçeriksiz bot mesajı Components V2 bayrağı taşımıyorsa kart değildir.
-        let empty_bot = message_fixture(MessageId::new(9_007), bot_id, "", vec![], None);
+        let empty_bot = message_fixture(MessageId::new(9_007), bot_id, "", None);
         assert!(!is_card_message(&empty_bot, bot_id).await);
 
         // Kayıtsız bir webhook'un içeriksiz Components V2 mesajı kart sayılamaz; başka
         // entegrasyonların boş mesajları AI yanıtlarını susturmamalıdır.
-        let impersonated = components_v2_message_fixture(
-            MessageId::new(9_002),
-            user_id,
-            "",
-            vec![],
-            Some(webhook_id),
-        );
+        let impersonated =
+            components_v2_message_fixture(MessageId::new(9_002), user_id, "", Some(webhook_id));
         assert!(!is_card_message(&impersonated, bot_id).await);
 
         // Bayraksız boş webhook mesajı da kart değildir.
-        let empty_webhook =
-            message_fixture(MessageId::new(9_003), user_id, "", vec![], Some(webhook_id));
+        let empty_webhook = message_fixture(MessageId::new(9_003), user_id, "", Some(webhook_id));
         assert!(!is_card_message(&empty_webhook, bot_id).await);
 
         // Kalıcı kayıt da tanımayı sağlar (kart kaydı kalıcıdır, yeniden başlatmada kaybolmaz).
         let recorded_id = MessageId::new(9_004);
-        let recorded =
-            message_fixture(recorded_id, user_id, "eski biçim", vec![], Some(webhook_id));
+        let recorded = message_fixture(recorded_id, user_id, "eski biçim", Some(webhook_id));
         assert!(!is_card_message(&recorded, bot_id).await);
         remember_author(recorded_id, ChannelId::new(5), user_id, String::new()).await;
         assert!(is_card_message(&recorded, bot_id).await);
 
         // Botun AI yanıtı ve kullanıcı mesajı kart değildir (AI tetiklenebilmeli).
-        let ai_reply = message_fixture(
-            MessageId::new(9_005),
-            bot_id,
-            "Evet, haklısın.",
-            vec![],
-            None,
-        );
+        let ai_reply = message_fixture(MessageId::new(9_005), bot_id, "Evet, haklısın.", None);
         assert!(!is_card_message(&ai_reply, bot_id).await);
-        let user_message = message_fixture(MessageId::new(9_006), user_id, "merhaba", vec![], None);
+        let user_message = message_fixture(MessageId::new(9_006), user_id, "merhaba", None);
         assert!(!is_card_message(&user_message, bot_id).await);
     }
 
@@ -2915,7 +2904,6 @@ mod message_tests {
         id: MessageId,
         author_id: UserId,
         content: &str,
-        embeds: Vec<Embed>,
         webhook_id: Option<WebhookId>,
     ) -> Message {
         serde_json::from_value(serde_json::json!({
@@ -2937,7 +2925,7 @@ mod message_tests {
             "mentions": [],
             "mention_roles": [],
             "attachments": [],
-            "embeds": embeds,
+            "embeds": [],
             "pinned": false,
             "type": 0
         }))
@@ -2949,10 +2937,9 @@ mod message_tests {
         id: MessageId,
         author_id: UserId,
         content: &str,
-        embeds: Vec<Embed>,
         webhook_id: Option<WebhookId>,
     ) -> Message {
-        let mut message = message_fixture(id, author_id, content, embeds, webhook_id);
+        let mut message = message_fixture(id, author_id, content, webhook_id);
         message.flags = Some(serenity::all::MessageFlags::from_bits_retain(
             v2::COMPONENTS_V2_FLAG,
         ));
@@ -2975,7 +2962,7 @@ mod message_tests {
 
     #[test]
     fn bot_cards_do_not_ping_the_sender() {
-        let mut message = message_fixture(MessageId::new(1), UserId::new(42), "link", vec![], None);
+        let mut message = message_fixture(MessageId::new(1), UserId::new(42), "link", None);
         // Discord kullanıcının kendini etiketlediği mesajlarda yazar `mentions` içinde gelir.
         message.mentions = vec![
             serde_json::from_value(serde_json::json!({

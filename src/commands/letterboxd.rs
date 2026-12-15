@@ -292,7 +292,8 @@ fn guild_list(follows: &[store::LetterboxdFollow]) -> String {
     if follows.is_empty() {
         return "Bu sunucuda henüz takip edilen Letterboxd hesabı yok.".to_string();
     }
-    let mut by_channel: std::collections::BTreeMap<ChannelId, Vec<&str>> = Default::default();
+    let mut by_channel: std::collections::BTreeMap<ChannelId, Vec<&str>> =
+        std::collections::BTreeMap::default();
     for follow in follows {
         by_channel
             .entry(follow.channel_id)

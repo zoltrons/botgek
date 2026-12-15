@@ -173,7 +173,9 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
     match method {
         "server/discover" => rpc_result(id, discover_result(), modern),
         "initialize" => rpc_result(id, initialize_result(&params), modern),
-        "ping" => rpc_result(id, json!({}), modern),
+        // `logging/setLevel` bir istektir (`id` taşır): yanıtsız 202 istemciyi zaman aşımına
+        // kadar bekletirdi. Log seviyesi `bot_logs` aracıyla seçildiği için kabul edilip yok sayılır.
+        "ping" | "logging/setLevel" => rpc_result(id, json!({}), modern),
         "tools/list" => rpc_result(id, tools_list_result(), modern),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -196,9 +198,6 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
             let result = call_tool(&state, name, &arguments).await;
             rpc_result(id, tool_result(result), modern)
         }
-        // İstek (`id` taşır): yanıtsız 202 istemciyi zaman aşımına kadar bekletirdi. Log
-        // seviyesi `bot_logs` aracıyla seçildiği için burada kabul edilip yok sayılır.
-        "logging/setLevel" => rpc_result(id, json!({}), modern),
         other => json_error_response(
             if modern {
                 StatusCode::NOT_FOUND
@@ -291,19 +290,16 @@ fn rpc_result(id: Value, mut result: Value, modern: bool) -> Response {
             .entry("resultType")
             .or_insert_with(|| Value::String("complete".to_string()));
     }
-    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+    let mut body = json!({"jsonrpc": "2.0"});
+    body["id"] = id;
+    body["result"] = result;
+    Json(body).into_response()
 }
 
 fn json_error_response(status: StatusCode, id: Value, code: i64, message: &str) -> Response {
-    (
-        status,
-        Json(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {"code": code, "message": message}
-        })),
-    )
-        .into_response()
+    let mut body = json!({"jsonrpc": "2.0", "error": {"code": code, "message": message}});
+    body["id"] = id;
+    (status, Json(body)).into_response()
 }
 
 fn discover_result() -> Value {

@@ -388,7 +388,11 @@ async fn read_bounded_body(mut response: reqwest::Response) -> Result<String, Ai
     }
 
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| transport_error(&err))?
+    {
         if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
             return Err(too_large());
         }
@@ -398,7 +402,7 @@ async fn read_bounded_body(mut response: reqwest::Response) -> Result<String, Ai
     String::from_utf8(body).map_err(|_| AiError::Malformed("gövde UTF-8 değil".to_string()))
 }
 
-fn transport_error(err: reqwest::Error) -> AiError {
+fn transport_error(err: &reqwest::Error) -> AiError {
     if err.is_timeout() {
         AiError::Timeout
     } else {
@@ -548,7 +552,7 @@ async fn send(
         .timeout(PROVIDER_TIMEOUT)
         .send()
         .await
-        .map_err(transport_error)?;
+        .map_err(|err| transport_error(&err))?;
 
     let status = response.status();
     let body = read_bounded_body(response).await?;

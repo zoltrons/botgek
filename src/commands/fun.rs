@@ -1236,7 +1236,8 @@ struct Bomb {
     players: [UserId; 2],
     /// İkinci oyuncu bu bot mu? (bot sırası gelince hemen keser)
     bot_rival: bool,
-    bomb: usize,
+    /// Patlayan kablonun yeri.
+    armed_wire: usize,
     /// Sıradaki oyuncunun `players` içindeki yeri.
     turn: usize,
     /// Kesilen güvenli kablolar: (oyuncu, kablo, ipucu).
@@ -1246,11 +1247,17 @@ struct Bomb {
 }
 
 impl Bomb {
-    fn new(challenger: UserId, rival: UserId, bot_rival: bool, bomb: usize, first: usize) -> Self {
+    fn new(
+        challenger: UserId,
+        rival: UserId,
+        bot_rival: bool,
+        armed_wire: usize,
+        first: usize,
+    ) -> Self {
         let mut game = Self {
             players: [challenger, rival],
             bot_rival,
-            bomb,
+            armed_wire,
             turn: first,
             cuts: Vec::new(),
             result: None,
@@ -1284,12 +1291,12 @@ impl Bomb {
     }
 
     fn apply(&mut self, player: usize, wire: usize) {
-        if wire == self.bomb {
+        if wire == self.armed_wire {
             self.result = Some(BombResult::Exploded { loser: player });
             return;
         }
         self.cuts
-            .push((player, wire, Clue::between(wire, self.bomb)));
+            .push((player, wire, Clue::between(wire, self.armed_wire)));
         self.turn = 1 - player;
     }
 
@@ -1414,8 +1421,8 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
         .iter()
         .enumerate()
         .map(|(wire, (emoji, _))| match game.result {
-            Some(BombResult::Exploded { .. }) if wire == game.bomb => "💥",
-            Some(BombResult::Forfeit { .. }) if wire == game.bomb => "💣",
+            Some(BombResult::Exploded { .. }) if wire == game.armed_wire => "💥",
+            Some(BombResult::Forfeit { .. }) if wire == game.armed_wire => "💣",
             _ if game.is_cut(wire) => "✂️",
             _ => *emoji,
         })
@@ -1460,8 +1467,8 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
                     "## 🏳️ <@{}> kaçtı, <@{}> kazandı!\n-# Bomba {} {} kablodaydı.",
                     game.players[loser],
                     game.players[1 - loser],
-                    WIRES[game.bomb].0,
-                    WIRES[game.bomb].1
+                    WIRES[game.armed_wire].0,
+                    WIRES[game.armed_wire].1
                 )
             }
         };
@@ -1929,7 +1936,9 @@ fn bar(percent: u8, width: usize) -> String {
 }
 
 fn message(kind: u8, data: Value) -> Value {
-    json!({ "type": kind, "data": data })
+    let mut message = json!({ "type": kind });
+    message["data"] = data;
+    message
 }
 
 /// Yalnızca tıklayana görünen düz metin yanıtı.
@@ -1941,11 +1950,12 @@ fn notice(content: &str) -> Value {
 }
 
 fn v2_message(components: Vec<Value>) -> Value {
-    json!({
+    let mut message = json!({
         "flags": COMPONENTS_V2_FLAG,
-        "components": components,
         "allowed_mentions": allowed_users(&[]),
-    })
+    });
+    message["components"] = Value::Array(components);
+    message
 }
 
 fn allowed_users(users: &[UserId]) -> Value {

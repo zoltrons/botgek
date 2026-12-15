@@ -95,6 +95,10 @@ fn video_requires_download(platform_key: &str) -> bool {
 
 /// Ayarlardan türetilen render davranışı (**tek mod: doğrudan**).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "her bool ayrı bir sunucu ayarı; birbirinden bağımsız açılıp kapanır"
+)]
 pub struct RenderOptions {
     /// Video **zorunlu** indirilir (platform gereği): Reddit'te ses ayrı akışta tutulduğu
     /// için kart içi video ancak video+ses birleştirilerek sesli oynar.

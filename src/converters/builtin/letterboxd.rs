@@ -382,7 +382,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
             let film = parse_film(&html, &film_url)?;
             Ok(film_post(
                 &film,
-                Some(ReviewLink {
+                Some(&ReviewLink {
                     user: user.clone(),
                     url: target.url(),
                 }),
@@ -1672,7 +1672,7 @@ fn profile_card(profile: &Profile) -> CustomCard {
 
 fn profile_post(profile: &Profile) -> BuiltinPost {
     let mut author = Author::new(profile.name.clone(), "");
-    author.avatar = profile.avatar.clone();
+    author.avatar.clone_from(&profile.avatar);
     author.profile_url = Some(profile.url.clone());
     let mut post = BuiltinPost::new(Platform::Letterboxd, profile.url.clone(), author);
     post.title = Some(format!("{} (@{})", profile.name, profile.user));
@@ -1687,10 +1687,8 @@ fn profile_post(profile: &Profile) -> BuiltinPost {
     post
 }
 
-fn film_post(film: &Film, review: Option<ReviewLink>) -> BuiltinPost {
-    let url = review
-        .as_ref()
-        .map_or_else(|| film.url.clone(), |review| review.url.clone());
+fn film_post(film: &Film, review: Option<&ReviewLink>) -> BuiltinPost {
+    let url = review.map_or_else(|| film.url.clone(), |review| review.url.clone());
     let mut post = BuiltinPost::new(Platform::Letterboxd, url, Author::new("Letterboxd", ""));
     post.title = Some(match &film.year {
         Some(year) => format!("{} ({year})", film.title),
@@ -1698,13 +1696,13 @@ fn film_post(film: &Film, review: Option<ReviewLink>) -> BuiltinPost {
     });
     post.text = film.synopsis.clone().unwrap_or_default();
     post.extra_label = Some("Letterboxd".to_string());
-    post.custom_card = Some(film_card(film, review.as_ref()));
+    post.custom_card = Some(film_card(film, review));
     post
 }
 
 fn review_post(review: &Review) -> BuiltinPost {
     let mut author = Author::new(review.author.clone(), "");
-    author.avatar = review.avatar.clone();
+    author.avatar.clone_from(&review.avatar);
     author.profile_url = Some(review.profile_url.clone());
     let mut post = BuiltinPost::new(Platform::Letterboxd, review.url.clone(), author);
     post.title = Some(format!("{} incelemesi", review.film_title));
@@ -2924,7 +2922,7 @@ mod tests {
             user: "biri".into(),
             url: "https://letterboxd.com/biri/film/parasite-2019/2/".into(),
         };
-        let post = film_post(&film, Some(link));
+        let post = film_post(&film, Some(&link));
         assert_eq!(
             post.url,
             "https://letterboxd.com/biri/film/parasite-2019/2/"

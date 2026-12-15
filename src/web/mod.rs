@@ -169,12 +169,10 @@ pub async fn start_web_server(
     } else {
         info!("MCP endpoint kapalı: MCP_TOKEN tanımlı değil");
     }
-    let bind = if let Ok(bind) = std::env::var("WEB_BIND")
+    let Ok(bind) = std::env::var("WEB_BIND")
         .unwrap_or_else(|_| "127.0.0.1".into())
         .parse::<std::net::IpAddr>()
-    {
-        bind
-    } else {
+    else {
         error!("WebUI disabled: invalid WEB_BIND");
         return;
     };

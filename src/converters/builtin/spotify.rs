@@ -94,7 +94,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
         target.open_url.clone(),
         Author::new("Spotify", ""),
     );
-    post.title = view.title.clone();
+    post.title.clone_from(&view.title);
     post.text = view.subtitle.clone().unwrap_or_default();
     post.extra_label = Some("Spotify".to_string());
     // `||url||` is a per-message presentation choice, not source metadata.  Keeping the

@@ -492,7 +492,7 @@ fn hls_err<E: fmt::Debug>(err: E) -> HlsError {
 /// `ContinuousError`'ın `Debug` çıktısı bilinçli olarak yalnızca tür ve parça yuvasını yazar;
 /// asıl neden `resource_error()` içindedir (kaynak türü, parça adresi, HTTP/doğrulama hatası).
 /// Bu ayrıntı loglanmazsa saha teşhisi "continuous session Resource" satırından öteye geçmez.
-fn engine_err(err: ContinuousError) -> HlsError {
+fn engine_err(err: &ContinuousError) -> HlsError {
     let mut detail = format!("{err:?}");
     if let Some(resource) = err.resource_error() {
         detail.push_str(&format!(" | kaynak türü: {:?}", resource.kind()));
@@ -840,34 +840,35 @@ async fn render_variant(
         KeySessionOptions::default(),
     )
     .map_err(hls_err)?;
-    let session = MultiTrackSession::new(inputs, keys, session_options()).map_err(engine_err)?;
+    let session =
+        MultiTrackSession::new(inputs, keys, session_options()).map_err(|err| engine_err(&err))?;
 
     session
         .handle()
         .accept_snapshot(&video_id_input, &video_snapshot)
-        .map_err(engine_err)?;
+        .map_err(|err| engine_err(&err))?;
     // Sonlu (VOD) girdi: snapshot kabul edildikten sonra EOF bildirilir; aksi halde oturum
     // hiçbir zaman tamamlanmaz ve çıktı üretilmez.
     session
         .handle()
         .end_input(&video_id_input)
-        .map_err(engine_err)?;
+        .map_err(|err| engine_err(&err))?;
 
     if let Some((audio_id_input, audio_snapshot)) = &audio_track {
         session
             .handle()
             .accept_snapshot(audio_id_input, audio_snapshot)
-            .map_err(engine_err)?;
+            .map_err(|err| engine_err(&err))?;
         session
             .handle()
             .end_input(audio_id_input)
-            .map_err(engine_err)?;
+            .map_err(|err| engine_err(&err))?;
     }
 
     let (bytes, report) = session
         .into_bytes(max_bytes as usize, OutputFormat::FragmentedMp4)
         .await
-        .map_err(engine_err)?;
+        .map_err(|err| engine_err(&err))?;
     debug!(
         "Reddit birleştirme raporu: {} bayt, {} iz",
         bytes.len(),
@@ -882,9 +883,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    fn mp4_box(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
         let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
-        bytes.extend_from_slice(kind);
+        bytes.extend_from_slice(&kind);
         bytes.extend_from_slice(payload);
         bytes
     }
@@ -894,12 +895,12 @@ mod tests {
         let mut trun = 1u32.to_be_bytes().to_vec(); // data-offset-present
         trun.extend_from_slice(&7u32.to_be_bytes()); // sample_count must remain unchanged
         trun.extend_from_slice(&200i32.to_be_bytes()); // data_offset must remain unchanged
-        let trun = mp4_box(b"trun", &trun);
-        let group = mp4_box(b"sbgp", &[0; 4]);
-        let track = mp4_box(b"traf", &[trun.clone(), group].concat());
-        let other = mp4_box(b"traf", &trun);
-        let moof = mp4_box(b"moof", &[track, other].concat());
-        let data = [moof.clone(), mp4_box(b"mdat", &[42; 8])].concat();
+        let trun = mp4_box(*b"trun", &trun);
+        let group = mp4_box(*b"sbgp", &[0; 4]);
+        let track = mp4_box(*b"traf", &[trun.clone(), group].concat());
+        let other = mp4_box(*b"traf", &trun);
+        let moof = mp4_box(*b"moof", &[track, other].concat());
+        let data = [moof.clone(), mp4_box(*b"mdat", &[42; 8])].concat();
 
         let result = neutralize_sample_group_boxes(&data).unwrap();
 
@@ -939,13 +940,13 @@ mod tests {
         assert!(read_box(&[0; 8], usize::MAX).is_none());
         // Örnek grubu yoksa yeniden yazım gerekmez: çağıran özgün baytları kullanır.
         let plain = [
-            mp4_box(b"moof", &mp4_box(b"traf", &mp4_box(b"trun", &[0; 8]))),
-            mp4_box(b"mdat", &[1; 4]),
+            mp4_box(*b"moof", &mp4_box(*b"traf", &mp4_box(*b"trun", &[0; 8]))),
+            mp4_box(*b"mdat", &[1; 4]),
         ]
         .concat();
         assert!(neutralize_sample_group_boxes(&plain).is_none());
         // Bozuk iç kutu boyutu güvenle reddedilir (panik yok).
-        let mut broken = mp4_box(b"moof", &[0, 0, 0, 99, b't', b'r', b'a', b'f']);
+        let mut broken = mp4_box(*b"moof", &[0, 0, 0, 99, b't', b'r', b'a', b'f']);
         broken.truncate(16);
         assert!(neutralize_sample_group_boxes(&broken).is_none());
     }

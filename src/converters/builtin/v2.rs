@@ -2768,9 +2768,9 @@ mod tests {
             Author::new("Diğer", "diger"),
         );
         quote.text = (1..=9)
-            .map(|n| format!("satır {n}\n"))
-            .collect::<String>()
-            .replace('\n', "\n\n");
+            .map(|n| format!("satır {n}\n\n"))
+            .collect::<Vec<_>>()
+            .concat();
         post.quote = Some(Box::new(quote));
         let options = options();
         let emojis = emojis();

@@ -197,8 +197,7 @@ pub fn derive_version(inputs: &RawVersionInputs<'_>) -> DerivedVersion {
 
     // Öncelik: açık override (`BOTGEK_BUILD_VERSION`) → en yakın etiket → `Cargo.toml`.
     let semver = match (&override_version, &tag_version) {
-        (Some(value), _) => value.clone(),
-        (None, Some(value)) => value.clone(),
+        (Some(value), _) | (None, Some(value)) => value.clone(),
         (None, None) => pkg.clone(),
     };
 

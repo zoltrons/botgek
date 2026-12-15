@@ -87,7 +87,7 @@ static FAILURES: LazyLock<Cache<String, String>> = LazyLock::new(|| {
 });
 
 /// Önbellekten gönderiyi döndürür (süresi dolmuşsa siler).
-pub async fn get(key: &str) -> Option<Arc<BuiltinPost>> {
+pub fn get(key: &str) -> Option<Arc<BuiltinPost>> {
     if let Some(post) = CACHE.get(key) {
         crate::telemetry::cache(
             crate::telemetry::CacheKind::Post,
@@ -104,7 +104,7 @@ pub async fn get(key: &str) -> Option<Arc<BuiltinPost>> {
 }
 
 /// Gönderiyi önbelleğe yazar; sınır aşılırsa süresi dolanlar ve en eski girdiler atılır.
-pub async fn put(key: String, post: Arc<BuiltinPost>) {
+pub fn put(key: String, post: Arc<BuiltinPost>) {
     crate::telemetry::cache(
         crate::telemetry::CacheKind::Post,
         crate::telemetry::Cache::Put,
@@ -113,7 +113,7 @@ pub async fn put(key: String, post: Arc<BuiltinPost>) {
 }
 
 /// Yakın zamanda başarısız olmuş anahtarın hata metnini döndürür.
-pub async fn recent_failure(key: &str) -> Option<String> {
+pub fn recent_failure(key: &str) -> Option<String> {
     let reason = FAILURES.get(key)?;
     crate::telemetry::cache(
         crate::telemetry::CacheKind::Post,
@@ -123,12 +123,12 @@ pub async fn recent_failure(key: &str) -> Option<String> {
 }
 
 /// Başarısız çekimi kısa süre için kaydeder (boyut sınırlı).
-pub async fn put_failure(key: String, reason: String) {
+pub fn put_failure(key: String, reason: String) {
     FAILURES.insert(key, reason);
 }
 
 /// Anahtarın başarılı ve başarısız kaydını siler: Apps → Yenile güncel veriyle yeniden çeksin.
-pub async fn forget(key: &str) {
+pub fn forget(key: &str) {
     CACHE.invalidate(key);
     FAILURES.invalidate(key);
 }
@@ -147,19 +147,19 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn cached_posts_are_returned_until_they_expire() {
+    #[test]
+    fn cached_posts_are_returned_until_they_expire() {
         let key = "test-key-webui".to_string();
-        assert!(get(&key).await.is_none());
+        assert!(get(&key).is_none());
 
-        put(key.clone(), Arc::new(post())).await;
-        assert!(get(&key).await.is_some());
+        put(key.clone(), Arc::new(post()));
+        assert!(get(&key).is_some());
 
         // Farklı anahtar etkilenmez
-        assert!(get("baska-anahtar").await.is_none());
+        assert!(get("baska-anahtar").is_none());
 
         // Aynı anahtar tazelenebilir
-        put(key.clone(), Arc::new(post())).await;
-        assert!(get(&key).await.is_some());
+        put(key.clone(), Arc::new(post()));
+        assert!(get(&key).is_some());
     }
 }

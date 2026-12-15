@@ -152,6 +152,10 @@ fn jpeg_to_yuv420(jpeg: &[u8]) -> Result<Yuv420, String> {
 }
 
 /// RGB'yi ortadan 16'nın katına kırpar ve YUV 4:2:0'a çevirir (less-avc makroblok hizası ister).
+#[expect(
+    clippy::many_single_char_names,
+    reason = "x/y/w/h ve r/g/b renk dönüşüm formülünün yerleşik adları"
+)]
 fn rgb_to_yuv420(rgb: &[u8], src_w: usize, src_h: usize) -> Result<Yuv420, String> {
     if rgb.len() < src_w * src_h * 3 {
         return Err("RGB verisi eksik".into());
@@ -246,7 +250,10 @@ fn encode_still(image: &Yuv420) -> Result<StillFrame, String> {
 
 /// MP3'ü interleaved f32 PCM'e çözer: (örnekler, örnekleme hızı, kanal sayısı).
 fn decode_mp3(mp3: &[u8]) -> Result<(Vec<f32>, u32, u16), String> {
-    let source = MediaSourceStream::new(Box::new(Cursor::new(mp3.to_vec())), Default::default());
+    let source = MediaSourceStream::new(
+        Box::new(Cursor::new(mp3.to_vec())),
+        symphonia::core::io::MediaSourceStreamOptions::default(),
+    );
     let mut format = symphonia::default::get_probe()
         .probe(
             Hint::new().with_extension("mp3"),

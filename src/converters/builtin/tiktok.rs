@@ -262,6 +262,10 @@ struct ImagePost {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_field_names,
+    reason = "alan adları dış API JSON anahtarlarının aynası"
+)]
 struct PostImage {
     #[serde(rename = "imageURL")]
     image_url: Option<TikTokAddress>,
@@ -574,6 +578,10 @@ impl Count {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "alan adları dış API JSON anahtarlarının aynası"
+)]
 struct TikTokStats {
     #[serde(alias = "diggCount")]
     digg_count: Option<Count>,
