@@ -33,7 +33,7 @@ Akış (`fetch`, `first_data`, `fx_once`):
 
 1. FxTwitter ve VxTwitter baştan **paralel** istenir. Bir tweet için **tek** Fx isteği atılır
    (`fx_once`): çeviri açıksa dil ekli uç (`/tr` gibi, düz yanıtın üst kümesi), değilse düz uç. İstek
-   ayrı görevde yürür ve yanıt `FX_SHARE_TTL` (60 sn) boyunca paylaşılır; kart Vx ile önden gitse de
+   ayrı görevde yürür ve yanıt `FX_SHARE_TTL` (15 sn) boyunca tweet kimliği ve dile göre paylaşılır (hata paylaşılmaz); kart Vx ile önden gitse de
    zenginleştirme aynı yanıtı bekler, ikinci Fx isteği atılmaz.
 2. Fx `PRIMARY_PATIENCE` (150 ms) içinde yanıt vermez ya da hata verirse Vx verisi kartı götürür ve
    sonuç önbelleğe yazılmaz. Hedef: gönderim öncesi hazırlık ~300 ms, kart orijinal mesajın silinme

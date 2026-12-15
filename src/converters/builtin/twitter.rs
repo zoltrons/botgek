@@ -42,8 +42,9 @@ static URL_REGEX: LazyLock<Regex> =
 const PRIMARY_PATIENCE: Duration = Duration::from_millis(150);
 /// Paylaşılan Fx isteğinin üst sınırı (ölçülen soğuk istek 2,4–5,5 sn).
 const FX_TIMEOUT: Duration = Duration::from_secs(8);
-/// Fx yanıtının paylaşıldığı süre: kartın zenginleştirmesi aynı yanıtı yeniden istemeden alır.
-const FX_SHARE_TTL: Duration = Duration::from_secs(60);
+/// Fx yanıtının paylaşıldığı süre: kartın zenginleştirmesi (en fazla `ENRICH_TIMEOUT`) aynı yanıtı
+/// yeniden istemeden alır. Kısa tutulur: Apps → Yenile birkaç saniye sonra taze sayıları görsün.
+const FX_SHARE_TTL: Duration = Duration::from_secs(15);
 
 type FxReply = Option<Result<BuiltinPost, String>>;
 
@@ -172,18 +173,19 @@ fn fx_language(engine: &EngineSettings) -> Option<String> {
         .then(|| engine.translation_target.clone())
 }
 
+/// Paylaşım anahtarı. Bağlantı içinde yok: Vx `twitter.com/…`, kullanıcı `x.com/…` yazabilir; Fx
+/// yanıtı kendi bağlantısını taşıdığı için yanıt bağlantıdan bağımsızdır.
+fn fx_key(id: &str, language: Option<&str>) -> String {
+    format!("{id}/{}", language.unwrap_or_default())
+}
+
 /// Bu tweet için **tek** Fx isteği. İstek ayrı görevde yürür: kart Vx ile önden gitse de yarıda
 /// kesilmez, zenginleştirme ([`enrich`]) aynı yanıtı bekler. Yanıt [`FX_SHARE_TTL`] boyunca
-/// paylaşılır; hata da paylaşılır (aynı kart için yeniden denenmez).
+/// paylaşılır; hata yalnızca o an bekleyenlere gider, sonraki çağrı yeniden ister.
 async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
     let language = fx_language(req.engine);
-    let key = format!(
-        "{}/{}/{}",
-        req.id,
-        language.as_deref().unwrap_or_default(),
-        req.url
-    );
-    let mut reply = FX_REPLIES.get_with(key, || {
+    let key = fx_key(req.id, language.as_deref());
+    let mut reply = FX_REPLIES.get_with(key.clone(), || {
         let (sender, receiver) = tokio::sync::watch::channel(None);
         let (client, url, id) = (req.client.clone(), req.url.to_string(), req.id.to_string());
         let engine = req.engine.clone();
@@ -198,7 +200,12 @@ async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
                 tokio::time::timeout(FX_TIMEOUT, Source::Fx.get(&req, language.as_deref()))
                     .await
                     .unwrap_or_else(|_| Err(format!("fxtwitter zamanında yanıt vermedi: {id}")));
+            let failed = result.is_err();
             let _ = sender.send(Some(result));
+            // Bekleyenler hatayı aldı; sonraki paylaşım (kısa bir kesintiden sonra) yeniden denesin.
+            if failed {
+                FX_REPLIES.invalidate(&key);
+            }
         });
         receiver
     });
