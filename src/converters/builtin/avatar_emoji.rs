@@ -9,7 +9,6 @@
 //! mesaj gönderimini değil.
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -47,39 +46,35 @@ static FAILED: LazyLock<moka::sync::Cache<String, ()>> = LazyLock::new(|| {
         .build()
 });
 
-/// Avatar adresinden emoji adı. shortcut: `DefaultHasher` Rust sürümleri arasında kararlı
-/// değil; derleyici güncellenince avatarlar bir kez yeniden yüklenir, eskiler sırayla silinir.
-fn emoji_name(url: &str) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    without_size(url).hash(&mut hasher);
-    format!("{PREFIX}{:016x}", hasher.finish())
+/// Avatar adresinden emoji adı: `/profile_images/<kimlik>/` içindeki sayısal kimlik. Her yeni
+/// profil resmi yeni kimlik alır; boyut ekleri (`_normal`, `_200x200` …) aynı kimliği paylaşır.
+/// Kimliksiz adres emojiye dönüşmez (kart avatarsız çizilir).
+fn emoji_name(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("/profile_images/")?;
+    let (id, _) = rest.split_once('/')?;
+    // Discord emoji adı en çok 32 karakter: önek 4, snowflake 19 basamak.
+    (!id.is_empty() && id.len() <= 28 && id.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("{PREFIX}{id}"))
 }
 
-/// X avatar adresinin boyut eki (`_normal`, `_200x200` …) atılmış hâli: FxTwitter ve vxTwitter
-/// aynı resmi farklı boyutlarda verir, ikisi aynı emojiye düşmeli.
-fn without_size(url: &str) -> String {
-    let (stem, ext) = url.rsplit_once('.').unwrap_or((url, ""));
-    let Some((base, size)) = stem.rsplit_once('_') else {
-        return url.to_string();
-    };
-    let sized = matches!(size, "normal" | "bigger" | "mini")
-        || size.split_once('x').is_some_and(|(w, h)| {
-            [w, h]
-                .iter()
-                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        });
-    if sized && !ext.contains('/') {
-        format!("{base}.{ext}")
-    } else {
-        url.to_string()
-    }
+/// Gönderinin emojiye dönüşebilen avatar adresi.
+fn avatar_url(post: &BuiltinPost) -> Option<&str> {
+    post.author
+        .avatar
+        .as_deref()
+        .filter(|url| emoji_name(url).is_some())
 }
 
 /// Önbellekteki avatar emojisi (`<:ad:id>`); yoksa `None`. Ağ çağrısı yapmaz.
 pub fn cached(url: &str) -> Option<String> {
-    let name = emoji_name(url);
+    let name = emoji_name(url)?;
     let id = *STATE.lock().ok()?.emojis.get(&name)?;
     Some(format!("<:{name}:{id}>"))
+}
+
+/// Avatar yakında kalıcı hatayla yüklenemedi mi?
+fn failed(url: &str) -> bool {
+    emoji_name(url).is_some_and(|name| FAILED.contains_key(&name))
 }
 
 /// Kart zincirindeki gönderiler: gönderi, alıntısı ve iç içe alıntı.
@@ -94,14 +89,15 @@ fn shown_avatars(post: &BuiltinPost) -> Vec<String> {
     }
     chain(post)
         .take_while(|post| !post.sensitive)
-        .filter_map(|post| post.author.avatar.clone())
+        .filter_map(avatar_url)
+        .map(str::to_string)
         .collect()
 }
 
 /// Bu kart için yüklenmesi gereken avatarlar: görünecek, önbellekte yok, yakında başarısız olmamış.
 fn pending_urls(post: &BuiltinPost) -> Vec<String> {
     let mut urls = shown_avatars(post);
-    urls.retain(|url| cached(url).is_none() && !FAILED.contains_key(&emoji_name(url)));
+    urls.retain(|url| cached(url).is_none() && !failed(url));
     urls.dedup();
     urls
 }
@@ -109,7 +105,7 @@ fn pending_urls(post: &BuiltinPost) -> Vec<String> {
 /// Zincirdeki bütün avatar emojileri önbellekte hazır mı?
 pub fn ready(post: &BuiltinPost) -> bool {
     chain(post)
-        .filter_map(|post| post.author.avatar.as_deref())
+        .filter_map(avatar_url)
         .all(|url| cached(url).is_some())
 }
 
@@ -158,8 +154,9 @@ pub fn start(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) {
 pub async fn settle(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) -> bool {
     // Gizlilik kararı kanal ayarlı kartta verildi; `post` ham kaynaktır, burada yeniden bakılmaz.
     let mut urls: Vec<String> = chain(post)
-        .filter_map(|post| post.author.avatar.clone())
+        .filter_map(avatar_url)
         .filter(|url| cached(url).is_none())
+        .map(str::to_string)
         .collect();
     urls.dedup();
     if urls.is_empty() {
@@ -170,7 +167,7 @@ pub async fn settle(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPos
             let Ok(permit) = UPLOAD.acquire().await else {
                 return;
             };
-            if cached(url).is_none() && !FAILED.contains_key(&emoji_name(url)) {
+            if cached(url).is_none() && !failed(url) {
                 let _ = spawn_upload(http.clone(), client.clone(), url.clone(), permit).await;
             }
         }
@@ -184,7 +181,7 @@ async fn upload(http: &Http, client: &reqwest::Client, url: &str) -> Result<(), 
     if cached(url).is_some() {
         return Ok(());
     }
-    let name = emoji_name(url);
+    let name = emoji_name(url).ok_or("avatar adresinde profil resmi kimliği yok")?;
     // Buradan sonraki hatalar avatarın kendisine ait: [`FAILED_TTL`] boyunca yeniden denenmez.
     // Liste/silme hataları (Discord'un anlık sorunu) bir sonraki kartta yeniden denenir.
     let fail = |err: String| {
@@ -294,7 +291,10 @@ fn decode_jpeg(bytes: &[u8]) -> Result<tiny_skia::Pixmap, String> {
 /// Testlerde ağ olmadan önbelleğe avatar koyar.
 #[cfg(test)]
 pub(super) fn remember(url: &str, id: u64) {
-    insert(emoji_name(url), EmojiId::new(id));
+    insert(
+        emoji_name(url).expect("test adresi kimlik taşır"),
+        EmojiId::new(id),
+    );
 }
 
 fn insert(name: String, id: EmojiId) {
@@ -356,31 +356,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_fit_discord_rules_and_are_stable() {
-        let name = emoji_name("https://pbs.twimg.com/profile_images/1/a_200x200.jpg");
-        assert_eq!(name.len(), 20);
-        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        assert_eq!(
-            name,
-            emoji_name("https://pbs.twimg.com/profile_images/1/a_200x200.jpg")
-        );
+    fn names_come_from_the_profile_image_id() {
+        let base = "https://pbs.twimg.com/profile_images/1866000000000000000";
+        let name = emoji_name(&format!("{base}/abc_200x200.jpg")).unwrap();
+        assert_eq!(name, "xav_1866000000000000000");
+        assert!(name.len() <= 32);
+        assert_eq!(Some(name), emoji_name(&format!("{base}/abc_normal.jpg")));
         assert_ne!(
-            name,
-            emoji_name("https://pbs.twimg.com/profile_images/2/b.jpg")
+            emoji_name("https://pbs.twimg.com/profile_images/1/a.jpg"),
+            emoji_name("https://pbs.twimg.com/profile_images/2/a.jpg")
         );
-    }
-
-    #[test]
-    fn size_variants_share_one_emoji() {
-        let base = "https://pbs.twimg.com/profile_images/1/abc";
-        let name = emoji_name(&format!("{base}_normal.jpg"));
-        assert_eq!(name, emoji_name(&format!("{base}_200x200.jpg")));
-        assert_eq!(name, emoji_name(&format!("{base}.jpg")));
-        assert_ne!(name, emoji_name(&format!("{base}_x1.jpg")));
-        assert_eq!(
-            without_size("https://a.b/my_photo.png"),
-            "https://a.b/my_photo.png"
-        );
+        for url in [
+            "https://pbs.twimg.com/profile_images/a.jpg",
+            "https://pbs.twimg.com/profile_images/12x/a.jpg",
+            "https://pbs.twimg.com/profile_images//a.jpg",
+            "https://pbs.twimg.com/media/1/a.jpg",
+        ] {
+            assert_eq!(emoji_name(url), None, "{url}");
+        }
     }
 
     #[test]
