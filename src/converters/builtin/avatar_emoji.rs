@@ -191,16 +191,10 @@ async fn upload(http: &Http, url: &str) -> Result<(), String> {
     let file = super::media::download(url, MAX_BYTES)
         .await
         .ok_or_else(|| fail("indirilemedi".into()))?;
-    if !matches!(
-        file.mime.as_str(),
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-    ) {
-        return Err(fail(format!("desteklenmeyen tür {}", file.mime)));
-    }
+    let png = round_png(&file.bytes, &file.mime).map_err(fail)?;
     let image = format!(
-        "data:{};base64,{}",
-        file.mime,
-        base64::engine::general_purpose::STANDARD.encode(&file.bytes)
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
     );
     // Yer, indirme başarılı olduktan sonra açılır: bozuk avatar sağlam bir emojiyi sildirmesin.
     evict_oldest(http).await?;
@@ -212,6 +206,57 @@ async fn upload(http: &Http, url: &str) -> Result<(), String> {
     debug!("Avatar emojisi yüklendi: {name}");
     insert(name, emoji.id);
     Ok(())
+}
+
+/// Avatarı X'teki gibi daire içine alır: köşeler saydam, kenar yumuşatılmış PNG.
+fn round_png(bytes: &[u8], mime: &str) -> Result<Vec<u8>, String> {
+    let mut pixmap = match mime {
+        "image/png" => tiny_skia::Pixmap::decode_png(bytes).map_err(|err| err.to_string())?,
+        "image/jpeg" => decode_jpeg(bytes)?,
+        other => return Err(format!("desteklenmeyen tür {other}")),
+    };
+    let (width, height) = (pixmap.width() as f32, pixmap.height() as f32);
+    let radius = width.min(height) / 2.0;
+    let (cx, cy) = (width / 2.0, height / 2.0);
+    let row = pixmap.width() as usize;
+    for (index, pixel) in pixmap.pixels_mut().iter_mut().enumerate() {
+        let x = (index % row) as f32 + 0.5 - cx;
+        let y = (index / row) as f32 + 0.5 - cy;
+        // Kenarda bir piksellik geçiş: dairenin içi 1, dışı 0.
+        let coverage = (radius - x.hypot(y) + 0.5).clamp(0.0, 1.0);
+        if coverage < 1.0 {
+            let scale = |channel: u8| (f32::from(channel) * coverage).round() as u8;
+            *pixel = tiny_skia::PremultipliedColorU8::from_rgba(
+                scale(pixel.red()),
+                scale(pixel.green()),
+                scale(pixel.blue()),
+                scale(pixel.alpha()),
+            )
+            .ok_or("piksel ölçeklenemedi")?;
+        }
+    }
+    pixmap.encode_png().map_err(|err| err.to_string())
+}
+
+/// JPEG'i opak bir `Pixmap`'e çözer. 256 KiB'lık dosya da dev boyut taşıyabilir: sınırlanır.
+fn decode_jpeg(bytes: &[u8]) -> Result<tiny_skia::Pixmap, String> {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder =
+        zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), options);
+    decoder.decode_headers().map_err(|err| format!("{err:?}"))?;
+    let (width, height) = decoder.dimensions().ok_or("JPEG boyutu yok")?;
+    if width > 1024 || height > 1024 {
+        return Err(format!("avatar çok büyük: {width}x{height}"));
+    }
+    let rgb = decoder.decode().map_err(|err| format!("{err:?}"))?;
+    let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32).ok_or("boş JPEG")?;
+    for (pixel, rgb) in pixmap.pixels_mut().iter_mut().zip(rgb.as_chunks::<3>().0) {
+        let [red, green, blue] = *rgb;
+        *pixel = tiny_skia::ColorU8::from_rgba(red, green, blue, 255).premultiply();
+    }
+    Ok(pixmap)
 }
 
 /// Testlerde ağ olmadan önbelleğe avatar koyar.
@@ -344,6 +389,23 @@ mod tests {
         );
         post.sensitive = true;
         assert!(shown_avatars(&post).is_empty());
+    }
+
+    #[test]
+    fn avatars_are_cut_into_a_circle() {
+        let mut square = tiny_skia::Pixmap::new(48, 48).unwrap();
+        square.fill(tiny_skia::Color::from_rgba8(200, 30, 30, 255));
+        let png = round_png(&square.encode_png().unwrap(), "image/png").unwrap();
+        let round = tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let alpha = |x: u32, y: u32| round.pixel(x, y).unwrap().alpha();
+        assert_eq!(alpha(0, 0), 0, "köşe saydam");
+        assert_eq!(alpha(47, 47), 0, "karşı köşe saydam");
+        assert_eq!(alpha(24, 24), 255, "merkez opak");
+        assert!(
+            alpha(24, 0) > 240,
+            "kenarın ortası dairenin içinde (yumuşatma payı)"
+        );
+        assert!(round_png(b"GIF89a", "image/gif").is_err());
     }
 
     #[test]
