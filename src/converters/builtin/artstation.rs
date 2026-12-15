@@ -2,8 +2,8 @@
 //! (yalın mod) okunur. Görseller CDN adresleriyle doğrudan gömülür; indirme yoktur. Her görselin
 //! en büyük herkese açık boyutu (`4k`) kullanılır, ArtStation asıl dosyayı yayınlamaz.
 //!
-//! shortcut: JSON vekilin `Markdown Content:` sarmalından ilk `{` ile son `}` arası kesilerek
-//! alınır; vekil gövdeyi değiştirirse çözümleme düşer, o zaman vekile ham JSON modu eklenmeli.
+//! Vekil JSON'u `Markdown Content:` başlığının altına koyar; ilk `{`'den başlayan **ilk tam JSON
+//! değeri** okunur, ardından gelen metin (dipnot, tarayıcı artığı) yok sayılır.
 
 use serde::Deserialize;
 
@@ -74,13 +74,12 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
 }
 
 fn project_post(body: &str) -> Result<BuiltinPost, String> {
-    let json = body
-        .find('{')
-        .zip(body.rfind('}'))
-        .and_then(|(start, end)| body.get(start..=end))
-        .ok_or("ArtStation yanıtında JSON yok")?;
-    let project: Project =
-        serde_json::from_str(json).map_err(|e| format!("ArtStation JSON çözümlenemedi: {e}"))?;
+    let start = body.find('{').ok_or("ArtStation yanıtında JSON yok")?;
+    let project: Project = serde_json::Deserializer::from_str(&body[start..])
+        .into_iter()
+        .next()
+        .ok_or("ArtStation yanıtında JSON yok")?
+        .map_err(|e| format!("ArtStation JSON çözümlenemedi: {e}"))?;
     if !project
         .permalink
         .starts_with("https://www.artstation.com/artwork/")
@@ -189,6 +188,12 @@ Markdown Content:
             [asset; 11].join(",")
         );
         assert_eq!(project_post(&body).unwrap().media.len(), 11);
+    }
+
+    #[test]
+    fn ignores_text_after_the_json() {
+        let body = format!("{BODY}\n\n[Kaynak](https://x.y) {{not json}}");
+        assert_eq!(project_post(&body).unwrap().media.len(), 2);
     }
 
     #[test]
