@@ -38,7 +38,7 @@ Akış (`fetch`, `first_data`, `fx_once`):
 2. Fx `PRIMARY_PATIENCE` (150 ms) içinde yanıt vermez ya da hata verirse Vx verisi kartı götürür ve
    sonuç önbelleğe yazılmaz. Hedef: gönderim öncesi hazırlık ~300 ms, kart orijinal mesajın silinme
    eşiğinden (1,2 sn) önce gitsin.
-3. Kart gittikten sonra (`enrich`, `ENRICH_TIMEOUT` 4 sn) aynı Fx yanıtından eksik çeviri ve Vx'in
+3. Kart gittikten sonra (`enrich`, Fx yanıtı için `FX_TIMEOUT` 8 sn) aynı Fx yanıtından eksik çeviri ve Vx'in
    boşlukları (görüntülenme, topluluk notu, kesilmiş uzun metin; `complete_from_fx`) tamamlanır. Kart
    yalnızca görünen bir şey (metin, çeviri, not) değişirse düzenlenir.
 4. Çeviri yalnızca Fx'in (X/Grok) çevirisidir; Fx çeviri döndürmezse kart çevirisiz kalır. İngilizce ve

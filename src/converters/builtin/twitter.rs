@@ -42,7 +42,7 @@ static URL_REGEX: LazyLock<Regex> =
 const PRIMARY_PATIENCE: Duration = Duration::from_millis(150);
 /// Paylaşılan Fx isteğinin üst sınırı (ölçülen soğuk istek 2,4–5,5 sn).
 const FX_TIMEOUT: Duration = Duration::from_secs(8);
-/// Fx yanıtının paylaşıldığı süre: kartın zenginleştirmesi (en fazla `ENRICH_TIMEOUT`) aynı yanıtı
+/// Fx yanıtının paylaşıldığı süre: kartın zenginleştirmesi (en fazla [`FX_TIMEOUT`]) aynı yanıtı
 /// yeniden istemeden alır. Kısa tutulur: Apps → Yenile birkaç saniye sonra taze sayıları görsün.
 const FX_SHARE_TTL: Duration = Duration::from_secs(15);
 
@@ -319,7 +319,9 @@ pub async fn enrich(
             if !(translation_missing(post, engine) || has_gaps(post)) {
                 return None;
             }
-            match tokio::time::timeout(ENRICH_TIMEOUT, fx_once(&req)).await {
+            // Fx isteğinin kendi sınırı kadar beklenir: soğuk `/tr` 5,5 sn'yi bulabiliyor ve çeviri
+            // için başka kaynak yok; daha kısa beklemek gelen yanıtı boşa atardı.
+            match tokio::time::timeout(FX_TIMEOUT, fx_once(&req)).await {
                 Ok(Ok(full)) => Some(full),
                 Ok(Err(err)) => {
                     debug!("Arka plan Fx isteği başarısız: {err}");

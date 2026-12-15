@@ -275,7 +275,7 @@ async fn first_data_prefers_fx_briefly_then_takes_the_fastest() {
 #[test]
 fn fx_reply_is_shared_whatever_link_the_card_carries() {
     // Vx kartı `twitter.com/…`, kullanıcı `x.com/…` taşır: ikisi de aynı Fx yanıtını beklemeli.
-    assert_eq!(fx_key("42", Some("tr")), fx_key("42", Some("tr")));
+    // Bu yüzden anahtar bağlantı almaz; burada yalnızca ayrışması gerekenler denetlenir.
     assert_ne!(
         fx_key("42", Some("tr")),
         fx_key("42", None),
