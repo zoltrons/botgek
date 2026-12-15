@@ -16,7 +16,7 @@ fn fx(json: &serde_json::Value) -> BuiltinPost {
 
 fn vx(json: &serde_json::Value) -> BuiltinPost {
     let tweet: VxTweet = serde_json::from_value(json.clone()).unwrap();
-    vx_to_post(&tweet, "https://x.com/kullanici/status/1", &engine())
+    vx_to_post(&tweet, "https://x.com/kullanici/status/1")
 }
 
 fn post(lang: &str, text: &str) -> BuiltinPost {
@@ -176,11 +176,11 @@ fn vx_payload_maps_every_field() {
             { "url": "https://v/g.mp4", "type": "gif" },
             { "url": "https://v/s", "type": "audio" }
         ],
-        "translation": { "text": "x &amp; y", "source_language": "de" },
         "qrt": { "text": "alıntı", "user_screen_name": "q", "qrt": null }
     }));
     assert_eq!(post.url, "https://x.com/ad/status/1");
-    assert_eq!(post.text, "x & y");
+    assert_eq!(post.text, "a & b", "Vx çevirisi okunmaz");
+    assert!(post.translation.is_none());
     assert_eq!(
         (
             post.stats.likes,
@@ -206,148 +206,74 @@ fn vx_payload_maps_every_field() {
     );
 }
 
-#[derive(Clone, Copy)]
-enum Want {
-    Text(&'static str, bool),
-    Err,
-}
-
 #[tokio::test(start_paused = true)]
-async fn acquire_merges_sources() {
+async fn first_data_prefers_fx_briefly_then_takes_the_fastest() {
     let ok = |text: &str| Ok(post("en", text));
-    let de = || Ok(post("de", "Guten Morgen"));
-    let de_tr = || Ok(translated("de", "Günaydın"));
     let err = |msg: &str| Err(msg.to_string());
-    // (ana, dil ekli, yedek, beklenen metin ve önbelleğe uygunluk)
-    type AcquireCase = (
+    // (ad, ana, yedek, beklenen metin ve yedekten mi geldi); `None`: ikisi de hata
+    type Case = (
         &'static str,
         TimedReply,
-        Option<TimedReply>,
         TimedReply,
-        Want,
+        Option<(&'static str, bool)>,
     );
-    let cases: Vec<AcquireCase> = vec![
-        (
-            "çeviri gerekmez",
-            (10, ok("fx")),
-            Some((2_000, ok("tr"))),
-            (10, err("-")),
-            Want::Text("fx", true),
-        ),
-        (
-            "çeviri bütçede",
-            (10, de()),
-            Some((80, de_tr())),
-            (10, err("-")),
-            Want::Text("Günaydın", true),
-        ),
-        (
-            "çeviri geç",
-            (10, de()),
-            Some((3_000, de_tr())),
-            (10, err("-")),
-            Want::Text("Guten Morgen", false),
-        ),
-        (
-            "çeviri henüz yok",
-            (10, de()),
-            Some((40, de())),
-            (10, err("-")),
-            Want::Text("Guten Morgen", false),
-        ),
-        (
-            "dil ekli önce",
-            (250, de()),
-            Some((10, de_tr())),
-            (10, err("-")),
-            Want::Text("Günaydın", true),
-        ),
+    let cases: Vec<Case> = vec![
         (
             "ana hata",
             (5, err("fx 500")),
-            None,
             (5, ok("vx")),
-            Want::Text("vx", false),
+            Some(("vx", true)),
         ),
         (
             "ana yavaş",
             (3_000, ok("fx")),
-            None,
             (10, ok("vx")),
-            Want::Text("vx", false),
+            Some(("vx", true)),
         ),
         (
             "ana sabırda",
             (60, ok("fx")),
-            None,
             (5, ok("vx")),
-            Want::Text("fx", true),
+            Some(("fx", false)),
+        ),
+        (
+            "yedek sabırdan sonra",
+            (3_000, ok("fx")),
+            (300, ok("vx")),
+            Some(("vx", true)),
         ),
         (
             "yedek hata, ana gelir",
             (150, ok("fx")),
-            None,
             (5, err("vx")),
-            Want::Text("fx", true),
+            Some(("fx", false)),
         ),
-        (
-            "hepsi hata",
-            (5, err("fx 500")),
-            Some((5, err("tr"))),
-            (5, err("vx 404")),
-            Want::Err,
-        ),
+        ("hepsi hata", (5, err("fx 500")), (5, err("vx 404")), None),
     ];
-    for (name, primary, tr, fallback, want) in cases {
+    for (name, primary, fallback, want) in cases {
         let started = tokio::time::Instant::now();
-        let result = acquire(
-            &engine(),
-            after(primary.0, primary.1),
-            tr.map(|(ms, r)| after(ms, r)),
-            after(fallback.0, fallback.1),
-        )
-        .await;
+        let result = first_data(after(primary.0, primary.1), after(fallback.0, fallback.1)).await;
+        let fallback_at = Duration::from_millis(fallback.0);
         assert!(
-            started.elapsed() <= TRANSLATION_BUDGET,
-            "{name}: kart bekletilmemeli"
+            started.elapsed() <= PRIMARY_PATIENCE.max(fallback_at),
+            "{name}: kart bekletilmemeli ({:?})",
+            started.elapsed()
         );
         match (want, result) {
-            (Want::Text(text, cacheable), Ok(fetched)) => {
-                assert_eq!(
-                    (fetched.post.text.as_str(), fetched.cacheable),
-                    (text, cacheable),
-                    "{name}"
-                );
+            (Some(want), Ok((post, from_fallback))) => {
+                assert_eq!((post.text.as_str(), from_fallback), want, "{name}");
             }
-            (Want::Err, Err(error)) => assert!(
+            (None, Err(error)) => assert!(
                 error.contains("fx 500") && error.contains("vx 404"),
                 "{name}"
             ),
-            (_, other) => panic!("{name}: {:?}", other.map(|f| f.post.text)),
+            (_, other) => panic!("{name}: {:?}", other.map(|(p, _)| p.text)),
         }
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn untranslated_quote_waits_for_the_translation() {
-    let mut plain = post("en", "Bak");
-    plain.quote = Some(Box::new(post("ja", "こんにちは")));
-    let mut done = post("en", "Bak");
-    done.quote = Some(Box::new(translated("ja", "Merhaba")));
-    let fetched = acquire(
-        &engine(),
-        after(10, Ok(plain)),
-        Some(after(60, Ok(done))),
-        after(10, Err("-".into())),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fetched.post.quote.unwrap().text, "Merhaba");
-    assert!(fetched.cacheable);
-}
-
-#[tokio::test(start_paused = true)]
-async fn late_translation_completes_missing_parts() {
+#[test]
+fn one_fx_reply_completes_translation_and_gaps() {
     let mut with_quote = post("en", "English");
     with_quote.quote = Some(Box::new(post("ja", "すごい")));
     let mut quote_done = with_quote.clone();
@@ -358,75 +284,52 @@ async fn late_translation_completes_missing_parts() {
         title: Some("Başlık".into()),
         ..LinkPreview::default()
     });
-    // (ad, gönderi, fx, vx, beklenen kök metni, beklenen alıntı metni)
-    type ExpectedTranslation = (&'static str, Option<&'static str>);
-    type TranslationCase = (
+    // (ad, kart, Fx yanıtı, beklenen kök metni, beklenen alıntı çevirisi)
+    type Case = (
         &'static str,
         BuiltinPost,
-        TimedReply,
-        TimedReply,
-        Option<ExpectedTranslation>,
+        BuiltinPost,
+        &'static str,
+        Option<&'static str>,
     );
-    let cases: Vec<TranslationCase> = vec![
+    let cases: Vec<Case> = vec![
         (
-            "fx çevirisiz, vx tamamlar",
-            post("ja", "こんにちは"),
-            (0, Ok(post("ja", "こんにちは"))),
-            (20, Ok(translated("ja", "Merhaba"))),
-            Some(("Merhaba", None)),
+            "kök çevrilir",
+            post("de", "Tag"),
+            translated("de", "Gün"),
+            "Gün",
+            None,
         ),
         (
-            "ilk çeviri yeter",
-            post("de", "Tag"),
-            (20, Ok(translated("de", "Gün"))),
-            (5_000, Err("yavaş".into())),
-            Some(("Gün", None)),
+            "Fx çevirisiz: değişmez",
+            post("ja", "こんにちは"),
+            post("ja", "こんにちは"),
+            "こんにちは",
+            None,
         ),
         (
             "alıntı çevrilir",
-            with_quote.clone(),
-            (0, Err("fx".into())),
-            (0, Ok(quote_done)),
-            Some(("English", Some("Harika"))),
-        ),
-        (
-            "ikisi de hata",
             with_quote,
-            (0, Err("fx".into())),
-            (0, Err("vx".into())),
-            None,
+            quote_done,
+            "English",
+            Some("Harika"),
         ),
         (
             "link kesik kalır",
             linked,
-            (0, Err("fx".into())),
-            (
-                0,
-                Ok(translated("ja", "Bu makale https://example.com/post")),
-            ),
-            Some(("Bu makale", None)),
+            translated("ja", "Bu makale https://example.com/post"),
+            "Bu makale",
+            None,
         ),
     ];
-    for (name, original, fx_reply, vx_reply, want) in cases {
-        let started = tokio::time::Instant::now();
-        let result = resolve_late_translation(
-            &original,
-            &engine(),
-            after(fx_reply.0, fx_reply.1),
-            after(vx_reply.0, vx_reply.1),
-        )
-        .await;
-        assert!(started.elapsed() < Duration::from_secs(1), "{name}");
-        let got = result.as_ref().map(|p| {
-            (
-                p.text.as_str(),
-                p.quote
-                    .as_deref()
-                    .map(|q| q.text.as_str())
-                    .filter(|_| p.quote.as_ref().is_some_and(|q| q.translation.is_some())),
-            )
-        });
-        assert_eq!(got, want, "{name}");
+    for (name, mut card, full, text, quote) in cases {
+        complete_from_fx(&mut card, &full, &engine());
+        let quote_text = card
+            .quote
+            .as_deref()
+            .filter(|quote| quote.translation.is_some())
+            .map(|quote| quote.text.as_str());
+        assert_eq!((card.text.as_str(), quote_text), (text, quote), "{name}");
     }
 }
 
@@ -625,12 +528,16 @@ async fn live_fetch_main_and_alternative_sources() {
         };
         let fetched = fetch(&client, &parsed, &engine).await.unwrap();
         assert_eq!(fetched.post.quote.unwrap().author.handle, "Mark_Hobin");
-        assert_eq!(
-            fetched.post.stats.views.is_some(),
-            !alternative,
-            "vx görüntülenme vermez"
-        );
     }
+    // Kartı hangi kaynak götürmüş olursa olsun, paylaşılan tek Fx yanıtı görüntülenmeyi taşır.
+    let engine = EngineSettings::default();
+    let req = Request {
+        client: &client,
+        url: &parsed.original_url,
+        id: "2106814102412968268",
+        engine: &engine,
+    };
+    assert!(fx_once(&req).await.unwrap().stats.views.is_some());
 }
 
 #[test]

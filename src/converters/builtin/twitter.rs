@@ -1,10 +1,12 @@
 //! Twitter / X gönderi verisi.
 //!
 //! - **FxTwitter** (`api.fxtwitter.com`): ana kaynak. Tam metin, medya, ilk seviye alıntı,
-//!   görüntülenme, topluluk notu; dil ekli uç (`/tr`) X'in Grok çevirisini verir.
-//! - **VxTwitter** (`api.vxtwitter.com`): tek yedek. Fx gecikir ya da hata verirse veriyi, Fx
-//!   çeviri döndürmezse çeviriyi tamamlar. `/dönüştür kaynak:vx` ile ana kaynak yapılabilir.
-//!   Uzun gönderilerde metni keser ve görüntülenme vermez; bu yüzden yedektir.
+//!   görüntülenme, topluluk notu; dil ekli uç (`/tr`) X'in Grok çevirisini verir. Bir tweet için
+//!   **tek** Fx isteği atılır ([`fx_once`]): ilk kart verisi, geç çeviri ve Vx eksikleri aynı
+//!   yanıtı bekler. Çeviri açıkken istek dil eklidir (düz yanıtın üst kümesi).
+//! - **VxTwitter** (`api.vxtwitter.com`): tek yedek, yalnızca veri. Çevirisi kullanılmaz.
+//!   `/dönüştür kaynak:vx` ile ana kaynak yapılabilir. Uzun gönderilerde metni keser ve
+//!   görüntülenme vermez; eksikleri zenginleştirme Fx yanıtından tamamlar.
 
 use std::future::Future;
 use std::sync::LazyLock;
@@ -38,9 +40,21 @@ static URL_REGEX: LazyLock<Regex> =
 /// tweet ~60 ms, ilk istek ~2,6 s (canlı ölçüm 2026-12). Arası olmadığı için uzun sabır kartı boşuna
 /// bekletir; Vx (~300 ms) gelince kart gider, eksikleri (`fill_gaps`) zenginleştirme tamamlar.
 const PRIMARY_PATIENCE: Duration = Duration::from_millis(150);
-/// Çeviri gereken gönderide dil ekli yanıta tanınan süre; aşarsa kart hemen gider ve `enrich` tamamlar.
-/// Fx'in dil ekli ucu da iki uçlu olduğundan sabırla aynı.
-const TRANSLATION_BUDGET: Duration = Duration::from_millis(150);
+/// Paylaşılan Fx isteğinin üst sınırı (ölçülen soğuk istek 2,4–5,5 sn).
+const FX_TIMEOUT: Duration = Duration::from_secs(8);
+/// Fx yanıtının paylaşıldığı süre: kartın zenginleştirmesi aynı yanıtı yeniden istemeden alır.
+const FX_SHARE_TTL: Duration = Duration::from_secs(60);
+
+type FxReply = Option<Result<BuiltinPost, String>>;
+
+/// Uçuştaki ya da yeni biten Fx yanıtları (`id/dil/adres` → yanıt kanalı).
+static FX_REPLIES: LazyLock<moka::sync::Cache<String, tokio::sync::watch::Receiver<FxReply>>> =
+    LazyLock::new(|| {
+        moka::sync::Cache::builder()
+            .max_capacity(256)
+            .time_to_live(FX_SHARE_TTL)
+            .build()
+    });
 /// Harici link kartı `enrich` aşamasında çekilir, kartı hiç bekletmez.
 const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// Kart gönderildikten sonraki istekler (iplik, üst gönderi, geç çeviri) kritik yolda değil.
@@ -112,13 +126,13 @@ impl Source {
                 if tweet.tweet_id.is_none() {
                     return Err(format!("vxtwitter yanıtında gönderi kimliği yok: {id}"));
                 }
-                Ok(vx_to_post(&tweet, url, engine))
+                Ok(vx_to_post(&tweet, url))
             }
         }
     }
 }
 
-/// Düz ve (otomatik çeviri açıksa) dil ekli yanıt paralel istenir: dil yanıttan önce bilinmez.
+/// Fx'in tek isteği ile Vx paralel istenir; ilk kullanılabilir veri kartı götürür.
 pub async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
@@ -133,75 +147,67 @@ pub async fn fetch(
         id: &id,
         engine,
     };
-    let (primary, fallback) = if engine.x_alternative_source {
-        (Source::Vx, Source::Fx)
-    } else {
-        (Source::Fx, Source::Vx)
+    let first = async {
+        if engine.x_alternative_source {
+            first_data(Source::Vx.get(&req, None), fx_once(&req)).await
+        } else {
+            first_data(fx_once(&req), Source::Vx.get(&req, None)).await
+        }
     };
-    let target = engine.translation_target.as_str();
-    let acquired = acquire(
-        engine,
-        primary.get(&req, None),
-        engine
-            .auto_translate
-            .then(|| primary.get(&req, Some(target))),
-        fallback.get(&req, None),
-    );
-    let mut fetched = tokio::time::timeout(super::FETCH_FIRST_DATA_BUDGET, acquired)
+    let (post, from_fallback) = tokio::time::timeout(super::FETCH_FIRST_DATA_BUDGET, first)
         .await
         .map_err(|_| format!("X verisi zamanında gelmedi: {id}"))??;
+    let mut fetched = Fetched {
+        cacheable: !from_fallback && !translation_missing(&post, engine),
+        post,
+    };
     fetched.post.thread_lookup = looks_like_thread(&fetched.post);
     Ok(fetched)
 }
 
-/// Kaynak yanıtlarını birleştirir; ağdan bağımsızdır. Dil ekli yanıt düz yanıtın üst kümesidir:
-/// önce gelirse doğrudan kullanılır. Çeviri gerekmiyorsa beklenmez; gerekiyorsa
-/// [`TRANSLATION_BUDGET`] dolana dek.
-async fn acquire(
-    engine: &EngineSettings,
-    primary: impl Future<Output = Result<BuiltinPost, String>>,
-    translated: Option<impl Future<Output = Result<BuiltinPost, String>>>,
-    fallback: impl Future<Output = Result<BuiltinPost, String>>,
-) -> Result<Fetched, String> {
-    let deadline = tokio::time::Instant::now() + TRANSLATION_BUDGET;
-    let done = |(post, from_fallback): (BuiltinPost, bool)| Fetched {
-        cacheable: !from_fallback && !translation_missing(&post, engine),
-        post,
-    };
-    let first = first_data(primary, fallback);
-    tokio::pin!(first);
-    let Some(translated) = translated else {
-        return first.await.map(done);
-    };
-    tokio::pin!(translated);
-    let first = tokio::select! {
-        biased;
-        result = &mut first => result,
-        result = &mut translated => return match result {
-            Ok(post) => Ok(done((post, false))),
-            Err(err) => {
-                debug!("Dil ekli X isteği başarısız: {err}");
-                first.await.map(done)
-            }
-        },
-    };
-    match first {
-        Ok(first) if !translation_missing(&first.0, engine) => Ok(done(first)),
-        Ok(first) => {
-            if let Ok(Ok(post)) = tokio::time::timeout_at(deadline, translated).await {
-                return Ok(done((post, false)));
-            }
-            debug!(
-                "X çevirisi bütçede gelmedi, kart çevirisiz gidiyor: {}",
-                first.0.url
-            );
-            Ok(done(first))
-        }
-        Err(err) => translated
-            .await
-            .map(|post| done((post, false)))
-            .map_err(|tr_err| format!("{err} | {tr_err}")),
-    }
+/// Fx'in dil eki: otomatik çeviri açıksa dil ekli uç (düz yanıtın üst kümesi) istenir.
+fn fx_language(engine: &EngineSettings) -> Option<String> {
+    engine
+        .auto_translate
+        .then(|| engine.translation_target.clone())
+}
+
+/// Bu tweet için **tek** Fx isteği. İstek ayrı görevde yürür: kart Vx ile önden gitse de yarıda
+/// kesilmez, zenginleştirme ([`enrich`]) aynı yanıtı bekler. Yanıt [`FX_SHARE_TTL`] boyunca
+/// paylaşılır; hata da paylaşılır (aynı kart için yeniden denenmez).
+async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
+    let language = fx_language(req.engine);
+    let key = format!(
+        "{}/{}/{}",
+        req.id,
+        language.as_deref().unwrap_or_default(),
+        req.url
+    );
+    let mut reply = FX_REPLIES.get_with(key, || {
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        let (client, url, id) = (req.client.clone(), req.url.to_string(), req.id.to_string());
+        let engine = req.engine.clone();
+        tokio::spawn(async move {
+            let req = Request {
+                client: &client,
+                url: &url,
+                id: &id,
+                engine: &engine,
+            };
+            let result =
+                tokio::time::timeout(FX_TIMEOUT, Source::Fx.get(&req, language.as_deref()))
+                    .await
+                    .unwrap_or_else(|_| Err(format!("fxtwitter zamanında yanıt vermedi: {id}")));
+            let _ = sender.send(Some(result));
+        });
+        receiver
+    });
+    let result = reply
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| "fxtwitter görevi yanıtsız bitti".to_string())?
+        .clone();
+    result.unwrap_or_else(|| Err("fxtwitter yanıtı boş".into()))
 }
 
 /// İlk kullanılabilir veri; ikinci değer sonucun yedekten gelip gelmediği. İkisi baştan paralel
@@ -295,31 +301,33 @@ pub async fn enrich(
         id: &id,
         engine,
     };
-    let (parent, position, translated, preview, full) = tokio::join!(
+    let (parent, position, preview, full) = tokio::join!(
         async { parent_post(client, parent_id.as_deref()?, engine).await },
         async {
             post.thread_lookup
                 .then_some(thread_position(client, &id).await)
         },
+        async { fetch_link_preview(preview_url.as_deref()?).await },
         async {
-            if !translation_missing(post, engine) {
+            if !(translation_missing(post, engine) || has_gaps(post)) {
                 return None;
             }
-            let target = Some(engine.translation_target.as_str());
-            resolve_late_translation(
-                post,
-                engine,
-                Source::Fx.get(&req, target),
-                Source::Vx.get(&req, target),
-            )
-            .await
-        },
-        async { fetch_link_preview(preview_url.as_deref()?).await },
-        async { has_gaps(post).then_some(Source::Fx.get(&req, None).await) }
+            match tokio::time::timeout(ENRICH_TIMEOUT, fx_once(&req)).await {
+                Ok(Ok(full)) => Some(full),
+                Ok(Err(err)) => {
+                    debug!("Arka plan Fx isteği başarısız: {err}");
+                    None
+                }
+                Err(_) => {
+                    debug!("Arka plan Fx yanıtı zamanında gelmedi: {}", post.url);
+                    None
+                }
+            }
+        }
     );
-    let mut enriched = translated.unwrap_or_else(|| post.clone());
-    if let Some(Ok(full)) = full {
-        fill_gaps(&mut enriched, &full);
+    let mut enriched = post.clone();
+    if let Some(full) = full {
+        complete_from_fx(&mut enriched, &full, engine);
     }
     if let Some(parent) = parent {
         enriched.reply_to = Some(Box::new(parent));
@@ -367,41 +375,12 @@ fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     }
 }
 
-/// İki çeviri kaynağını yarıştırır; eksik çeviriyi tamamlayan ilk yanıtta durur. Hiçbir çeviri
-/// eklenmezse `None`. Ağdan bağımsızdır.
-async fn resolve_late_translation(
-    post: &BuiltinPost,
-    engine: &EngineSettings,
-    fx: impl Future<Output = Result<BuiltinPost, String>>,
-    vx: impl Future<Output = Result<BuiltinPost, String>>,
-) -> Option<BuiltinPost> {
-    tokio::pin!(fx);
-    tokio::pin!(vx);
-    let mut merged = post.clone();
-    let race = async {
-        let (mut fx_live, mut vx_live) = (true, true);
-        while fx_live || vx_live {
-            let result = tokio::select! {
-                biased;
-                result = &mut fx, if fx_live => { fx_live = false; result }
-                result = &mut vx, if vx_live => { vx_live = false; result }
-            };
-            match result {
-                Ok(candidate) => apply_translation_from(&mut merged, &candidate, engine),
-                Err(err) => debug!("Arka plan X çevirisi başarısız: {err}"),
-            }
-            if !translation_missing(&merged, engine) {
-                break;
-            }
-        }
-    };
-    if tokio::time::timeout(ENRICH_TIMEOUT, race).await.is_err() {
-        debug!("Arka plan X çevirisi zamanında gelmedi: {}", post.url);
-    }
-    let quote_translation = |p: &BuiltinPost| p.quote.as_ref().map(|q| q.translation.clone());
-    (merged.translation != post.translation
-        || quote_translation(&merged) != quote_translation(post))
-    .then_some(merged)
+/// Kartı tek Fx yanıtıyla tamamlar: Vx'in boşlukları ve eksik çeviri (kök ve alıntı).
+/// Sıra önemli: çeviri adımı link kartının adresini metinden yeniden keser; boşluk doldurma sonra
+/// gelseydi kesilmiş adresi geri getirirdi.
+fn complete_from_fx(post: &mut BuiltinPost, full: &BuiltinPost, engine: &EngineSettings) {
+    fill_gaps(post, full);
+    apply_translation_from(post, full, engine);
 }
 
 /// `candidate` çevirisini yalnızca eksik alanlara (kök ve/veya alıntı) kopyalar.
@@ -420,7 +399,7 @@ fn apply_translation_from(
         }
     };
     copy(target, candidate);
-    // vx yanıt bilgisini vermez: çevirisi baştaki bahsetmeleri geri getirmesin.
+    // Çevrilmiş metin baştaki yanıt bahsetmelerini geri getirmesin.
     hide_reply_mentions(target);
     // Link kartı adresi taşıyor: çeviriyle sondaki çıplak adres geri dönmesin.
     if target.link_preview.is_some()
@@ -1042,7 +1021,6 @@ struct VxTweet {
     #[serde(rename = "communityNote")]
     community_note: Option<String>,
     /// Yalnızca X'in Grok çevirisiyle dolar; sağlayıcı kontrolü gerekmez.
-    translation: Option<VxTranslation>,
     /// Saf retweet: vx gerçek içeriği buraya koyar, dış metni boşaltır.
     retweet: Option<Box<VxTweet>>,
 }
@@ -1065,16 +1043,9 @@ struct VxSize {
     height: Option<u32>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct VxTranslation {
-    text: Option<String>,
-    source_language: Option<String>,
-}
-
-fn vx_to_post(tweet: &VxTweet, fallback_url: &str, engine: &EngineSettings) -> BuiltinPost {
+fn vx_to_post(tweet: &VxTweet, fallback_url: &str) -> BuiltinPost {
     if let Some(inner) = tweet.retweet.as_deref() {
-        let mut post = vx_to_post(inner, fallback_url, engine);
+        let mut post = vx_to_post(inner, fallback_url);
         post.quote = None;
         return post;
     }
@@ -1107,17 +1078,8 @@ fn vx_to_post(tweet: &VxTweet, fallback_url: &str, engine: &EngineSettings) -> B
     post.quote = tweet
         .qrt
         .as_deref()
-        .map(|quote| Box::new(vx_to_post(quote, "", engine)));
+        .map(|quote| Box::new(vx_to_post(quote, "")));
     post.community_note = non_empty(tweet.community_note.as_deref());
-    if let Some(translation) = &tweet.translation {
-        let text = translation.text.as_deref().map(super::unescape_html);
-        apply_translation(
-            &mut post,
-            text.as_deref(),
-            translation.source_language.as_deref(),
-            engine,
-        );
-    }
     post
 }
 

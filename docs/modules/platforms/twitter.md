@@ -27,21 +27,22 @@ Kaynaklar:
 | Kaynak | Uç | Rol |
 | --- | --- | --- |
 | FxTwitter | `api.fxtwitter.com` | Ana kaynak. Tam metin, medya, alıntı, görüntülenme dahil metrikler, topluluk notu. |
-| vxTwitter | `api.vxtwitter.com` | Tek yedek: veri ve geç çeviri. Görüntülenme yok, uzun metin kesik. `/dönüştür kaynak:vxTwitter` ile ana kaynak olur (o zaman yedek FxTwitter'dır). |
+| vxTwitter | `api.vxtwitter.com` | Tek yedek, yalnızca veri (çevirisi kullanılmaz). Görüntülenme yok, uzun metin kesik. `/dönüştür kaynak:vxTwitter` ile ana kaynak olur (o zaman yedek FxTwitter'dır). |
 
-Akış (`acquire`, `first_data`):
+Akış (`fetch`, `first_data`, `fx_once`):
 
-1. Ana kaynak ve yedek baştan **paralel** istenir (`Source::get`).
-2. Çeviri açıksa dil ekli FxTwitter ucu (`/tr` gibi) düz yanıtla paralel istenir.
-3. Ana kaynak `PRIMARY_PATIENCE` (150 ms) içinde yanıt vermez ya da hata verirse yedek veri kullanılır
-   ve sonuç önbelleğe yazılmaz. Vx'in eksikleri (görüntülenme, topluluk notu, kesilmiş uzun metin)
-   `enrich` içinde Fx'ten tamamlanır (`fill_gaps`); kart yalnızca metin ya da not değişirse düzenlenir.
-   Hedef: gönderim öncesi hazırlık ~300 ms, kart orijinal mesajın silinme eşiğinden (1,2 sn) önce gitsin.
-4. Yabancı dilli gönderide çeviri için `TRANSLATION_BUDGET` (150 ms) beklenir. Dolarsa (ya da FxTwitter
-   Grok çevirisi döndürmezse) kart gecikmeden orijinal metinle gider; ardından arka planda (`enrich`,
-   `ENRICH_TIMEOUT` 4 sn) FxTwitter ve vxTwitter'ın dil ekli uçları paralel denenir ve çeviri gelirse
-   kart yerinde güncellenir. İngilizce ve Türkçe gönderiler varsayılan akışta çevrilmez, `/dönüştür`
-   İngilizceyi de çevirir.
+1. FxTwitter ve VxTwitter baştan **paralel** istenir. Bir tweet için **tek** Fx isteği atılır
+   (`fx_once`): çeviri açıksa dil ekli uç (`/tr` gibi, düz yanıtın üst kümesi), değilse düz uç. İstek
+   ayrı görevde yürür ve yanıt `FX_SHARE_TTL` (60 sn) boyunca paylaşılır; kart Vx ile önden gitse de
+   zenginleştirme aynı yanıtı bekler, ikinci Fx isteği atılmaz.
+2. Fx `PRIMARY_PATIENCE` (150 ms) içinde yanıt vermez ya da hata verirse Vx verisi kartı götürür ve
+   sonuç önbelleğe yazılmaz. Hedef: gönderim öncesi hazırlık ~300 ms, kart orijinal mesajın silinme
+   eşiğinden (1,2 sn) önce gitsin.
+3. Kart gittikten sonra (`enrich`, `ENRICH_TIMEOUT` 4 sn) aynı Fx yanıtından eksik çeviri ve Vx'in
+   boşlukları (görüntülenme, topluluk notu, kesilmiş uzun metin; `complete_from_fx`) tamamlanır. Kart
+   yalnızca görünen bir şey (metin, çeviri, not) değişirse düzenlenir.
+4. Çeviri yalnızca Fx'in (X/Grok) çevirisidir; Fx çeviri döndürmezse kart çevirisiz kalır. İngilizce ve
+   Türkçe gönderiler varsayılan akışta çevrilmez, `/dönüştür` İngilizceyi de çevirir.
 5. İlk veri 3 sn içinde gelmezse (`FETCH_FIRST_DATA_BUDGET`) vazgeçilir ve orijinal mesaj korunur.
 6. Gönderide medya yoksa ve dış bir bağlantı varsa bağlantı önizlemesi kart gönderildikten sonra
    `enrich` içinde paralel eklenir (kritik yolu bekletmez). Süre `LINK_PREVIEW_TIMEOUT` (2 sn),
@@ -49,7 +50,7 @@ Akış (`acquire`, `first_data`):
 
 7. Yanıtsa `replying_to` / `replying_to_status` `reply_to`'ya yalnızca
    kullanıcı adı ve bağlantıyla girer. Ana gönderinin metnindeki baştaki `@kullanıcı` dizisi X'teki gibi
-   atılır (`hide_reply_mentions`; geç gelen vx çevirisine de uygulanır). Alıntı bloğunda "Yanıtlanan" satırı
+   atılır (`hide_reply_mentions`; geç gelen çeviriye de uygulanır). Alıntı bloğunda "Yanıtlanan" satırı
    olmadığı için alıntıda kalır; yalnızca bahsetmeden oluşan yanıt ve `@ad's` gibi kullanım da kalır. Yalnızca kendi tweet'ine yanıt (thread'in devamı) `thread_lookup`
    işaretlenir; yanıt olmayan tweet (thread'in ilki dahil) hiç düzenlenmez. Kart gönderildikten sonra
    `enrich` yanıtlanan tweet'i (`/i/status`) ve iplik konumunu (`/2/thread`, ~1 sn) paralel çeker
