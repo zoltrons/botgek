@@ -34,10 +34,13 @@ static TWEET_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 static URL_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"https?://[^\s<>()\[\]]+").expect("geçerli URL regex"));
 
-/// Ana kaynağa tanınan süre; dolarsa hazır yedek veri kartı götürür (canlı ölçüm: Fx p95 ~460 ms).
-const PRIMARY_PATIENCE: Duration = Duration::from_millis(500);
+/// Ana kaynağa tanınan süre; dolarsa hazır yedek veri kartı götürür. Fx iki uçlu: önbelleğindeki
+/// tweet ~60 ms, ilk istek ~2,6 s (canlı ölçüm 2026-12). Arası olmadığı için uzun sabır kartı boşuna
+/// bekletir; Vx (~300 ms) gelince kart gider, eksikleri (`fill_gaps`) zenginleştirme tamamlar.
+const PRIMARY_PATIENCE: Duration = Duration::from_millis(150);
 /// Çeviri gereken gönderide dil ekli yanıta tanınan süre; aşarsa kart hemen gider ve `enrich` tamamlar.
-const TRANSLATION_BUDGET: Duration = Duration::from_millis(500);
+/// Fx'in dil ekli ucu da iki uçlu olduğundan sabırla aynı.
+const TRANSLATION_BUDGET: Duration = Duration::from_millis(150);
 /// Harici link kartı `enrich` aşamasında çekilir, kartı hiç bekletmez.
 const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// Kart gönderildikten sonraki istekler (iplik, üst gönderi, geç çeviri) kritik yolda değil.
@@ -286,7 +289,13 @@ pub async fn enrich(
     let preview_url = needs_link_preview(post)
         .then(|| external_link(&post.text))
         .flatten();
-    let (parent, position, translated, preview) = tokio::join!(
+    let req = Request {
+        client,
+        url: &post.url,
+        id: &id,
+        engine,
+    };
+    let (parent, position, translated, preview, full) = tokio::join!(
         async { parent_post(client, parent_id.as_deref()?, engine).await },
         async {
             post.thread_lookup
@@ -296,12 +305,6 @@ pub async fn enrich(
             if !translation_missing(post, engine) {
                 return None;
             }
-            let req = Request {
-                client,
-                url: &post.url,
-                id: &id,
-                engine,
-            };
             let target = Some(engine.translation_target.as_str());
             resolve_late_translation(
                 post,
@@ -311,9 +314,13 @@ pub async fn enrich(
             )
             .await
         },
-        async { fetch_link_preview(preview_url.as_deref()?).await }
+        async { fetch_link_preview(preview_url.as_deref()?).await },
+        async { has_gaps(post).then_some(Source::Fx.get(&req, None).await) }
     );
     let mut enriched = translated.unwrap_or_else(|| post.clone());
+    if let Some(Ok(full)) = full {
+        fill_gaps(&mut enriched, &full);
+    }
     if let Some(parent) = parent {
         enriched.reply_to = Some(Box::new(parent));
     }
@@ -334,10 +341,30 @@ pub async fn enrich(
 }
 
 pub fn needs_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
-    post.thread_lookup
+    has_gaps(post)
+        || post.thread_lookup
         || post.reply_to.as_deref().is_some_and(parent_missing)
         || translation_missing(post, engine)
         || needs_link_preview(post)
+}
+
+/// Kart Vx verisiyle mi gitti? Vx görüntülenme vermez; Fx'te görüntülenmesi olmayan eski bir
+/// tweet de buraya düşer ama yalnızca bir arka plan isteğine mal olur (kart düzenlenmez).
+fn has_gaps(post: &BuiltinPost) -> bool {
+    post.stats.views.is_none()
+}
+
+/// Vx'in eksik bıraktığını Fx'ten tamamlar: görüntülenme, topluluk notu ve kesilmiş uzun metin.
+/// Metin yalnızca Fx'inki Vx metninin devamıysa değişir: biçim farkı tek başına kartı düzenletmesin.
+fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
+    post.stats.views = post.stats.views.or(full.stats.views);
+    if post.community_note.is_none() {
+        post.community_note.clone_from(&full.community_note);
+    }
+    let cut = post.text.trim_end().trim_end_matches(['…', '.']).trim_end();
+    if full.text.chars().count() > post.text.chars().count() && full.text.starts_with(cut) {
+        post.text.clone_from(&full.text);
+    }
 }
 
 /// İki çeviri kaynağını yarıştırır; eksik çeviriyi tamamlayan ilk yanıtta durur. Hiçbir çeviri

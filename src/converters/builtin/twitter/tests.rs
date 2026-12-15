@@ -27,6 +27,8 @@ fn post(lang: &str, text: &str) -> BuiltinPost {
     );
     post.language = Some(lang.to_string());
     post.text = text.to_string();
+    // Fx verisi gibi: görüntülenme var, Vx boşluğu yok.
+    post.stats.views = Some(1);
     post
 }
 
@@ -426,6 +428,32 @@ async fn late_translation_completes_missing_parts() {
         });
         assert_eq!(got, want, "{name}");
     }
+}
+
+#[test]
+fn vx_gaps_are_filled_from_fx_without_rewriting_equal_text() {
+    let mut card = post("en", "Uzun bir gönderinin başı…");
+    card.stats.views = None;
+    assert!(
+        needs_enrichment(&card, &engine()),
+        "Vx kartı Fx ile tamamlanır"
+    );
+    let mut full = post("en", "Uzun bir gönderinin başı ve devamı burada");
+    full.stats.views = Some(42);
+    full.community_note = Some("not".into());
+    fill_gaps(&mut card, &full);
+    assert_eq!(card.text, "Uzun bir gönderinin başı ve devamı burada");
+    assert_eq!(
+        (card.stats.views, card.community_note.as_deref()),
+        (Some(42), Some("not"))
+    );
+
+    // Kesik değil, yalnızca biçim farkı: metin değişmez (kart boşuna düzenlenmez).
+    let mut card = post("en", "Aynı metin &amp;");
+    card.stats.views = None;
+    fill_gaps(&mut card, &post("en", "Aynı metin & ve fazlası"));
+    assert_eq!(card.text, "Aynı metin &amp;");
+    assert_eq!(card.stats.views, Some(1));
 }
 
 #[test]

@@ -1933,6 +1933,7 @@ fn card_changed(before: &BuiltinPost, after: &BuiltinPost) -> bool {
         || after.text != before.text
         || after.quote != before.quote
         || after.custom_card != before.custom_card
+        || after.community_note != before.community_note
 }
 
 /// Gönderilmiş kartı geldiği yoldan yerinde düzenler.
