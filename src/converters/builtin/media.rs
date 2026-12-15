@@ -70,8 +70,9 @@ pub fn card_image_url(url: &str) -> String {
 }
 
 /// İndirme sırasında tam çözünürlüğü ister (Twitter `name=large` yerine `name=orig`).
+/// Profil resimleri `name` parametresini tanımaz (404); boyut adın içindedir (`_normal`).
 pub fn download_url(url: &str) -> String {
-    if url.contains("pbs.twimg.com") {
+    if url.contains("pbs.twimg.com") && !url.contains("/profile_images/") {
         let base = url.split('?').next().unwrap_or(url);
         return format!("{base}?name=orig");
     }
@@ -353,6 +354,11 @@ mod tests {
         assert_eq!(
             download_url("https://video.twimg.com/x/y.mp4"),
             "https://video.twimg.com/x/y.mp4"
+        );
+        // Regresyon: `?name=orig` profil resminde 404 döndürüyordu (avatar emojisi yüklenemiyordu).
+        assert_eq!(
+            download_url("https://pbs.twimg.com/profile_images/1/a_normal.jpg"),
+            "https://pbs.twimg.com/profile_images/1/a_normal.jpg"
         );
     }
 
