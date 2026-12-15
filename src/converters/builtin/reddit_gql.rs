@@ -176,8 +176,9 @@ fn parse_comments(json: &serde_json::Value) -> Vec<Comment> {
 
 /// `richtextMedia` öğesini karta konacak medyaya çevirir; tanınmayan tür atlanır.
 ///
-/// Video (`VideoAsset`) yalnızca HLS/DASH listesi verir. Liste klasöründeki sessiz `CMAF_{h}.mp4`
-/// kartta oynar; gönderimde [`super::reddit_video`] aynı klasörün listesinden sesli MP4 üretir.
+/// Video (`VideoAsset`) yalnızca HLS listesi verir: adres önce o listedir, kartta kullanılmadan
+/// [`playable`] onu klasördeki sessiz MP4'e çevirir. Gönderimde [`super::reddit_video`] aynı
+/// klasörün listesinden sesli MP4 üretir.
 fn rich_media(asset: &serde_json::Value) -> Option<Media> {
     let text = |key: &str| asset.get(key).and_then(serde_json::Value::as_str);
     let size = |key: &str| {
@@ -190,16 +191,9 @@ fn rich_media(asset: &serde_json::Value) -> Option<Media> {
     let (kind, url) = match text("__typename")? {
         "VideoAsset" => {
             let playlist = text("hlsUrl")?;
-            let folder = &playlist[..=playlist.find("/HLSPlaylist")?];
-            // Reddit varyantları kısa kenara göre adlandırır (720×786 → CMAF_720).
-            // shortcut: kalite adı tahmin; yalnız birleştirme başarısızsa uzaktan oynar.
-            // 404 görülürse adı HLS listesinden okuyun.
-            let short = width?.min(height?);
-            let rung = [1080, 720, 480, 360, 270, 220]
-                .into_iter()
-                .find(|rung| *rung <= short)
-                .unwrap_or(220);
-            (MediaKind::Video, format!("{folder}CMAF_{rung}.mp4"))
+            (playlist.starts_with("https://v.redd.it/") && playlist.contains("/HLSPlaylist"))
+                .then_some(())?;
+            (MediaKind::Video, playlist.to_string())
         }
         "ImageAsset" => (MediaKind::Image, text("url")?.to_string()),
         _ => return None,
@@ -213,6 +207,37 @@ fn rich_media(asset: &serde_json::Value) -> Option<Media> {
         height,
         duration: None,
     })
+}
+
+/// Liste klasöründeki MP4 adresi: `…/v1/HLSPlaylist.m3u8?imza` + `CMAF_720.mp4` → `…/v1/CMAF_720.mp4`.
+fn mp4_url(playlist: &str, master: &str) -> Option<String> {
+    let folder = &playlist[..=playlist.find("/HLSPlaylist")?];
+    Some(format!(
+        "{folder}{}",
+        super::reddit_video::top_video_mp4(master)?
+    ))
+}
+
+/// Video öğelerinin HLS listesini okuyup en yüksek kalitenin sessiz MP4 adresine çevirir. Listesi
+/// okunamayan video atılır: tahmini bir ad Discord'da kırık oynatıcı bırakabilirdi.
+pub(super) async fn playable(client: &reqwest::Client, media: &[Media]) -> Vec<Media> {
+    let mut out = Vec::with_capacity(media.len());
+    for item in media {
+        if item.kind != MediaKind::Video {
+            out.push(item.clone());
+            continue;
+        }
+        let master = super::get_text(client, &item.url).await;
+        if let Some(url) = master.ok().and_then(|master| mp4_url(&item.url, &master)) {
+            out.push(Media {
+                url,
+                ..item.clone()
+            });
+        } else {
+            debug!("Reddit yorum videosunun listesi okunamadı: {}", item.url);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -293,7 +318,8 @@ mod tests {
                         Media {
                             alt: None,
                             kind: MediaKind::Video,
-                            url: "https://v.redd.it/link/p/asset/v1/CMAF_720.mp4".to_string(),
+                            url: "https://v.redd.it/link/p/asset/v1/HLSPlaylist.m3u8?a=imza"
+                                .to_string(),
                             poster: None,
                             width: Some(720),
                             height: Some(786),
@@ -322,6 +348,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn video_playlist_becomes_the_top_variant_mp4() {
+        let master = "#EXT-X-STREAM-INF:BANDWIDTH=1\nCMAF_270.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9\nCMAF_1080.m3u8";
+        assert_eq!(
+            mp4_url(
+                "https://v.redd.it/link/p/asset/v1/HLSPlaylist.m3u8?a=imza",
+                master
+            )
+            .as_deref(),
+            Some("https://v.redd.it/link/p/asset/v1/CMAF_1080.mp4")
+        );
+        let foreign = serde_json::json!({ "__typename": "VideoAsset",
+            "hlsUrl": "https://evil.example/HLSPlaylist.m3u8" });
+        assert_eq!(rich_media(&foreign), None);
     }
 
     #[test]

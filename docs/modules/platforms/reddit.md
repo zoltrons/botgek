@@ -35,6 +35,8 @@ bağlantılarını yanıt kartı olarak `BuiltinPost`'a çevirir. Videonun gör�
   yorumdan gelir, `extra_label` `Yanıt • u/...` olur. Alıntıda yanıtlanan üst yorum (varsa) ve en altta
   gönderi başlığı durur; gönderi medyası galeriye düşer. Üst yorum `reddit_gql` dalından
   (`isFocusedThreadOnly: false`, ataları da döndürür) bulunur; kimliksiz yolda yalnızca gönderi alıntılanır.
+  Yorumdaki video (`VideoAsset`) yalnız HLS listesi verir: kartta görünen yorum ve üst yorumu için liste
+  okunur, en yüksek varyantın sessiz MP4'ü (`CMAF_{h}.mp4`) kullanılır (`reddit_gql::playable`); okunamazsa video atılır.
 - Medya: tek görsel, galeri, GIF, Reddit videosu (`fallback_url`, `secure_media`), RedGifs. Yalnızca izinli
   RedGifs varlık adresleri kabul edilir (`allowed_redgifs_asset`).
 - `source_spoiler` Reddit'in `spoiler` bayrağından, `sensitive` NSFW'den gelir. `extra_label` flair ve

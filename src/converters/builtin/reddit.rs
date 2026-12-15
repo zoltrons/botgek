@@ -292,12 +292,18 @@ async fn graph_reply_card(
     let parent = comment
         .parent_id
         .as_deref()
-        .and_then(|id| comments.iter().find(|comment| comment.id == id))
-        .map(gql_comment);
-    reply_card(&gql_comment(comment), parent.as_ref(), post)
+        .and_then(|id| comments.iter().find(|comment| comment.id == id));
+    // Videolar yalnız kartta görünen iki yorum için çözülür (listede 200 yorum olabilir).
+    let (media, parent_media) = tokio::join!(
+        reddit_gql::playable(client, &comment.media),
+        reddit_gql::playable(client, parent.map_or(&[][..], |parent| &parent.media)),
+    );
+    let comment = gql_comment(comment, media);
+    let parent = parent.map(|parent| gql_comment(parent, parent_media));
+    reply_card(&comment, parent.as_ref(), post)
 }
 
-fn gql_comment(comment: &reddit_gql::Comment) -> RedditPost {
+fn gql_comment(comment: &reddit_gql::Comment, inline_media: Vec<Media>) -> RedditPost {
     RedditPost {
         id: Some(comment.id.clone()),
         author: Some(comment.author.clone()),
@@ -305,7 +311,7 @@ fn gql_comment(comment: &reddit_gql::Comment) -> RedditPost {
         score: comment.score,
         permalink: comment.permalink.clone(),
         created_utc: comment.created_at.map(|t| t as f64),
-        inline_media: comment.media.clone(),
+        inline_media,
         ..Default::default()
     }
 }

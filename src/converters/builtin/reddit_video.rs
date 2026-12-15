@@ -169,6 +169,17 @@ fn parse_master_playlist(text: &str) -> Vec<Variant> {
     variants
 }
 
+/// En yüksek bant genişlikli video varyantının sessiz MP4 dosya adı (`CMAF_720.m3u8` →
+/// `CMAF_720.mp4`); Reddit her video listesinin yanında aynı adlı MP4'ü de yayınlar.
+pub(super) fn top_video_mp4(master: &str) -> Option<String> {
+    let top = parse_master_playlist(master)
+        .into_iter()
+        .max_by_key(|variant| variant.bandwidth)?;
+    let stem = top.video.strip_suffix(".m3u8")?;
+    let safe = !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    safe.then(|| format!("{stem}.mp4"))
+}
+
 /// Denenecek varyant sırası: en yüksek, orta ve en düşük kalite (yinelenen adresler atılır).
 ///
 /// Böylece yüksek kalite Discord ek limitini aşarsa doğrudan en düşüğe düşmek yerine ara
@@ -1007,6 +1018,14 @@ CMAF_480.m3u8
 CMAF_270.m3u8
 #EXT-X-STREAM-INF:PROGRAM-ID=0,CLOSED-CAPTIONS=NONE,BANDWIDTH=2387007,RESOLUTION=720x1280,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="5"
 CMAF_720.m3u8"#;
+
+    #[test]
+    fn top_variant_names_the_silent_mp4() {
+        assert_eq!(top_video_mp4(MASTER).as_deref(), Some("CMAF_720.mp4"));
+        assert_eq!(top_video_mp4("#EXTM3U"), None);
+        let foreign = "#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://evil.example/x.m3u8";
+        assert_eq!(top_video_mp4(foreign), None);
+    }
 
     #[test]
     fn video_id_is_extracted_from_url() {
