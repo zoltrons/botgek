@@ -332,7 +332,9 @@ mod tests {
         let url = "https://i.pximg.net/img-master/img/2026/1_p0_master1200.jpg";
         assert_eq!(
             mirror(url).as_deref(),
-            Some("https://datacat.2g8nbyrb.workers.dev/pximg/img-master/img/2026/1_p0_master1200.jpg")
+            Some(
+                "https://datacat.2g8nbyrb.workers.dev/pximg/img-master/img/2026/1_p0_master1200.jpg"
+            )
         );
         for foreign in [
             "https://evil.example/a.jpg",
@@ -385,7 +387,11 @@ mod tests {
         );
         assert!(!post.sensitive);
         assert_eq!(post.media.len(), 2);
-        assert!(post.media[1].url.starts_with(&format!("{}pximg/", super::super::DATACAT)));
+        assert!(
+            post.media[1]
+                .url
+                .starts_with(&format!("{}pximg/", super::super::DATACAT))
+        );
         assert!(post.media[1].url.ends_with("_p1_master1200.jpg"));
     }
 
