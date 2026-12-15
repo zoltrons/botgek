@@ -3,15 +3,12 @@
 //! izlenme/yorum sayıları ve çok sayfalı eserlerin tüm sayfaları (`/pages`) alınır.
 //!
 //! `i.pximg.net` yalnızca Pixiv'in `Referer`'ı ile görsel verir ve Discord'un medya vekili bu
-//! başlığı gönderemez. Görseller indirilmez; aynı yolu `Referer` istemeden sunan phixiv
-//! vekilinin (`phixiv.net/i/`) bağlantısıyla gömülür. Uç nokta belgelenmemiştir: okunamazsa sayfanın genel
-//! önizlemesine düşülür.
+//! başlığı gönderemez. Görseller indirilmez; datacat vekilinin `/pximg/` yolu aynı dosyayı Pixiv'in
+//! `Referer`'ıyla çekip akıtır (yalnız `i.pximg.net`, Cloudflare önbellekli) ve kart o bağlantıyla
+//! gömülür. Uç nokta belgelenmemiştir: okunamazsa sayfanın genel önizlemesine düşülür.
 //!
-//! `i.pixiv.re` aynası önbelleğinde olmayan görseli 15–25 sn'de verdiği için Discord'da kırık
-//! kalıyordu; phixiv aynı görseli soğukken ~1 sn'de verir (2026-12 ölçümü).
-//!
-//! shortcut: tek bir üçüncü taraf vekile bağlı; phixiv düşerse görseller kırılır, o zaman
-//! kendi vekilimiz (ör. datacat'e Referer'lı görsel yolu) gerekir.
+//! Üçüncü taraf aynalar (`i.pixiv.re` soğukken 15–25 sn, phixiv) yerine kendi vekilimiz: soğuk
+//! görsel ~2 sn, önbellekten ~0,4 sn (2026-12 ölçümü).
 
 use serde::Deserialize;
 use tracing::debug;
@@ -22,8 +19,6 @@ use crate::converters::parser::{ParsedPost, Platform};
 
 const PIXIV: &str = "https://www.pixiv.net";
 const PXIMG: &str = "https://i.pximg.net/";
-/// `Referer` istemeyen görsel vekili (phixiv); yol `i.pximg.net` ile aynıdır.
-const IMAGE_MIRROR: &str = "https://phixiv.net/i/";
 /// Açıklamanın altında gösterilecek en fazla etiket.
 const MAX_TAGS: usize = 6;
 
@@ -152,9 +147,9 @@ fn pximg_path(url: &str) -> Option<&str> {
     safe.then_some(path)
 }
 
-/// `i.pximg.net` adresinin `Referer` istemeyen ayna karşılığı.
+/// `i.pximg.net` adresinin datacat `/pximg/` karşılığı (vekil `Referer`'ı kendisi ekler).
 fn mirror(url: &str) -> Option<String> {
-    pximg_path(url).map(|path| format!("{IMAGE_MIRROR}{path}"))
+    pximg_path(url).map(|path| format!("{}pximg/{path}", super::DATACAT))
 }
 
 /// Açıklama HTML'idir: satır sonları korunur, `jump.php` yönlendirmeleri hedef adrese açılır,
@@ -337,7 +332,7 @@ mod tests {
         let url = "https://i.pximg.net/img-master/img/2026/1_p0_master1200.jpg";
         assert_eq!(
             mirror(url).as_deref(),
-            Some("https://phixiv.net/i/img-master/img/2026/1_p0_master1200.jpg")
+            Some("https://datacat.2g8nbyrb.workers.dev/pximg/img-master/img/2026/1_p0_master1200.jpg")
         );
         for foreign in [
             "https://evil.example/a.jpg",
@@ -390,7 +385,7 @@ mod tests {
         );
         assert!(!post.sensitive);
         assert_eq!(post.media.len(), 2);
-        assert!(post.media[1].url.starts_with("https://phixiv.net/i/"));
+        assert!(post.media[1].url.starts_with(&format!("{}pximg/", super::super::DATACAT)));
         assert!(post.media[1].url.ends_with("_p1_master1200.jpg"));
     }
 

@@ -19,7 +19,7 @@ Pixiv eserlerini başlık, açıklama, etiketler, sanatçı, tarih, sayılar ve 
   (`comment_text`).
 - R-18 eserler hassas (`sensitive`) işaretlenir.
 - `i.pximg.net` Pixiv `Referer`'ı olmadan 403 verir ve Discord'un medya vekili bu başlığı gönderemez. Görseller
-  indirilmez: aynı yolu `Referer` istemeden sunan phixiv vekilinin (`phixiv.net/i/`) bağlantısıyla gömülür (`mirror`).
+  indirilmez: datacat vekilinin `/pximg/` yolu dosyayı Pixiv'in `Referer`'ıyla çekip akıtır, kart o bağlantıyla gömülür (`mirror`). Yol yalnız `i.pximg.net`'e gider; kaynak `~/Documents/datacat/src/index.js` (`pximg`).
   `i.pixiv.re` önbelleğinde olmayan görseli 15–25 sn'de verip Discord'da kırık kaldığı için bırakıldı.
 - Uç nokta belgelenmemiştir. Okunamazsa genel OG önizlemesine düşülür (`preview::fetch`).
 
