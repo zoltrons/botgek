@@ -82,8 +82,29 @@ pub(super) fn savings(now: Option<&str>, was: Option<&str>) -> Option<String> {
     (1..=99).contains(&pct).then(|| format!("−%{pct}"))
 }
 
+/// Sayfada her zaman bulunan ama okunamayan ana alanlar. Satır kalıpları vekilin Markdown
+/// çıktısına ve mağazanın sayfa düzenine bağlı; düzen değişince alan sessizce boş kalmasın diye
+/// loglanır (kart yine çıkar).
+fn unread_fields(product: &Product) -> Vec<&'static str> {
+    [
+        ("fiyat", product.price_now.is_none()),
+        ("görsel", product.image.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(name, missing)| missing.then_some(name))
+    .collect()
+}
+
 /// Ürün kartlı gönderi.
 pub(super) fn product_post(platform: Platform, label: &str, product: &Product) -> BuiltinPost {
+    let unread = unread_fields(product);
+    if !unread.is_empty() {
+        tracing::warn!(
+            "{label} ürün sayfasından okunamadı: {} ({}); sayfa düzeni değişmiş olabilir",
+            unread.join(", "),
+            product.clean_url
+        );
+    }
     let mut post = BuiltinPost::new(platform, product.clean_url.clone(), Author::new(label, ""));
     post.title = Some(product.title.clone());
     post.extra_label = Some(label.to_string());
@@ -294,6 +315,8 @@ mod tests {
         }
         assert_eq!(e["fields"], json!([]));
         assert_eq!(card.buttons.len(), 1);
+        assert_eq!(unread_fields(&p), ["fiyat", "görsel"]);
+        assert!(unread_fields(&sample()).is_empty());
     }
 
     #[test]

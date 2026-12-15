@@ -5,8 +5,8 @@
 //! yok). Discord'un kendi önizlemesi başlığı kırpar, fiyat göstermez ve küçük görsel olarak Amazon'un
 //! reklam şeridini koyar; bunun yerine ortak mağaza kartı (`shop::build_card`, v1 embed) üretilir.
 //!
-//! shortcut: satır kalıpları datacat'in Markdown çıktısına ve Amazon'un sayfa düzenine bağlı; düzen
-//! değişirse ilgili alan sessizce boş kalır (kart yine çıkar). Kırılırsa buradaki regex'ler güncellenir.
+//! Satır kalıpları datacat'in Markdown çıktısına ve Amazon'un sayfa düzenine bağlı: fiyat ya da
+//! görsel okunamazsa `shop::product_post` uyarı loglar, o zaman buradaki regex'ler güncellenir.
 
 use std::sync::LazyLock;
 

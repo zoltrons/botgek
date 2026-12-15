@@ -3,8 +3,8 @@
 //! Sayfa datacat vekilinden (`read_markdown`) Markdown olarak okunur; fiyat, puan, teslimat, satıcı
 //! ve künye bu metinden çıkarılır ve ortak mağaza kartı (`shop::build_card`) kullanılır.
 //!
-//! shortcut: satır düzeni datacat'in Markdown çıktısına ve Hepsiburada'nın sayfa düzenine bağlı;
-//! düzen değişirse ilgili alan sessizce boş kalır (başlık bulunamazsa kart hiç çıkmaz).
+//! Satır düzeni datacat'in Markdown çıktısına ve mağazanın sayfa düzenine bağlı: başlık bulunamazsa
+//! kart çıkmaz (hata), fiyat ya da görsel okunamazsa `shop::product_post` uyarı loglar.
 
 use std::sync::LazyLock;
 

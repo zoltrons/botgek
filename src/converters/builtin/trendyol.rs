@@ -4,8 +4,8 @@
 //! Fiyat, puan, stok, teslimat, satıcı ve künye bu metinden çıkarılır ve Amazon'un onaylı ürün
 //! kartı (`shop::build_card`, v1 embed) aynen kullanılır; yalnız renk ve buton değişir.
 //!
-//! shortcut: satır düzeni datacat'in Markdown çıktısına ve Trendyol'un sayfa düzenine bağlı;
-//! düzen değişirse ilgili alan sessizce boş kalır (başlık bulunamazsa kart hiç çıkmaz).
+//! Satır düzeni datacat'in Markdown çıktısına ve mağazanın sayfa düzenine bağlı: başlık bulunamazsa
+//! kart çıkmaz (hata), fiyat ya da görsel okunamazsa `shop::product_post` uyarı loglar.
 
 use std::sync::LazyLock;
 
