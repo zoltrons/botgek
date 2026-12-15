@@ -319,19 +319,12 @@ pub async fn enrich(
             if !(translation_missing(post, engine) || has_gaps(post)) {
                 return None;
             }
-            // Fx isteğinin kendi sınırı kadar beklenir: soğuk `/tr` 5,5 sn'yi bulabiliyor ve çeviri
-            // için başka kaynak yok; daha kısa beklemek gelen yanıtı boşa atardı.
-            match tokio::time::timeout(FX_TIMEOUT, fx_once(&req)).await {
-                Ok(Ok(full)) => Some(full),
-                Ok(Err(err)) => {
-                    debug!("Arka plan Fx isteği başarısız: {err}");
-                    None
-                }
-                Err(_) => {
-                    debug!("Arka plan Fx yanıtı zamanında gelmedi: {}", post.url);
-                    None
-                }
-            }
+            // Ayrı süre sınırı yok: istek kendi `FX_TIMEOUT`'unda biter (soğuk `/tr` 5,5 sn'yi
+            // bulabiliyor ve çeviri için başka kaynak yok; daha kısa beklemek yanıtı boşa atardı).
+            fx_once(&req)
+                .await
+                .inspect_err(|err| debug!("Arka plan Fx isteği başarısız: {err}"))
+                .ok()
         }
     );
     let mut enriched = post.clone();
