@@ -1521,7 +1521,7 @@ async fn resolve_card_media(
     plan: &render::MediaPlan,
     options: &render::RenderOptions,
 ) -> (render::ResolvedMedia, bool) {
-    avatar_emoji::start(ctx.http.clone(), post);
+    avatar_emoji::start(ctx.http.clone(), client, post);
     let resolved = render::resolve_media(client, post, plan, options).await;
     (resolved, avatar_emoji::missing(post))
 }
@@ -1849,7 +1849,7 @@ fn spawn_enrichment(job: Enrichment) {
         // Avatar hâlâ yoksa yükleme beklenir; hazır olunca kart bir kez daha düzenlenir.
         if job.avatar_pending
             && !avatar_shown
-            && avatar_emoji::settle(job.ctx.http.clone(), &job.source).await
+            && avatar_emoji::settle(job.ctx.http.clone(), &job.client, &job.source).await
         {
             edit_enriched(&job, &current).await;
         }

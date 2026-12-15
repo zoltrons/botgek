@@ -122,12 +122,13 @@ pub fn missing(post: &BuiltinPost) -> bool {
 /// Discord'da kaydı tutulmayan bir emoji kalabilirdi).
 fn spawn_upload(
     http: Arc<Http>,
+    client: reqwest::Client,
     url: String,
     permit: tokio::sync::SemaphorePermit<'static>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _permit = permit;
-        if let Err(err) = upload(&http, &url).await {
+        if let Err(err) = upload(&http, &client, &url).await {
             warn!("Avatar emojisi yüklenemedi ({url}): {err}");
         }
     })
@@ -136,24 +137,25 @@ fn spawn_upload(
 /// Kartın avatarlarını (gönderi ve alıntılar) arka planda sırayla yüklemeye başlar; kartı hiç
 /// bekletmez. Kart hazırlanırken biten avatar karta girer, kalanı [`settle`] sonradan ekler.
 /// Yükleme slotu meşgulse başlamaz: eksikleri yine [`settle`] tamamlar.
-pub fn start(http: Arc<Http>, post: &BuiltinPost) {
+pub fn start(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) {
     let urls = pending_urls(post);
     if urls.is_empty() {
         return;
     }
+    let client = client.clone();
     tokio::spawn(async move {
         for url in urls {
             let Ok(permit) = UPLOAD.try_acquire() else {
                 return;
             };
-            let _ = spawn_upload(http.clone(), url, permit).await;
+            let _ = spawn_upload(http.clone(), client.clone(), url, permit).await;
         }
     });
 }
 
 /// Kart gönderildikten sonra (zenginleştirme): eksik avatarları sırayla en fazla [`SETTLE`]
 /// kadar bekler/yükler. En az biri artık hazırsa `true` (kart düzenlenmeli).
-pub async fn settle(http: Arc<Http>, post: &BuiltinPost) -> bool {
+pub async fn settle(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) -> bool {
     // Gizlilik kararı kanal ayarlı kartta verildi; `post` ham kaynaktır, burada yeniden bakılmaz.
     let mut urls: Vec<String> = chain(post)
         .filter_map(|post| post.author.avatar.clone())
@@ -169,7 +171,7 @@ pub async fn settle(http: Arc<Http>, post: &BuiltinPost) -> bool {
                 return;
             };
             if cached(url).is_none() && !FAILED.contains_key(&emoji_name(url)) {
-                let _ = spawn_upload(http.clone(), url.clone(), permit).await;
+                let _ = spawn_upload(http.clone(), client.clone(), url.clone(), permit).await;
             }
         }
     };
@@ -177,7 +179,7 @@ pub async fn settle(http: Arc<Http>, post: &BuiltinPost) -> bool {
     urls.iter().any(|url| cached(url).is_some())
 }
 
-async fn upload(http: &Http, url: &str) -> Result<(), String> {
+async fn upload(http: &Http, client: &reqwest::Client, url: &str) -> Result<(), String> {
     load_existing(http).await?;
     if cached(url).is_some() {
         return Ok(());
@@ -189,10 +191,8 @@ async fn upload(http: &Http, url: &str) -> Result<(), String> {
         FAILED.insert(name.clone(), ());
         err
     };
-    let file = super::media::download(url, MAX_BYTES)
-        .await
-        .ok_or_else(|| fail("indirilemedi".into()))?;
-    let png = round_png(&file.bytes, &file.mime).map_err(fail)?;
+    let (bytes, mime) = download(client, url).await.map_err(fail)?;
+    let png = round_png(&bytes, &mime).map_err(fail)?;
     let image = format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)
@@ -207,6 +207,37 @@ async fn upload(http: &Http, url: &str) -> Result<(), String> {
     debug!("Avatar emojisi yüklendi: {name}");
     insert(name, emoji.id);
     Ok(())
+}
+
+/// Avatarı botun ortak, sürekli ısıtılan istemcisiyle indirir: `pbs.twimg.com` bağlantısı açık
+/// olduğundan DNS + TCP + TLS (~100 ms) ödenmez. Güvenilmeyen adres hiç istenmez: yalnızca X'in
+/// HTTPS profil resmi CDN'i (`safe_http` her istekte yeni bağlantı kurduğu için burada kullanılmaz).
+async fn download(client: &reqwest::Client, url: &str) -> Result<(Vec<u8>, String), String> {
+    let parsed = url::Url::parse(url).map_err(|_| "geçersiz avatar adresi")?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("pbs.twimg.com")
+        || !parsed.path().starts_with("/profile_images/")
+    {
+        return Err(format!("izin verilmeyen avatar adresi: {url}"));
+    }
+    let response = client
+        .get(parsed)
+        .timeout(Duration::from_secs(3))
+        .header("user-agent", super::USER_AGENT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|err| format!("indirilemedi: {err}"))?;
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let bytes = crate::utils::read_limited_bytes(response, MAX_BYTES as usize).await?;
+    Ok((bytes, mime))
 }
 
 /// Avatarı X'teki gibi daire içine alır: köşeler saydam, kenar yumuşatılmış PNG.
@@ -407,6 +438,20 @@ mod tests {
             "kenarın ortası dairenin içinde (yumuşatma payı)"
         );
         assert!(round_png(b"GIF89a", "image/gif").is_err());
+    }
+
+    #[tokio::test]
+    async fn only_x_profile_images_are_downloaded() {
+        let client = reqwest::Client::new();
+        for url in [
+            "http://pbs.twimg.com/profile_images/1/a.jpg",
+            "https://pbs.twimg.com.evil.example/profile_images/1/a.jpg",
+            "https://pbs.twimg.com/media/a.jpg",
+            "https://127.0.0.1/profile_images/1/a.jpg",
+        ] {
+            let err = download(&client, url).await.unwrap_err();
+            assert!(err.contains("izin verilmeyen"), "{url}: {err}");
+        }
     }
 
     #[test]
