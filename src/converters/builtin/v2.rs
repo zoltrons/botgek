@@ -846,8 +846,8 @@ fn text(content: impl Into<String>) -> Value {
 /// `**[r/alt](subreddit)** • flair • Posted by [u/kullanıcı](profil)`. Dolgu/alt bilgi satırları
 /// (`-# `) yalnızca metrik, çeviri notu ve link için kullanılır.
 ///
-/// Profil resmi (avatar) hiçbir platformda gösterilmez: Discord kartın sağ üstünde ayrı bir
-/// görsel yuvası açar ve bu alan istenmiyor.
+/// Profil resmi Thumbnail olarak gösterilmez (sağ üstte büyük bir yuva açar). X'te avatar,
+/// önbellekte varsa adın önünde emoji boyutunda durur (bkz. `avatar_emoji`).
 fn header_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
     // Kimliği bilinmeyen (yalnızca OG) gönderide yazar platform adıdır; alt bilgi bunu zaten söyler.
     if post.author.handle.trim().is_empty()
@@ -941,9 +941,10 @@ fn author_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
     // adıyla aynıysa (ya da ad yoksa) tekrar yazılmaz, adın kendisi bağlantı olur.
     if handle.is_empty() || name.eq_ignore_ascii_case(handle) {
         let name = escape_markdown(name);
+        let avatar = avatar_prefix(post);
         return match profile.filter(|_| !handle.is_empty()) {
-            Some(url) => format!("**[{name}]({url})**{verified}"),
-            None => format!("**{name}**{verified}"),
+            Some(url) => format!("{avatar}**[{name}]({url})**{verified}"),
+            None => format!("{avatar}**{name}**{verified}"),
         };
     }
     let handle = escape_markdown(handle);
@@ -951,7 +952,22 @@ fn author_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
         Some(url) => format!("[@{handle}]({url})"),
         None => format!("@{handle}"),
     };
-    format!("**{}**{verified} {handle}", escape_markdown(name))
+    format!(
+        "{}**{}**{verified} {handle}",
+        avatar_prefix(post),
+        escape_markdown(name)
+    )
+}
+
+/// Gizlenmemiş kartta önbellekteki avatar emojisi ve bir boşluk; yoksa boş.
+fn avatar_prefix(post: &BuiltinPost) -> String {
+    post.author
+        .avatar
+        .as_deref()
+        .filter(|_| !post.sensitive)
+        .and_then(super::avatar_emoji::cached)
+        .map(|emoji| format!("{emoji} "))
+        .unwrap_or_default()
 }
 
 /// Alıntılanan gönderi: tek satırlık başlık `**Ad** ✓ [@kullanici](alıntı linki) · <t:…:R>`
@@ -1854,6 +1870,26 @@ mod tests {
                 .iter()
                 .any(|c| c["type"] == 9 || c["type"] == 11),
             "yazar satırında section/thumbnail olmamalı"
+        );
+    }
+
+    #[test]
+    fn cached_avatar_sits_before_the_name_only_on_visible_cards() {
+        // Önbellek süreç geneli: başka testleri etkilememek için yalnızca bu testin adresi.
+        let mut post = sample_post();
+        post.author.avatar = Some("https://pbs.twimg.com/profile_images/9/avatar_test.jpg".into());
+        super::super::avatar_emoji::remember(post.author.avatar.as_deref().unwrap(), 42);
+        let (options, emojis) = (options(), emojis());
+        let render = |post: &BuiltinPost| {
+            let payload = build_payload(&card(post, &options, &ResolvedMedia::default(), &emojis));
+            texts(&payload)[0].clone()
+        };
+        assert!(render(&post).starts_with("<:xav_"), "{}", render(&post));
+        assert!(render(&post).contains(":42> **Culture Base**"));
+        post.sensitive = true;
+        assert!(
+            !render(&post).contains("<:xav_"),
+            "gizli kartta avatar olmamalı"
         );
     }
 

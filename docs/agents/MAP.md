@@ -118,6 +118,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/render.rs` | Medya planı, indirme, görünürlük kararı, sayı biçimleme. |
 | `src/converters/builtin/components.rs` | Components V2 tip kodları ve ortak parçalar (`text`, `section`, `thumbnail`, `separator`, `row`, `link_button`). Kartlar tip numarasını burada alır. |
 | `src/converters/builtin/v2.rs` | Components V2 kart gövdesi (`build_payload`). (~2460) |
+| `src/converters/builtin/avatar_emoji.rs` | X yazar avatarını uygulama emojisi olarak yükleme ve önbellek. |
 | `src/converters/builtin/media.rs` | Medya indirme, dosya adı/MIME, Discord dosya sınırı, `is_twimg_mp4`. |
 | `src/converters/builtin/preview.rs` | Yalnızca OG kullanan beş adaptörün ortak genel önizleme sınırı. |
 | `src/converters/builtin/opengraph.rs` | OpenGraph/twitter meta çözümleyici. |

@@ -7,6 +7,7 @@
 pub mod amazon;
 pub mod animated_webp;
 pub mod artstation;
+mod avatar_emoji;
 pub mod bluesky;
 pub mod cache;
 pub mod components;
@@ -1511,6 +1512,22 @@ fn log_prepare_timing(fetched: Duration, media_done: Duration, url: &str) {
     }
 }
 
+/// Medyayı çözer; X avatar emojisi de bu sırada hazırlanır ve kartı en fazla kısa süre bekletir.
+/// İkinci değer: avatar yetişmedi, kart avatarsız çizilecek (zenginleştirme sonradan ekler).
+async fn resolve_card_media(
+    ctx: &Context,
+    client: &reqwest::Client,
+    post: &BuiltinPost,
+    plan: &render::MediaPlan,
+    options: &render::RenderOptions,
+) -> (render::ResolvedMedia, bool) {
+    let (resolved, ()) = tokio::join!(
+        render::resolve_media(client, post, plan, options),
+        avatar_emoji::warm(ctx.http.clone(), post)
+    );
+    (resolved, avatar_emoji::missing(post))
+}
+
 /// Native kart akışı. `Failed` dönerse özgün mesaj olduğu gibi bırakılır.
 pub async fn handle(
     ctx: &Context,
@@ -1587,7 +1604,7 @@ pub async fn handle(
     let plan = render::plan_media(&post, &options);
     crate::telemetry::record_phase(crate::telemetry::Phase::Render, render_started.elapsed());
     let media_started = std::time::Instant::now();
-    let resolved = render::resolve_media(client, &post, &plan, &options).await;
+    let (resolved, avatar_pending) = resolve_card_media(ctx, client, &post, &plan, &options).await;
     crate::telemetry::record_phase(crate::telemetry::Phase::Media, media_started.elapsed());
     let media_done = started.elapsed();
 
@@ -1625,9 +1642,9 @@ pub async fn handle(
         Ok((message_id, via)) => {
             let in_interaction = matches!(via, SentVia::Interaction { .. });
             let impersonated = matches!(via, SentVia::Webhook);
-            // Ek veri (iplik konumu, yanıtlanan gönderi, geç gelen çeviri) kartı geciktirmeden sonradan
-            // eklenir. Dosya ekli kartlar düzenlenmez: düzenleme ekleri yeniden yüklemek zorunda kalırdı.
-            if wants_enrichment(&source, engine) && resolved.attachments.is_empty() {
+            // Ek veri ve geç avatar sonradan eklenir; dosya ekli kart düzenlenmez (ekler yeniden yüklenirdi).
+            let enrich_due = wants_enrichment(&source, engine) || avatar_pending;
+            if enrich_due && resolved.attachments.is_empty() {
                 spawn_enrichment(Enrichment {
                     ctx: ctx.clone(),
                     client: client.clone(),
@@ -1642,6 +1659,7 @@ pub async fn handle(
                     resolved: resolved.clone(),
                     message_id,
                     via,
+                    avatar_pending,
                 });
             }
             record_sent(parsed, impersonated, fetched, media_done, started.elapsed());
@@ -1788,6 +1806,16 @@ impl SentVia {
     }
 }
 
+/// Yenilenmiş (Apps → Yenile) kartlar: güncel veriyle çizildiler, geç gelen zenginleştirme
+/// düzenlemesi onları ilk gönderimdeki eski veriyle ezmemeli. Zenginleştirme en fazla
+/// `avatar_emoji::SETTLE` (15 sn) sürdüğü için kısa ömür yeter.
+static REFRESHED: LazyLock<moka::sync::Cache<MessageId, ()>> = LazyLock::new(|| {
+    moka::sync::Cache::builder()
+        .max_capacity(1024)
+        .time_to_live(Duration::from_secs(120))
+        .build()
+});
+
 /// Kart gönderildikten sonra çalışan zenginleştirmenin girdileri (gönderimdeki kararların aynısı).
 struct Enrichment {
     ctx: Context,
@@ -1803,68 +1831,96 @@ struct Enrichment {
     resolved: render::ResolvedMedia,
     message_id: MessageId,
     via: SentVia,
+    /// Kart avatarsız gitti (emoji yüklemesi yetişmedi); avatar hazır olunca kart düzenlenir.
+    /// Ek veri: iplik konumu, yanıtlanan gönderi, geç gelen çeviri ([`wants_enrichment`]).
+    avatar_pending: bool,
 }
 
 /// Ek veriyi arka planda çözer, önbelleği günceller ve kartı yerinde düzenler. Başarısızlık kartı
 /// bozmaz: kart ilk gönderildiği hâliyle kalır.
 fn spawn_enrichment(job: Enrichment) {
     tokio::spawn(async move {
-        let Some(enriched) = enrich(&job.client, &job.source, &job.engine).await else {
-            return;
-        };
-        let changed = card_changed(&job.source, &enriched);
-        let enriched = std::sync::Arc::new(enriched);
-        // Önbellekte hâlâ aynı gönderi duruyorsa tamamlanmış hâliyle değiştirilir: sonraki paylaşım
-        // kartı ilk seferde eksiksiz gönderir. Eksik (önbelleğe alınmamış) sonuç önbelleğe girmez.
-        if cache::get(&job.cache_key)
-            .await
-            .is_some_and(|cached| std::sync::Arc::ptr_eq(&cached, &job.source))
-        {
-            cache::put(job.cache_key.clone(), enriched.clone()).await;
+        // Ek veri beklemeden düzenlenir; avatar o ana kadar hazırsa aynı düzenlemeye girer.
+        let mut current = job.source.clone();
+        let mut avatar_shown = false;
+        if let Some(enriched) = enrich_and_cache(&job).await {
+            current = enriched;
+            avatar_shown = avatar_emoji::ready(&current);
+            edit_enriched(&job, &current).await;
         }
-        if !changed {
-            return;
-        }
-        let post = render::apply_visibility(
-            &enriched,
-            job.parsed.is_spoiler,
-            job.engine.sensitive_mode,
-            job.channel_nsfw,
-        );
-        let sender = match job.via {
-            SentVia::Webhook => None,
-            _ => Some(job.msg.author.id),
-        };
-        // Zenginleşen kart harici bağlantı önizlemesi (görseli dahil) veya ek (Steam fiyat
-        // grafiği) getirebilir; düzenleme bunları yeni karta yansıtır.
-        let base = if post.link_preview != job.source.link_preview
-            && job.resolved.attached_video.is_none()
+        // Avatar hâlâ yoksa yükleme beklenir; hazır olunca kart bir kez daha düzenlenir.
+        if job.avatar_pending
+            && !avatar_shown
+            && avatar_emoji::settle(job.ctx.http.clone(), &job.source).await
         {
+            edit_enriched(&job, &current).await;
+        }
+    });
+}
+
+/// Platformun ek verisini çözer ve önbelleği günceller. Kartta görünen bir şey değiştiyse
+/// tamamlanmış gönderiyi döndürür (değişmediyse kart düzenlenmez).
+async fn enrich_and_cache(job: &Enrichment) -> Option<std::sync::Arc<BuiltinPost>> {
+    if !wants_enrichment(&job.source, &job.engine) {
+        return None;
+    }
+    let enriched = enrich(&job.client, &job.source, &job.engine).await?;
+    let changed = card_changed(&job.source, &enriched);
+    let enriched = std::sync::Arc::new(enriched);
+    // Önbellekte hâlâ aynı gönderi duruyorsa tamamlanmış hâliyle değiştirilir: sonraki paylaşım
+    // kartı ilk seferde eksiksiz gönderir. Eksik (önbelleğe alınmamış) sonuç önbelleğe girmez.
+    if cache::get(&job.cache_key)
+        .await
+        .is_some_and(|cached| std::sync::Arc::ptr_eq(&cached, &job.source))
+    {
+        cache::put(job.cache_key.clone(), enriched.clone()).await;
+    }
+    changed.then_some(enriched)
+}
+
+/// Kartı verilen gönderiyle yeniden çizip yerinde düzenler. Başarısızlık kartı bozmaz.
+async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) {
+    let post = render::apply_visibility(
+        enriched,
+        job.parsed.is_spoiler,
+        job.engine.sensitive_mode,
+        job.channel_nsfw,
+    );
+    let sender = match job.via {
+        SentVia::Webhook => None,
+        _ => Some(job.msg.author.id),
+    };
+    // Zenginleşen kart harici bağlantı önizlemesi (görseli dahil) veya ek (Steam fiyat
+    // grafiği) getirebilir; düzenleme bunları yeni karta yansıtır.
+    let base =
+        if post.link_preview != job.source.link_preview && job.resolved.attached_video.is_none() {
             render::direct_media(&render::plan_media(&post, &job.options))
         } else {
             job.resolved.clone()
         };
-        let resolved = render::with_card_files(&base, &post);
-        let mut payload = v2_payload(
-            &CardContent {
-                msg: &job.msg,
-                parsed: &job.parsed,
-                post: &post,
-                options: &job.options,
-                resolved: &resolved,
-                emojis: &job.engine.emojis,
-            },
-            None,
-            sender,
-        );
-        // Düzenleme kimseyi yeniden etiketlemez; yine de ping olasılığı tamamen kapatılır.
-        payload["allowed_mentions"] = serde_json::json!({ "parse": [] });
-        let _card = coordination::lock(format!("refresh:{}", job.message_id)).await;
-        match edit_sent_card(&job, &payload, &resolved.attachments).await {
-            Ok(()) => debug!(message = %job.message_id, "Kart ek veriyle güncellendi"),
-            Err(err) => debug!(message = %job.message_id, "Kart ek veriyle güncellenemedi: {err}"),
-        }
-    });
+    let resolved = render::with_card_files(&base, &post);
+    let mut payload = v2_payload(
+        &CardContent {
+            msg: &job.msg,
+            parsed: &job.parsed,
+            post: &post,
+            options: &job.options,
+            resolved: &resolved,
+            emojis: &job.engine.emojis,
+        },
+        None,
+        sender,
+    );
+    // Düzenleme kimseyi yeniden etiketlemez; yine de ping olasılığı tamamen kapatılır.
+    payload["allowed_mentions"] = serde_json::json!({ "parse": [] });
+    let _card = coordination::lock(format!("refresh:{}", job.message_id)).await;
+    if REFRESHED.contains_key(&job.message_id) {
+        return;
+    }
+    match edit_sent_card(job, &payload, &resolved.attachments).await {
+        Ok(()) => debug!(message = %job.message_id, "Kart ek veriyle güncellendi"),
+        Err(err) => debug!(message = %job.message_id, "Kart ek veriyle güncellenemedi: {err}"),
+    }
 }
 
 /// Zenginleştirme kartta görünen bir şeyi değiştirdi mi? Değiştirmediyse kart düzenlenmez (mesajda
@@ -2015,7 +2071,7 @@ pub async fn regenerate(
     let mut options = render::RenderOptions::from_engine(engine, platform_key(parsed.platform));
     options.file_limit = upload_limit(ctx, &msg, None);
     let plan = render::plan_media(&post, &options);
-    let resolved = render::resolve_media(client, &post, &plan, &options).await;
+    let (resolved, _) = resolve_card_media(ctx, client, &post, &plan, &options).await;
 
     // Taklit kartında ad/avatar mesajda kalır (düzenlemeyle değişmez); bot kartında etiket yeniden yazılır.
     let sender = match webhook_id {
@@ -2080,6 +2136,7 @@ pub async fn regenerate(
         false
     };
     info!(message = %message_id, resent, "Kart yeniden üretildi: {}", parsed.original_url);
+    REFRESHED.insert(message_id, ());
     Ok((parsed.platform, resent))
 }
 
