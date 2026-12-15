@@ -1488,6 +1488,29 @@ pub enum HandleResult {
     Ambiguous,
 }
 
+/// Veri ve medya fazlarının süresini log'lar; gönderim payını yiyen faz uyarı olarak görünür.
+fn log_prepare_timing(fetched: Duration, media_done: Duration, url: &str) {
+    debug!(
+        "Hazırlık: veri {} ms, medya {} ms ({})",
+        fetched.as_millis(),
+        media_done.checked_sub(fetched).unwrap().as_millis(),
+        url
+    );
+
+    // Hedefe uymak için veri fazı, gönderime ayrılan payı yememeli. Yiyorsa nedeni
+    // log'da görünsün: kaynak yavaş mı, yoksa medya mı bekledi?
+    if media_done > LATENCY_TARGET.checked_sub(SEND_RESERVE).unwrap() {
+        warn!(
+            "Veri fazı {} ms sürdü (veri {} ms, medya {} ms; gönderime kalan pay {} ms): {}",
+            media_done.as_millis(),
+            fetched.as_millis(),
+            media_done.checked_sub(fetched).unwrap().as_millis(),
+            LATENCY_TARGET.saturating_sub(media_done).as_millis(),
+            url
+        );
+    }
+}
+
 /// Native kart akışı. `Failed` dönerse özgün mesaj olduğu gibi bırakılır.
 pub async fn handle(
     ctx: &Context,
@@ -1568,25 +1591,7 @@ pub async fn handle(
     crate::telemetry::record_phase(crate::telemetry::Phase::Media, media_started.elapsed());
     let media_done = started.elapsed();
 
-    debug!(
-        "Hazırlık: veri {} ms, medya {} ms ({})",
-        fetched.as_millis(),
-        media_done.checked_sub(fetched).unwrap().as_millis(),
-        parsed.original_url
-    );
-
-    // Hedefe uymak için veri fazı, gönderime ayrılan payı yememeli. Yiyorsa nedeni
-    // log'da görünsün: kaynak yavaş mı, yoksa medya mı bekledi?
-    if media_done > LATENCY_TARGET.checked_sub(SEND_RESERVE).unwrap() {
-        warn!(
-            "Veri fazı {} ms sürdü (veri {} ms, medya {} ms; gönderime kalan pay {} ms): {}",
-            media_done.as_millis(),
-            fetched.as_millis(),
-            media_done.checked_sub(fetched).unwrap().as_millis(),
-            LATENCY_TARGET.saturating_sub(media_done).as_millis(),
-            parsed.original_url
-        );
-    }
+    log_prepare_timing(fetched, media_done, &parsed.original_url);
 
     // Webhook çözümlemesi veri çekimiyle paralel başladı; hâlâ sürüyorsa **kalan bütçe**
     // kadar beklenir, gerisi kartı geciktirmemek için bot adına gönderilir.
