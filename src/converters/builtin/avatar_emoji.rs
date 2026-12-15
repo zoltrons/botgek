@@ -1,8 +1,8 @@
 //! X kartında yazar adının önünde emoji boyutunda profil resmi.
 //!
 //! Discord metne resim koymaz; tek minik yol, avatarı botun **uygulama emojisi** olarak
-//! yükleyip `<:xav_…:id>` diye yazmaktır. Yükleme kartı beklemez: [`warm`] kısa bir süre
-//! bekler, yetişmezse kart avatarsız gider ve sonraki kartlar önbellekten alır.
+//! yükleyip `<:xav_…:id>` diye yazmaktır. Yükleme kartı beklemez: [`start`] arka planda başlatır,
+//! yetişmezse kart avatarsız gider, zenginleştirme ([`settle`]) avatarı sonradan ekler.
 //!
 //! Hız sınırı: aynı anda tek yükleme yapılır, meşgulse o kart avatarsız kalır (kuyruk yok).
 //! Discord 429 dönerse serenity bekleyip yeniden dener; bu yalnızca emoji rotasını yavaşlatır,
@@ -25,8 +25,6 @@ const PREFIX: &str = "xav_";
 const LIMIT: usize = 1500;
 /// Discord emoji görseli üst sınırı.
 const MAX_BYTES: u64 = 256 * 1024;
-/// Kartın avatar için bekleyeceği en uzun süre.
-const WAIT: Duration = Duration::from_millis(1200);
 /// Kart gönderildikten sonra avatarı tamamlamak için en uzun bekleme.
 const SETTLE: Duration = Duration::from_secs(15);
 /// Yüklenemeyen avatarın yeniden denenmeden önce bekleyeceği süre.
@@ -135,19 +133,22 @@ fn spawn_upload(
     })
 }
 
-/// Kartın avatarlarını (gönderi ve alıntılar) sırayla emoji olarak hazırlar; toplamda en fazla
-/// [`WAIT`] kadar bekler. Yükleme slotu meşgulse beklemez: eksikleri [`settle`] sonradan tamamlar.
-pub async fn warm(http: Arc<Http>, post: &BuiltinPost) {
+/// Kartın avatarlarını (gönderi ve alıntılar) arka planda sırayla yüklemeye başlar; kartı hiç
+/// bekletmez. Kart hazırlanırken biten avatar karta girer, kalanı [`settle`] sonradan ekler.
+/// Yükleme slotu meşgulse başlamaz: eksikleri yine [`settle`] tamamlar.
+pub fn start(http: Arc<Http>, post: &BuiltinPost) {
     let urls = pending_urls(post);
-    let work = async {
+    if urls.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
         for url in urls {
             let Ok(permit) = UPLOAD.try_acquire() else {
                 return;
             };
             let _ = spawn_upload(http.clone(), url, permit).await;
         }
-    };
-    let _ = tokio::time::timeout(WAIT, work).await;
+    });
 }
 
 /// Kart gönderildikten sonra (zenginleştirme): eksik avatarları sırayla en fazla [`SETTLE`]

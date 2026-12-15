@@ -33,9 +33,11 @@ Akış (`acquire`, `first_data`):
 
 1. Ana kaynak ve yedek baştan **paralel** istenir (`Source::get`).
 2. Çeviri açıksa dil ekli FxTwitter ucu (`/tr` gibi) düz yanıtla paralel istenir.
-3. Ana kaynak `PRIMARY_PATIENCE` (500 ms) içinde yanıt vermez ya da hata verirse yedek veri kullanılır
-   ve sonuç önbelleğe yazılmaz.
-4. Yabancı dilli gönderide çeviri için `TRANSLATION_BUDGET` (500 ms) beklenir. Dolarsa (ya da FxTwitter
+3. Ana kaynak `PRIMARY_PATIENCE` (150 ms) içinde yanıt vermez ya da hata verirse yedek veri kullanılır
+   ve sonuç önbelleğe yazılmaz. Vx'in eksikleri (görüntülenme, topluluk notu, kesilmiş uzun metin)
+   `enrich` içinde Fx'ten tamamlanır (`fill_gaps`); kart yalnızca metin ya da not değişirse düzenlenir.
+   Hedef: gönderim öncesi hazırlık ~300 ms, kart orijinal mesajın silinme eşiğinden (1,2 sn) önce gitsin.
+4. Yabancı dilli gönderide çeviri için `TRANSLATION_BUDGET` (150 ms) beklenir. Dolarsa (ya da FxTwitter
    Grok çevirisi döndürmezse) kart gecikmeden orijinal metinle gider; ardından arka planda (`enrich`,
    `ENRICH_TIMEOUT` 4 sn) FxTwitter ve vxTwitter'ın dil ekli uçları paralel denenir ve çeviri gelirse
    kart yerinde güncellenir. İngilizce ve Türkçe gönderiler varsayılan akışta çevrilmez, `/dönüştür`
@@ -69,7 +71,7 @@ gibi, dil adı için tablo vardır).
 - Eksik sonuç önbelleğe yazılmaz: sonraki paylaşım ana kaynağı yeniden dener.
 - Alıntı zinciri tek seviyedir.
 - Çeviri yalnızca X'in kendi çevirisidir (sağlayıcı alanı ör. `grok`).
-- Avatar emojisi kartı en fazla 1,2 sn bekletir; aynı anda tek yükleme olur, meşgulse kart avatarsız gider. En fazla 1500 `xav_` emojisi tutulur, dolunca en eskisi silinir. Gizli (sensitive) kartta avatar yok. Yetişmeyen avatar zenginleştirmede en fazla 15 sn beklenir, hazır olunca kart düzenlenir (dosya ekli kart hariç). Kalıcı hatada (indirme, tür, Discord reddi) avatar 10 dk denenmez; liste/silme hatası denemeyi engellemez. Portal'dan elle silinen `xav_` emojisi yeniden başlatmaya kadar önbellekte kalır.
+- Avatar emojisi kartı hiç bekletmez (arka planda yüklenir); aynı anda tek yükleme olur, meşgulse kart avatarsız gider. En fazla 1500 `xav_` emojisi tutulur, dolunca en eskisi silinir. Gizli (sensitive) kartta avatar yok. Yetişmeyen avatar zenginleştirmede en fazla 15 sn beklenir, hazır olunca kart düzenlenir (dosya ekli kart hariç). Kalıcı hatada (indirme, tür, Discord reddi) avatar 10 dk denenmez; liste/silme hatası denemeyi engellemez. Portal'dan elle silinen `xav_` emojisi yeniden başlatmaya kadar önbellekte kalır.
 
 ## Değiştirirken
 

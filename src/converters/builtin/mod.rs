@@ -1512,7 +1512,7 @@ fn log_prepare_timing(fetched: Duration, media_done: Duration, url: &str) {
     }
 }
 
-/// Medyayı çözer; X avatar emojisi de bu sırada hazırlanır ve kartı en fazla kısa süre bekletir.
+/// Medyayı çözer; X avatar emojisi bu sırada arka planda yüklenir ama kartı bekletmez.
 /// İkinci değer: avatar yetişmedi, kart avatarsız çizilecek (zenginleştirme sonradan ekler).
 async fn resolve_card_media(
     ctx: &Context,
@@ -1521,10 +1521,8 @@ async fn resolve_card_media(
     plan: &render::MediaPlan,
     options: &render::RenderOptions,
 ) -> (render::ResolvedMedia, bool) {
-    let (resolved, ()) = tokio::join!(
-        render::resolve_media(client, post, plan, options),
-        avatar_emoji::warm(ctx.http.clone(), post)
-    );
+    avatar_emoji::start(ctx.http.clone(), post);
+    let resolved = render::resolve_media(client, post, plan, options).await;
     (resolved, avatar_emoji::missing(post))
 }
 
