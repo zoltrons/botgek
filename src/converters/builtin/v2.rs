@@ -609,9 +609,13 @@ fn append_quote(
         let quote_preview = (!hidden && !quote_hidden && !card.post.media.is_empty())
             .then(|| quote_media_preview(quote))
             .flatten();
-        if let Some(component) =
-            quote_component(quote, card.emojis, card.options, !hidden && quote_hidden)
-        {
+        if let Some(component) = quote_component(
+            quote,
+            card.emojis,
+            card.options,
+            !hidden && quote_hidden,
+            !hidden && !quote_hidden,
+        ) {
             if hidden {
                 body.push(unquote(&content_of(&component)));
             } else {
@@ -654,6 +658,7 @@ fn append_quote(
                 card.emojis,
                 card.options,
                 !fold_nested && (hidden || quote_hidden || nested.sensitive),
+                !hidden && !quote_hidden && !nested.sensitive,
             )
         {
             if fold_nested {
@@ -978,6 +983,7 @@ fn quote_component(
     emojis: &EmojiSettings,
     options: &RenderOptions,
     spoiler: bool,
+    avatar: bool,
 ) -> Option<Value> {
     let body = quote.text.trim();
     let has_media = !quote.media.is_empty();
@@ -1020,6 +1026,10 @@ fn quote_component(
         ),
         (false, None) => format!("**{author}**{verified} @{}", escape_markdown(handle)),
     };
+    // Gizli (spoiler) bir alıntıda avatar spoiler dışında kalırdı: çağıran yalnızca açık alıntıda ister.
+    if avatar {
+        header.insert_str(0, &avatar_prefix(quote));
+    }
     if options.show_timestamp
         && let Some(created_at) = quote.created_at
     {
@@ -3110,6 +3120,44 @@ mod tests {
         assert!(
             quote_text.contains("> alıntılanan metin"),
             "alıntılanan metin blok alıntı içinde olmalı: {quote_text}"
+        );
+    }
+
+    #[test]
+    fn quote_avatar_sits_before_the_quoted_name_only_when_visible() {
+        // Süreç geneli önbellek: yalnızca bu teste ait adres kullanılır.
+        let avatar = "https://pbs.twimg.com/profile_images/8/quote_avatar_test.jpg";
+        super::super::avatar_emoji::remember(avatar, 88);
+        let mut post = sample_post();
+        let mut quote = BuiltinPost::new(
+            Platform::Twitter,
+            "https://x.com/q/status/1",
+            Author::new("Alıntı", "q"),
+        );
+        quote.text = "alıntılanan metin".to_string();
+        quote.author.avatar = Some(avatar.to_string());
+        post.quote = Some(Box::new(quote));
+        let (options, emojis) = (options(), emojis());
+        let quote_header = |post: &BuiltinPost| {
+            let payload = build_payload(&card(post, &options, &ResolvedMedia::default(), &emojis));
+            texts(&payload).concat()
+        };
+        assert!(
+            quote_header(&post).contains("> <:xav_"),
+            "{}",
+            quote_header(&post)
+        );
+        assert!(quote_header(&post).contains(":88> **Alıntı**"));
+        post.quote.as_mut().unwrap().sensitive = true;
+        assert!(
+            !quote_header(&post).contains(":88>"),
+            "gizli alıntıda avatar olmamalı"
+        );
+        post.quote.as_mut().unwrap().sensitive = false;
+        post.sensitive = true;
+        assert!(
+            !quote_header(&post).contains(":88>"),
+            "gizli kartta alıntı avatarı olmamalı"
         );
     }
 

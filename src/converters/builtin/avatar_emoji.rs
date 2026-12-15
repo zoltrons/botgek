@@ -84,25 +84,40 @@ pub fn cached(url: &str) -> Option<String> {
     Some(format!("<:{name}:{id}>"))
 }
 
-/// Bu kart için yüklenmesi gereken avatar: X, gizli değil, önbellekte yok, yakında başarısız olmamış.
-fn pending_url(post: &BuiltinPost) -> Option<String> {
-    if post.platform != Platform::Twitter || post.sensitive {
-        return None;
+/// Kart zincirindeki gönderiler: gönderi, alıntısı ve iç içe alıntı.
+fn chain(post: &BuiltinPost) -> impl Iterator<Item = &BuiltinPost> {
+    std::iter::successors(Some(post), |post| post.quote.as_deref()).take(3)
+}
+
+/// Kartta görünecek X avatarları: gizli bir gönderi kendisini ve altındaki alıntıları gizler.
+fn shown_avatars(post: &BuiltinPost) -> Vec<String> {
+    if post.platform != Platform::Twitter {
+        return Vec::new();
     }
-    post.author
-        .avatar
-        .clone()
-        .filter(|url| cached(url).is_none() && !FAILED.contains_key(&emoji_name(url)))
+    chain(post)
+        .take_while(|post| !post.sensitive)
+        .filter_map(|post| post.author.avatar.clone())
+        .collect()
 }
 
-/// Gönderinin avatar emojisi önbellekte hazır mı?
+/// Bu kart için yüklenmesi gereken avatarlar: görünecek, önbellekte yok, yakında başarısız olmamış.
+fn pending_urls(post: &BuiltinPost) -> Vec<String> {
+    let mut urls = shown_avatars(post);
+    urls.retain(|url| cached(url).is_none() && !FAILED.contains_key(&emoji_name(url)));
+    urls.dedup();
+    urls
+}
+
+/// Zincirdeki bütün avatar emojileri önbellekte hazır mı?
 pub fn ready(post: &BuiltinPost) -> bool {
-    post.author.avatar.as_deref().and_then(cached).is_some()
+    chain(post)
+        .filter_map(|post| post.author.avatar.as_deref())
+        .all(|url| cached(url).is_some())
 }
 
-/// Kart avatarsız mı çizilecek (avatar var ama emojisi henüz hazır değil)?
+/// Kart en az bir avatarı eksik çizilecek mi (avatar var ama emojisi henüz hazır değil)?
 pub fn missing(post: &BuiltinPost) -> bool {
-    pending_url(post).is_some()
+    !pending_urls(post).is_empty()
 }
 
 /// Yüklemeyi ayrı görevde başlatır: bekleme süresi dolsa da POST yarıda kesilmez (kesilseydi
@@ -120,35 +135,45 @@ fn spawn_upload(
     })
 }
 
-/// X gönderisinin avatarını emoji olarak hazırlar; en fazla [`WAIT`] kadar bekler.
-/// Yükleme slotu meşgulse beklemez: kart avatarsız gider, [`settle`] sonradan tamamlar.
+/// Kartın avatarlarını (gönderi ve alıntılar) sırayla emoji olarak hazırlar; toplamda en fazla
+/// [`WAIT`] kadar bekler. Yükleme slotu meşgulse beklemez: eksikleri [`settle`] sonradan tamamlar.
 pub async fn warm(http: Arc<Http>, post: &BuiltinPost) {
-    let Some(url) = pending_url(post) else {
-        return;
+    let urls = pending_urls(post);
+    let work = async {
+        for url in urls {
+            let Ok(permit) = UPLOAD.try_acquire() else {
+                return;
+            };
+            let _ = spawn_upload(http.clone(), url, permit).await;
+        }
     };
-    let Ok(permit) = UPLOAD.try_acquire() else {
-        return;
-    };
-    let _ = tokio::time::timeout(WAIT, spawn_upload(http, url, permit)).await;
+    let _ = tokio::time::timeout(WAIT, work).await;
 }
 
-/// Kart gönderildikten sonra (zenginleştirme): süren yüklemeyi ya da sırası gelmemiş avatarı en
-/// fazla [`SETTLE`] kadar bekler. Avatar artık hazırsa `true` (kart düzenlenmeli).
+/// Kart gönderildikten sonra (zenginleştirme): eksik avatarları sırayla en fazla [`SETTLE`]
+/// kadar bekler/yükler. En az biri artık hazırsa `true` (kart düzenlenmeli).
 pub async fn settle(http: Arc<Http>, post: &BuiltinPost) -> bool {
-    let Some(url) = post.author.avatar.clone() else {
+    // Gizlilik kararı kanal ayarlı kartta verildi; `post` ham kaynaktır, burada yeniden bakılmaz.
+    let mut urls: Vec<String> = chain(post)
+        .filter_map(|post| post.author.avatar.clone())
+        .filter(|url| cached(url).is_none())
+        .collect();
+    urls.dedup();
+    if urls.is_empty() {
         return false;
-    };
-    let ready = || cached(&url).is_some();
-    let wait = async {
-        let permit = UPLOAD.acquire().await.ok()?;
-        // Gizlilik kararı kanal ayarlı kartta verildi; `post` ham kaynaktır, burada yeniden bakılmaz.
-        if !ready() && !FAILED.contains_key(&emoji_name(&url)) {
-            spawn_upload(http, url.clone(), permit).await.ok()?;
+    }
+    let work = async {
+        for url in &urls {
+            let Ok(permit) = UPLOAD.acquire().await else {
+                return;
+            };
+            if cached(url).is_none() && !FAILED.contains_key(&emoji_name(url)) {
+                let _ = spawn_upload(http.clone(), url.clone(), permit).await;
+            }
         }
-        Some(())
     };
-    let _ = tokio::time::timeout(SETTLE, wait).await;
-    ready()
+    let _ = tokio::time::timeout(SETTLE, work).await;
+    urls.iter().any(|url| cached(url).is_some())
 }
 
 async fn upload(http: &Http, url: &str) -> Result<(), String> {
@@ -297,6 +322,28 @@ mod tests {
         post.platform = Platform::Twitter;
         remember(url, 7);
         assert!(!missing(&post), "emoji hazırsa kart avatarla çizilir");
+    }
+
+    #[test]
+    fn a_hidden_post_hides_the_avatars_below_it() {
+        let post_with = |url: &str| {
+            let mut author = super::super::model::Author::new("Ad", "ad");
+            author.avatar = Some(url.to_string());
+            BuiltinPost::new(Platform::Twitter, "https://x.com/ad/status/1", author)
+        };
+        let mut post = post_with("https://pbs.twimg.com/profile_images/5/main.jpg");
+        post.quote = Some(Box::new(post_with(
+            "https://pbs.twimg.com/profile_images/5/quote.jpg",
+        )));
+        assert_eq!(shown_avatars(&post).len(), 2);
+        post.quote.as_mut().unwrap().sensitive = true;
+        assert_eq!(
+            shown_avatars(&post).len(),
+            1,
+            "gizli alıntının avatarı yüklenmez"
+        );
+        post.sensitive = true;
+        assert!(shown_avatars(&post).is_empty());
     }
 
     #[test]

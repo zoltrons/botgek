@@ -10,7 +10,7 @@ X gönderisini, ilk seviye alıntısını, medyasını, metriklerini ve topluluk
 | Dosya | İçerik |
 | --- | --- |
 | `builtin/twitter.rs` | Kaynaklar, paralel çekim, birleştirme, bağlantı önizlemesi, `/gif-yap` kaynakları. |
-| `builtin/avatar_emoji.rs` | Yazar avatarını uygulama emojisi olarak yükler; kart adın önüne `<:xav_…:id>` yazar. |
+| `builtin/avatar_emoji.rs` | Yazar ve alıntı yazarlarının avatarını uygulama emojisi olarak yükler; kart adın önüne `<:xav_…:id>` yazar. |
 | `builtin/translate.rs` | Yalnızca "hangi gönderi çevrilir" kararı ve Türkçe çeviri notu. Ağ isteği yoktur. |
 | `builtin/twitter/tests.rs` | Tablo tabanlı testler; zaman `start_paused` ile sanal. |
 
