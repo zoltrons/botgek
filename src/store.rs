@@ -45,6 +45,8 @@ static DB: LazyLock<Result<Db, String>> = LazyLock::new(|| {
         error!("Kalıcı kayıt veritabanı açılamadı: {err}");
     })
 });
+/// Paylaşım sayacında tutulan en fazla X hesabı.
+const AVATAR_SHARE_ROWS: i64 = 10_000;
 /// Son budamadan bu yana yapılan yazma sayısı.
 static WRITES: AtomicU64 = AtomicU64::new(0);
 static DB_SLOT: LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
@@ -258,6 +260,12 @@ impl Db {
                  source     TEXT    PRIMARY KEY,
                  url        TEXT    NOT NULL,
                  created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS avatar_shares (
+                 handle    TEXT    PRIMARY KEY,
+                 emoji     TEXT    NOT NULL,
+                 shares    INTEGER NOT NULL,
+                 shared_at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_letterboxd_follows_guild
                  ON letterboxd_follows(guild_id);
@@ -655,6 +663,45 @@ impl Db {
         }
     }
 
+    /// X hesabının bir kart paylaşımını sayar ve güncel avatar emojisinin adını yazar (avatar
+    /// değişince eski emoji korumadan çıkar, sırası gelince silinir).
+    pub fn record_avatar_share(&self, handle: &str, emoji: &str, now: i64) {
+        let result = self.with_connection(crate::telemetry::DbOp::Avatar, |connection| {
+            connection.execute(
+                "INSERT INTO avatar_shares (handle, emoji, shares, shared_at) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(handle) DO UPDATE SET
+                     emoji = excluded.emoji, shares = shares + 1, shared_at = excluded.shared_at",
+                params![handle, emoji, now],
+            )
+        });
+        if let Err(err) = result {
+            warn!("Avatar paylaşımı yazılamadı ({handle}): {err}");
+        }
+    }
+
+    /// En çok paylaşılan `top` hesabın avatar emojileri: bunlar silinmez. Sayaç tablosu da
+    /// [`AVATAR_SHARE_ROWS`] hesapla sınırlanır (en az paylaşılanlar atılır).
+    pub fn pinned_avatar_emojis(&self, top: i64) -> Vec<String> {
+        self.with_connection(crate::telemetry::DbOp::Avatar, |connection| {
+            connection.execute(
+                "DELETE FROM avatar_shares WHERE handle NOT IN (
+                     SELECT handle FROM avatar_shares
+                     ORDER BY shares DESC, shared_at DESC LIMIT ?1)",
+                params![AVATAR_SHARE_ROWS],
+            )?;
+            let mut statement = connection.prepare(
+                "SELECT emoji FROM avatar_shares ORDER BY shares DESC, shared_at DESC LIMIT ?1",
+            )?;
+            statement
+                .query_map(params![top], |row| row.get(0))?
+                .collect()
+        })
+        .unwrap_or_else(|err| {
+            warn!("Kalıcı avatarlar okunamadı: {err}");
+            Vec::new()
+        })
+    }
+
     /// Kilitli bağlantı üzerinde tek bir sorgu çalıştırır.
     fn with_connection<T>(
         &self,
@@ -821,6 +868,16 @@ pub fn remember_hosted_video(source: &str, url: &str, now: i64, expired: i64) {
 }
 
 /// Kartın üretildiği bağlantı.
+pub fn record_avatar_share(handle: &str, emoji: &str) {
+    if let Some(db) = database() {
+        db.record_avatar_share(handle, emoji, now_unix());
+    }
+}
+
+pub fn pinned_avatar_emojis(top: i64) -> Vec<String> {
+    database().map_or_else(Vec::new, |db| db.pinned_avatar_emojis(top))
+}
+
 pub fn card_source_url(message_id: MessageId) -> Option<String> {
     database().and_then(|db| db.source_url(message_id))
 }
@@ -923,6 +980,21 @@ mod tests {
 
     fn open_test(path: &str) -> Db {
         Db::open(path).expect("test database")
+    }
+
+    #[test]
+    fn most_shared_accounts_keep_their_current_avatar_emoji() {
+        let db = open_test(":memory:");
+        for _ in 0..3 {
+            db.record_avatar_share("sik", "xav_1", 10);
+        }
+        db.record_avatar_share("seyrek", "xav_2", 20);
+        db.record_avatar_share("orta", "xav_3", 30);
+        db.record_avatar_share("orta", "xav_3", 30);
+        assert_eq!(db.pinned_avatar_emojis(2), ["xav_1", "xav_3"]);
+        // Avatar değişti: yeni emoji korunur, eskisi korumadan çıkar; sayaç sürer.
+        db.record_avatar_share("sik", "xav_9", 40);
+        assert_eq!(db.pinned_avatar_emojis(1), ["xav_9"]);
     }
 
     #[test]

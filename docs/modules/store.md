@@ -19,7 +19,11 @@ cards (message_id INTEGER PRIMARY KEY, channel_id INTEGER, author_id INTEGER, cr
 letterboxd_follows (channel_id INTEGER, username TEXT, guild_id INTEGER, last_entry INTEGER,
                     PRIMARY KEY (channel_id, username))
 hosted_videos (source TEXT PRIMARY KEY, url TEXT, created_at INTEGER)
+avatar_shares (handle TEXT PRIMARY KEY, emoji TEXT, shares INTEGER, shared_at INTEGER)
 ```
+
+- `avatar_shares`: X hesabı başına kart paylaşım sayısı ve güncel avatar emojisinin adı. En çok paylaşılan
+  100 hesabın emojisi silinmez (`pinned_avatar_emojis`); her okumada tablo en çok paylaşılan 10.000 hesaba budanır.
 
 - `hosted_videos`: botun Zipline'a yüklediği video (`youtube:{id}` → adres). Aynı video 29 gün yeniden
   indirilmez. Her yazımda süresi geçmiş kayıtlar silinir.

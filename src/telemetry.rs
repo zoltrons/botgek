@@ -125,6 +125,8 @@ pub enum DbOp {
     Follow,
     /// Barındırılan video tablosu (kaynak → Zipline adresi).
     Video,
+    /// X avatar emojisi paylaşım sayacı (kalıcı tutulacak hesaplar).
+    Avatar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -2,13 +2,17 @@
 //!
 //! Discord metne resim koymaz; tek minik yol, avatarı botun **uygulama emojisi** olarak
 //! yükleyip `<:xav_…:id>` diye yazmaktır. Yükleme kartı beklemez: [`start`] arka planda başlatır,
-//! yetişmezse kart avatarsız gider, zenginleştirme ([`settle`]) avatarı sonradan ekler.
+//! yetişmezse kart avatarsız gider ve bunun için **düzenlenmez**; emoji sonraki paylaşımda hazırdır.
 //!
-//! Hız sınırı: aynı anda tek yükleme yapılır, meşgulse o kart avatarsız kalır (kuyruk yok).
-//! Discord 429 dönerse serenity bekleyip yeniden dener; bu yalnızca emoji rotasını yavaşlatır,
-//! mesaj gönderimini değil.
+//! Kalıcılık: en çok paylaşılan [`PINNED`] hesabın güncel avatar emojisi hiç silinmez (kart
+//! simgeleri gibi hep hazır); diğerleri [`LIMIT`] dolunca en eskiden başlayarak dönüşümlü silinir.
+//! Paylaşım sayacı SQLite'ta tutulur (`avatar_shares`), yeniden başlatmada kaybolmaz.
+//!
+//! Hız sınırı: aynı anda tek yükleme yapılır, sıradakiler arka planda en fazla [`UPLOAD_WAIT`]
+//! bekler. Discord 429 dönerse serenity bekleyip yeniden dener; bu yalnızca emoji rotasını
+//! yavaşlatır, mesaj gönderimini değil.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -24,8 +28,10 @@ const PREFIX: &str = "xav_";
 const LIMIT: usize = 1500;
 /// Discord emoji görseli üst sınırı.
 const MAX_BYTES: u64 = 256 * 1024;
-/// Kart gönderildikten sonra avatarı tamamlamak için en uzun bekleme.
-const SETTLE: Duration = Duration::from_secs(15);
+/// Hiç silinmeyen avatar emojisi sayısı (en çok paylaşılan hesaplar).
+const PINNED: i64 = 100;
+/// Yükleme sırası için arka planda en uzun bekleme.
+const UPLOAD_WAIT: Duration = Duration::from_secs(30);
 /// Yüklenemeyen avatarın yeniden denenmeden önce bekleyeceği süre.
 const FAILED_TTL: Duration = Duration::from_secs(600);
 
@@ -82,36 +88,30 @@ fn chain(post: &BuiltinPost) -> impl Iterator<Item = &BuiltinPost> {
     std::iter::successors(Some(post), |post| post.quote.as_deref()).take(3)
 }
 
-/// Kartta görünecek X avatarları: gizli bir gönderi kendisini ve altındaki alıntıları gizler.
-fn shown_avatars(post: &BuiltinPost) -> Vec<String> {
+/// Kartta görünecek X avatarları: (küçük harfli hesap adı, adres). Gizli bir gönderi kendisini ve
+/// altındaki alıntıları gizler.
+fn shown_avatars(post: &BuiltinPost) -> Vec<(String, String)> {
     if post.platform != Platform::Twitter {
         return Vec::new();
     }
     chain(post)
         .take_while(|post| !post.sensitive)
-        .filter_map(avatar_url)
-        .map(str::to_string)
+        .filter_map(|post| {
+            let url = avatar_url(post)?;
+            Some((post.author.handle.to_lowercase(), url.to_string()))
+        })
         .collect()
 }
 
 /// Bu kart için yüklenmesi gereken avatarlar: görünecek, önbellekte yok, yakında başarısız olmamış.
-fn pending_urls(post: &BuiltinPost) -> Vec<String> {
-    let mut urls = shown_avatars(post);
-    urls.retain(|url| cached(url).is_none() && !failed(url));
+fn pending_urls(shown: &[(String, String)]) -> Vec<String> {
+    let mut urls: Vec<String> = shown
+        .iter()
+        .map(|(_, url)| url.clone())
+        .filter(|url| cached(url).is_none() && !failed(url))
+        .collect();
     urls.dedup();
     urls
-}
-
-/// Zincirdeki bütün avatar emojileri önbellekte hazır mı?
-pub fn ready(post: &BuiltinPost) -> bool {
-    chain(post)
-        .filter_map(avatar_url)
-        .all(|url| cached(url).is_some())
-}
-
-/// Kart en az bir avatarı eksik çizilecek mi (avatar var ama emojisi henüz hazır değil)?
-pub fn missing(post: &BuiltinPost) -> bool {
-    !pending_urls(post).is_empty()
 }
 
 /// Yüklemeyi ayrı görevde başlatır: bekleme süresi dolsa da POST yarıda kesilmez (kesilseydi
@@ -130,52 +130,44 @@ fn spawn_upload(
     })
 }
 
-/// Kartın avatarlarını (gönderi ve alıntılar) arka planda sırayla yüklemeye başlar; kartı hiç
-/// bekletmez. Kart hazırlanırken biten avatar karta girer, kalanı [`settle`] sonradan ekler.
-/// Yükleme slotu meşgulse başlamaz: eksikleri yine [`settle`] tamamlar.
+/// Kartın avatar paylaşımlarını sayar ve eksik emojileri (gönderi ve alıntılar) arka planda sırayla
+/// yükler; kartı hiç bekletmez. Kart hazırlanırken biten avatar karta girer, kalanı sonraki
+/// paylaşımda görünür.
 pub fn start(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) {
-    let urls = pending_urls(post);
-    if urls.is_empty() {
+    let shown = shown_avatars(post);
+    if shown.is_empty() {
         return;
     }
+    let urls = pending_urls(&shown);
     let client = client.clone();
     tokio::spawn(async move {
+        crate::store::blocking(move || {
+            for (handle, url) in shown {
+                if let Some(name) = emoji_name(&url).filter(|_| !handle.is_empty()) {
+                    crate::store::record_avatar_share(&handle, &name);
+                }
+            }
+        })
+        .await;
         for url in urls {
-            let Ok(permit) = UPLOAD.try_acquire() else {
+            let Ok(Ok(permit)) = tokio::time::timeout(UPLOAD_WAIT, UPLOAD.acquire()).await else {
                 return;
             };
-            let _ = spawn_upload(http.clone(), client.clone(), url, permit).await;
+            if cached(&url).is_none() {
+                let _ = spawn_upload(http.clone(), client.clone(), url, permit).await;
+            }
         }
     });
 }
 
-/// Kart gönderildikten sonra (zenginleştirme): eksik avatarları sırayla en fazla [`SETTLE`]
-/// kadar bekler/yükler. En az biri artık hazırsa `true` (kart düzenlenmeli). Çağıran kartı avatarsız
-/// gönderdi: kart gönderilirken [`start`] yüklemeyi bitirmiş olsa da hazır avatar düzenleme ister.
-pub async fn settle(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) -> bool {
-    // Gizlilik kararı kanal ayarlı kartta verildi; `post` ham kaynaktır, burada yeniden bakılmaz.
-    let mut urls: Vec<String> = chain(post)
-        .filter_map(avatar_url)
-        .filter(|url| cached(url).is_none())
-        .map(str::to_string)
-        .collect();
-    urls.dedup();
-    let work = async {
-        for url in &urls {
-            let Ok(permit) = UPLOAD.acquire().await else {
-                return;
-            };
-            if cached(url).is_none() && !failed(url) {
-                let _ = spawn_upload(http.clone(), client.clone(), url.clone(), permit).await;
-            }
+/// Bot açılınca var olan avatar emojilerini okur: yeniden başlatmadan sonraki ilk kartlar da
+/// avatarla çizilsin.
+pub fn preload(http: Arc<Http>) {
+    tokio::spawn(async move {
+        if let Err(err) = load_existing(&http).await {
+            warn!("Avatar emojileri okunamadı: {err}");
         }
-    };
-    if !urls.is_empty() {
-        let _ = tokio::time::timeout(SETTLE, work).await;
-    }
-    chain(post)
-        .filter_map(avatar_url)
-        .any(|url| cached(url).is_some())
+    });
 }
 
 async fn upload(http: &Http, client: &reqwest::Client, url: &str) -> Result<(), String> {
@@ -325,14 +317,19 @@ async fn load_existing(http: &Http) -> Result<(), String> {
     Ok(())
 }
 
-/// Sınır doluysa en eski avatar emojisini siler.
+/// Sınır doluysa en çok paylaşılan hesaplara ait olmayan en eski avatar emojisini siler.
 async fn evict_oldest(http: &Http) -> Result<(), String> {
+    if STATE.lock().map_err(|err| err.to_string())?.emojis.len() < LIMIT {
+        return Ok(());
+    }
+    let pinned: HashSet<String> =
+        crate::store::blocking(|| crate::store::pinned_avatar_emojis(PINNED))
+            .await
+            .into_iter()
+            .collect();
     let oldest = {
         let state = STATE.lock().map_err(|err| err.to_string())?;
-        if state.emojis.len() < LIMIT {
-            return Ok(());
-        }
-        oldest_entry(&state.emojis)
+        oldest_entry(&state.emojis, &pinned)
     };
     let Some((name, id)) = oldest else {
         return Ok(());
@@ -346,9 +343,13 @@ async fn evict_oldest(http: &Http) -> Result<(), String> {
     Ok(())
 }
 
-fn oldest_entry(emojis: &HashMap<String, EmojiId>) -> Option<(String, EmojiId)> {
+fn oldest_entry(
+    emojis: &HashMap<String, EmojiId>,
+    pinned: &HashSet<String>,
+) -> Option<(String, EmojiId)> {
     emojis
         .iter()
+        .filter(|(name, _)| !pinned.contains(*name))
         .min_by_key(|(_, id)| **id)
         .map(|(name, id)| (name.clone(), *id))
 }
@@ -385,27 +386,17 @@ mod tests {
         let mut author = super::super::model::Author::new("Ad", "ad");
         author.avatar = Some(url.to_string());
         let mut post = BuiltinPost::new(Platform::Twitter, "https://x.com/ad/status/1", author);
+        let missing = |post: &BuiltinPost| !pending_urls(&shown_avatars(post)).is_empty();
         assert!(missing(&post));
+        assert_eq!(shown_avatars(&post)[0].0, "ad");
         post.sensitive = true;
-        assert!(!missing(&post), "gizli kart avatar beklemez");
+        assert!(!missing(&post), "gizli kart avatar yüklemez");
         post.sensitive = false;
         post.platform = Platform::Bluesky;
         assert!(!missing(&post), "yalnızca X");
         post.platform = Platform::Twitter;
         remember(url, 7);
-        assert!(!missing(&post), "emoji hazırsa kart avatarla çizilir");
-    }
-
-    #[tokio::test]
-    async fn an_avatar_finished_while_the_card_was_sent_still_edits_it() {
-        // Kart avatarsız gitti, yükleme gönderim sırasında bitti: settle hiçbir şey beklemeden `true`.
-        let url = "https://pbs.twimg.com/profile_images/6/raced.jpg";
-        let mut author = super::super::model::Author::new("Ad", "ad");
-        author.avatar = Some(url.to_string());
-        let post = BuiltinPost::new(Platform::Twitter, "https://x.com/ad/status/1", author);
-        remember(url, 6);
-        let http = Arc::new(Http::new(""));
-        assert!(settle(http, &reqwest::Client::new(), &post).await);
+        assert!(!missing(&post), "emoji hazırsa yükleme yok");
     }
 
     #[test]
@@ -469,8 +460,14 @@ mod tests {
             ("xav_c".to_string(), EmojiId::new(20)),
         ]);
         assert_eq!(
-            oldest_entry(&emojis),
+            oldest_entry(&emojis, &HashSet::new()),
             Some(("xav_a".to_string(), EmojiId::new(10)))
+        );
+        // En çok paylaşılan hesabın emojisi en eski olsa da silinmez.
+        let pinned = HashSet::from(["xav_a".to_string()]);
+        assert_eq!(
+            oldest_entry(&emojis, &pinned),
+            Some(("xav_c".to_string(), EmojiId::new(20)))
         );
     }
 }

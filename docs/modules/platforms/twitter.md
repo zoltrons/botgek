@@ -72,7 +72,7 @@ gibi, dil adı için tablo vardır).
 - Eksik sonuç önbelleğe yazılmaz: sonraki paylaşım ana kaynağı yeniden dener.
 - Alıntı zinciri tek seviyedir.
 - Çeviri yalnızca X'in kendi çevirisidir (sağlayıcı alanı ör. `grok`).
-- Avatar emojisi kartı hiç bekletmez (arka planda yüklenir); aynı anda tek yükleme olur, meşgulse kart avatarsız gider. Emoji adı `xav_<profil resmi kimliği>` (adresteki `/profile_images/<sayı>/`); kimliksiz avatar emojiye dönüşmez. En fazla 1500 `xav_` emojisi tutulur, dolunca en eskisi silinir. Gizli (sensitive) kartta avatar yok. Yetişmeyen avatar zenginleştirmede en fazla 15 sn beklenir, hazır olunca kart düzenlenir (dosya ekli kart hariç). Kalıcı hatada (indirme, tür, Discord reddi) avatar 10 dk denenmez; liste/silme hatası denemeyi engellemez. Portal'dan elle silinen `xav_` emojisi yeniden başlatmaya kadar önbellekte kalır.
+- Avatar emojisi kartı hiç bekletmez (arka planda yüklenir); yetişmezse kart avatarsız gider ve bunun için **düzenlenmez**, emoji sonraki paylaşımda hazırdır. Yüklemeler tek tek yapılır, sıradaki en fazla 30 sn bekler. Emoji adı `xav_<profil resmi kimliği>` (adresteki `/profile_images/<sayı>/`); kimliksiz avatar emojiye dönüşmez. En fazla 1500 `xav_` emojisi tutulur: en çok paylaşılan 100 hesabın güncel avatarı hiç silinmez (sayaç SQLite `avatar_shares`, en fazla 10.000 hesap), dolunca diğerlerinin en eskisi silinir. Açılışta var olan emojiler okunur (`preload`). Gizli (sensitive) kartta avatar yok. Kalıcı hatada (indirme, tür, Discord reddi) avatar 10 dk denenmez. Portal'dan elle silinen `xav_` emojisi yeniden başlatmaya kadar önbellekte kalır.
 
 ## Değiştirirken
 
