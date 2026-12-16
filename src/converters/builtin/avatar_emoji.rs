@@ -150,7 +150,8 @@ pub fn start(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) {
 }
 
 /// Kart gönderildikten sonra (zenginleştirme): eksik avatarları sırayla en fazla [`SETTLE`]
-/// kadar bekler/yükler. En az biri artık hazırsa `true` (kart düzenlenmeli).
+/// kadar bekler/yükler. En az biri artık hazırsa `true` (kart düzenlenmeli). Çağıran kartı avatarsız
+/// gönderdi: kart gönderilirken [`start`] yüklemeyi bitirmiş olsa da hazır avatar düzenleme ister.
 pub async fn settle(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) -> bool {
     // Gizlilik kararı kanal ayarlı kartta verildi; `post` ham kaynaktır, burada yeniden bakılmaz.
     let mut urls: Vec<String> = chain(post)
@@ -159,9 +160,6 @@ pub async fn settle(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPos
         .map(str::to_string)
         .collect();
     urls.dedup();
-    if urls.is_empty() {
-        return false;
-    }
     let work = async {
         for url in &urls {
             let Ok(permit) = UPLOAD.acquire().await else {
@@ -172,8 +170,12 @@ pub async fn settle(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPos
             }
         }
     };
-    let _ = tokio::time::timeout(SETTLE, work).await;
-    urls.iter().any(|url| cached(url).is_some())
+    if !urls.is_empty() {
+        let _ = tokio::time::timeout(SETTLE, work).await;
+    }
+    chain(post)
+        .filter_map(avatar_url)
+        .any(|url| cached(url).is_some())
 }
 
 async fn upload(http: &Http, client: &reqwest::Client, url: &str) -> Result<(), String> {
@@ -392,6 +394,18 @@ mod tests {
         post.platform = Platform::Twitter;
         remember(url, 7);
         assert!(!missing(&post), "emoji hazırsa kart avatarla çizilir");
+    }
+
+    #[tokio::test]
+    async fn an_avatar_finished_while_the_card_was_sent_still_edits_it() {
+        // Kart avatarsız gitti, yükleme gönderim sırasında bitti: settle hiçbir şey beklemeden `true`.
+        let url = "https://pbs.twimg.com/profile_images/6/raced.jpg";
+        let mut author = super::super::model::Author::new("Ad", "ad");
+        author.avatar = Some(url.to_string());
+        let post = BuiltinPost::new(Platform::Twitter, "https://x.com/ad/status/1", author);
+        remember(url, 6);
+        let http = Arc::new(Http::new(""));
+        assert!(settle(http, &reqwest::Client::new(), &post).await);
     }
 
     #[test]
