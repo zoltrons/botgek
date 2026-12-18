@@ -164,6 +164,17 @@ fn fx_translation_needs_grok_and_a_foreign_language() {
     );
 }
 
+/// Grok metni çevirmeden döndürünce çeviri sayılmaz (sayılsa kart boş yere düzenlenirdi).
+#[test]
+fn untranslated_grok_text_is_not_a_translation() {
+    let quoted = fx(&json!({
+        "text": "", "lang": "zxx",
+        "quote": { "id": "9", "author": { "screen_name": "q" }, "text": "Pas banget", "lang": "in",
+                   "translation": { "text": "Pas banget", "source_lang": "in", "provider": "grok" } }
+    }));
+    assert!(quoted.quote.unwrap().translation.is_none());
+}
+
 #[test]
 fn vx_payload_maps_every_field() {
     let post = vx(&json!({

@@ -692,7 +692,10 @@ fn apply_translation(
     source: Option<&str>,
     engine: &EngineSettings,
 ) {
-    let text = text.map(str::trim).filter(|text| !text.is_empty());
+    // Grok bazen metni çevirmeden aynen döndürür: çeviri sayılırsa kart boş yere düzenlenir.
+    let text = text
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && *text != post.text.trim());
     if let Some(text) = text
         && needs_translation(
             post.language.as_deref(),
