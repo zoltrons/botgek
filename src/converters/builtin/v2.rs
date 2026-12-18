@@ -485,7 +485,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         nested_has_thumbnail,
         quote_shown,
         quote_note,
-    } = append_quote(card, &mut children, &mut body, hidden);
+    } = append_quote(card, &mut children, hidden);
     let mut read_more = None;
     if reddit_body {
         // Kullanıcı notu, alıntı ve önizleme de aynı 4000 karakterlik sınıra sayılır. Sınır aşılırsa
@@ -570,12 +570,7 @@ struct QuoteLayout {
     quote_note: Option<Value>,
 }
 
-fn append_quote(
-    card: &V2Card<'_>,
-    children: &mut Vec<Value>,
-    body: &mut Vec<String>,
-    hidden: bool,
-) -> QuoteLayout {
+fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> QuoteLayout {
     let mut nested_has_thumbnail = false;
     let mut quote_shown = false;
     let mut quote_note = None;
@@ -609,28 +604,26 @@ fn append_quote(
         let quote_preview = (!hidden && !quote_hidden && !card.post.media.is_empty())
             .then(|| quote_media_preview(quote))
             .flatten();
+        // Gizli kartta da alıntı ayrı blok kalır: gövdeye katılınca başlığı ikinci bir yazar
+        // satırı gibi okunuyordu.
         if let Some(component) = quote_component(
             quote,
             card.emojis,
             card.options,
-            !hidden && quote_hidden,
+            hidden || quote_hidden,
             !hidden && !quote_hidden,
         ) {
-            if hidden {
-                body.push(unquote(&content_of(&component)));
-            } else {
-                // Hiyerarşi: alıntı bloğundan önce ince bir ayraç çizgisi ve büyük bir dikey
-                // boşluk bırakılır, böylece alıntı kartın gövdesinden ayrı okunur.
-                children.push(separator());
-                quote_shown = true;
-                nested_has_thumbnail = quote_image.is_some();
-                children.push(quote_with_media(
-                    component,
-                    quote_image.map(|url| (url, card.post)),
-                    quote_preview,
-                    quote,
-                ));
-            }
+            // Hiyerarşi: alıntı bloğundan önce ince bir ayraç çizgisi ve büyük bir dikey
+            // boşluk bırakılır, böylece alıntı kartın gövdesinden ayrı okunur.
+            children.push(separator());
+            quote_shown = true;
+            nested_has_thumbnail = quote_image.is_some();
+            children.push(quote_with_media(
+                component,
+                quote_image.map(|url| (url, card.post)),
+                quote_preview,
+                quote,
+            ));
         }
         // Alıntının topluluk notu alıntıya (ve galerideki medyasına) aittir: galeri yerleştikten sonra eklenir.
         if card.options.show_community_note
@@ -649,37 +642,30 @@ fn append_quote(
             && card.resolved.attached_video.is_none()
             && card.resolved.video_link.is_none()
             && card.resolved.images.len() == 1;
-        // Gizliyken iç içe alıntı da ana spoilera katılır; yalnızca küçük görselli düzen
-        // (Section aksesuarı) kendi metnini ayrıca gizler.
-        let fold_nested = hidden && !is_nested_image;
         if let Some(nested) = nested
             && let Some(component) = quote_component(
                 nested,
                 card.emojis,
                 card.options,
-                !fold_nested && (hidden || quote_hidden || nested.sensitive),
+                hidden || quote_hidden || nested.sensitive,
                 !hidden && !quote_hidden && !nested.sensitive,
             )
         {
-            if fold_nested {
-                body.push(unquote(&content_of(&component)));
-            } else {
-                // İç içe alıntı kendi ayracıyla ayrılır: iki farklı gönderi olduğu
-                // başlık satırından (`**Ad** [@kullanıcı](link)`) anlaşılır.
-                children.push(separator());
+            // İç içe alıntı kendi ayracıyla ayrılır: iki farklı gönderi olduğu
+            // başlık satırından (`**Ad** [@kullanıcı](link)`) anlaşılır.
+            children.push(separator());
 
-                // 3'lü alıntıda medya en alttaki orijinal tweete ait tek bir görselse
-                // ayrı bir büyük galeri yerine alıntı metninin yanında küçük görsel (Section
-                // Thumbnail aksesuarı) olarak gösterilir (X'in arayüz düzeni).
-                if is_nested_image && let Some(image_url) = card.resolved.images.first() {
-                    // Gizli kartta alt metin içeriği açığa verir.
-                    let alt_source = (!hidden).then_some(card.post);
-                    let accessory = with_alt(thumbnail(image_url, hidden), alt_source, image_url);
-                    children.push(section(vec![component], accessory));
-                    nested_has_thumbnail = true;
-                } else {
-                    children.push(component);
-                }
+            // 3'lü alıntıda medya en alttaki orijinal tweete ait tek bir görselse
+            // ayrı bir büyük galeri yerine alıntı metninin yanında küçük görsel (Section
+            // Thumbnail aksesuarı) olarak gösterilir (X'in arayüz düzeni).
+            if is_nested_image && let Some(image_url) = card.resolved.images.first() {
+                // Gizli kartta alt metin içeriği açığa verir.
+                let alt_source = (!hidden).then_some(card.post);
+                let accessory = with_alt(thumbnail(image_url, hidden), alt_source, image_url);
+                children.push(section(vec![component], accessory));
+                nested_has_thumbnail = true;
+            } else {
+                children.push(component);
             }
         }
     }
@@ -1057,10 +1043,13 @@ fn quote_component(
         lines.push("> …".to_string());
     }
 
-    let content = lines.join("\n");
-    // Discord `||...||` içinde blok alıntı çizmez; gizli alıntı öneksiz yazılır.
-    let content = if spoiler { unquote(&content) } else { content };
-    Some(text(spoiler_wrap(&content, spoiler)))
+    // Discord `||...||` içinde blok alıntı çizmez: spoiler alıntının içine girer (`> ||...||`).
+    let content = spoiler_wrap(&unquote(&lines.join("\n")), spoiler)
+        .lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(text(content))
 }
 
 /// Alıntının ilk medyasının küçük görseli (videoda kapak; Thumbnail video almaz) ve soluk etiketi:
@@ -2786,7 +2775,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_quote_folds_into_spoiler_without_blockquote_markers() {
+    fn hidden_quote_stays_a_blockquote_with_the_spoiler_inside() {
         let mut post = sample_post();
         post.sensitive = true;
         let mut quote = BuiltinPost::new(
@@ -2800,13 +2789,13 @@ mod tests {
         let emojis = emojis();
         let resolved = ResolvedMedia::default();
         let all = texts(&build_payload(&card(&post, &options, &resolved, &emojis)));
-        let body = &all[1];
+        // Alıntı gövdeye katılmaz: başlığı ikinci bir yazar satırı gibi okunuyordu.
+        assert_eq!(all[1], "||merhaba dünya||");
+        let quote = &all[2];
+        assert!(quote.starts_with("> ||**Diğer**"), "{quote}");
+        assert!(quote.ends_with("\n> birinci\n> ikinci||"), "{quote}");
 
-        assert!(body.starts_with("||") && body.ends_with("||"), "{body}");
-        assert!(body.contains("\nbirinci\nikinci||"), "{body}");
-        assert!(!body.lines().any(|line| line.starts_with('>')), "{body}");
-
-        // Küçük görselli iç içe alıntı kendi spoiler'ındadır; o da öneksiz olmalı.
+        // Küçük görselli iç içe alıntı da `> ||` biçimindedir; `||>` alıntı çizmez.
         let mut inner = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/ucuncu/status/3",
@@ -2821,9 +2810,8 @@ mod tests {
         };
         let all = texts(&build_payload(&card(&post, &options, &resolved, &emojis)));
         assert!(
-            all.iter().all(|text| !text
-                .lines()
-                .any(|line| line.starts_with("||>") || line.starts_with('>'))),
+            all.iter()
+                .all(|text| !text.lines().any(|line| line.starts_with("||>"))),
             "{all:?}"
         );
     }
@@ -3728,7 +3716,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_card_folds_quote_and_custom_texts_into_one_spoiler() {
+    fn hidden_card_spoils_body_and_quote_and_folds_custom_texts() {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
@@ -3743,9 +3731,13 @@ mod tests {
         let mut c = card(&post, &options, &resolved, &emojis);
         c.spoiler = true;
         let lines = texts(&build_payload(&c));
+        let spoiled: Vec<_> = lines.iter().filter(|l| l.contains("||")).collect();
         assert_eq!(
-            lines.iter().filter(|l| l.contains("||")).count(),
-            1,
+            spoiled,
+            [
+                "||merhaba dünya||",
+                "> ||**[a](https://x.com/a/status/2)**\n> alıntı||"
+            ],
             "{lines:?}"
         );
 
