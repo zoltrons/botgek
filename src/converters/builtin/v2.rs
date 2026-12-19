@@ -88,24 +88,53 @@ pub struct V2Card<'a> {
 /// olarak durur; taklit (webhook) açıkken mesaj kullanıcının adıyla gittiği için tam
 /// olarak kullanıcı yazmış gibi görünür.
 fn sum_text_displays(top: &[Value], children: &[Value], measure: fn(&str) -> usize) -> usize {
+    fn sum(comp: &Value, measure: fn(&str) -> usize) -> usize {
+        match comp["type"].as_u64() {
+            Some(TEXT_DISPLAY) => comp["content"].as_str().map_or(0, measure),
+            Some(SECTION) => nested(comp, "components", |c| sum(c, measure)),
+            Some(components::COLLAPSIBLE) => nested(comp, "items", |item| {
+                nested(item, "components", |c| sum(c, measure))
+            }),
+            _ => 0,
+        }
+    }
+    fn nested(comp: &Value, key: &str, f: impl Fn(&Value) -> usize) -> usize {
+        comp[key]
+            .as_array()
+            .map_or(0, |arr| arr.iter().map(f).sum())
+    }
     top.iter()
-        .chain(children.iter())
-        .map(|comp| {
-            if comp["type"] == TEXT_DISPLAY {
-                comp["content"].as_str().map_or(0, measure)
-            } else if comp["type"] == SECTION {
-                comp["components"].as_array().map_or(0, |arr| {
-                    arr.iter()
-                        .filter(|c| c["type"] == TEXT_DISPLAY)
-                        .filter_map(|c| c["content"].as_str())
-                        .map(measure)
-                        .sum()
-                })
-            } else {
-                0
-            }
-        })
+        .chain(children)
+        .map(|comp| sum(comp, measure))
         .sum()
+}
+
+/// Kartın tüm metin bileşenleri: üst düzey, Section içi ve açılır bölüm (Collapsible) içi.
+/// Discord'un 4000 karakterlik toplam sınırı hepsini sayar (bkz. [`sum_text_displays`]).
+fn text_displays_mut<'a>(top: &'a mut [Value], children: &'a mut [Value]) -> Vec<&'a mut Value> {
+    fn collect<'a>(comp: &'a mut Value, out: &mut Vec<&'a mut Value>) {
+        match comp["type"].as_u64() {
+            Some(TEXT_DISPLAY) => out.push(comp),
+            Some(SECTION) => {
+                for child in comp["components"].as_array_mut().into_iter().flatten() {
+                    collect(child, out);
+                }
+            }
+            Some(components::COLLAPSIBLE) => {
+                for item in comp["items"].as_array_mut().into_iter().flatten() {
+                    for child in item["components"].as_array_mut().into_iter().flatten() {
+                        collect(child, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for comp in top.iter_mut().chain(children.iter_mut()) {
+        collect(comp, &mut out);
+    }
+    out
 }
 
 fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
@@ -118,25 +147,14 @@ fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
         return;
     }
 
-    let mut displays: Vec<(usize, &mut Value)> = Vec::new();
-    let mut total = 0usize;
-    for comp in top.iter_mut().chain(children.iter_mut()) {
-        if comp["type"] == TEXT_DISPLAY {
-            let len = comp["content"].as_str().map_or(0, |s| s.chars().count());
-            total += len;
-            displays.push((len, comp));
-        } else if comp["type"] == SECTION
-            && let Some(arr) = comp["components"].as_array_mut()
-        {
-            for child in arr.iter_mut() {
-                if child["type"] == TEXT_DISPLAY {
-                    let len = child["content"].as_str().map_or(0, |s| s.chars().count());
-                    total += len;
-                    displays.push((len, child));
-                }
-            }
-        }
-    }
+    let mut displays: Vec<(usize, &mut Value)> = text_displays_mut(top, children)
+        .into_iter()
+        .map(|display| {
+            let len = display["content"].as_str().map_or(0, |s| s.chars().count());
+            (len, display)
+        })
+        .collect();
+    let mut total: usize = displays.iter().map(|(len, _)| len).sum();
 
     while total > CUMULATIVE_TEXT_LIMIT {
         let overflow = total - CUMULATIVE_TEXT_LIMIT;
@@ -3672,6 +3690,34 @@ mod tests {
             .map(|s| s.chars().count())
             .sum();
         assert!(total <= CUMULATIVE_TEXT_LIMIT);
+    }
+
+    #[test]
+    fn text_inside_a_collapsible_counts_toward_the_limit() {
+        let mut post = sample_post();
+        let article = format!("{}\n\n{}", "baş ".repeat(150), "devam ".repeat(450));
+        post.custom_card = Some(crate::converters::builtin::CustomCard {
+            files: Vec::new(),
+            embed: None,
+            components: components::expandable(article, 600),
+            accent_color: None,
+            video_components: None,
+            buttons: Vec::new(),
+        });
+        let options = options();
+        let emojis = emojis();
+        let resolved = ResolvedMedia::default();
+        let mut card_data = card(&post, &options, &resolved, &emojis);
+        let comment = "c".repeat(1500);
+        card_data.user_comment = Some(&comment);
+        let payload = build_payload(&card_data);
+
+        let top = payload["components"].as_array().unwrap();
+        let children = top.last().unwrap()["components"].as_array().unwrap();
+        assert_eq!(children[1]["type"], components::COLLAPSIBLE);
+        let total = sum_text_displays(top, &[], |s| s.chars().count())
+            + sum_text_displays(children, &[], |s| s.chars().count());
+        assert!(total <= CUMULATIVE_TEXT_LIMIT, "{total}");
     }
 
     #[test]
