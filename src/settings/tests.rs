@@ -88,7 +88,7 @@ fn atomic_save_round_trips_and_failed_write_keeps_file() {
     *settings.modules.get_mut(Module::Twitter) = false;
     settings.save_to(&path).unwrap();
     assert!(
-        !AppSettings::load_from(&path)
+        !AppSettings::load_from(&path, None)
             .unwrap()
             .modules
             .get(Module::Twitter)
@@ -109,10 +109,30 @@ fn unsupported_files_fail_closed_and_stay_untouched() {
     ] {
         let path = temp_path("bad-settings");
         fs::write(&path, content).unwrap();
-        assert!(AppSettings::load_from(&path).is_err(), "{content}");
+        assert!(AppSettings::load_from(&path, None).is_err(), "{content}");
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn unsupported_seed_is_not_written_and_valid_seed_is_imported() {
+    let seed = temp_path("seed");
+    let path = temp_path("seeded");
+    fs::write(&seed, r#"{"schema_version": 1}"#).unwrap();
+    assert!(AppSettings::load_from(&path, Some(&seed)).is_err());
+    assert!(
+        !path.exists(),
+        "a rejected seed must not create the settings file"
+    );
+
+    let mut valid = AppSettings::default();
+    *valid.modules.get_mut(Module::Twitter) = false;
+    valid.save_to(&seed).unwrap();
+    let loaded = AppSettings::load_from(&path, Some(&seed)).unwrap();
+    assert!(!loaded.modules.get(Module::Twitter));
+    fs::remove_file(seed).unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -131,7 +151,7 @@ fn schema_two_loads_upgrades_and_keeps_pinned_blocks() {
     };
     old.guilds.insert("7".into(), pinned.clone());
     old.save_to(&path).unwrap();
-    let loaded = AppSettings::load_from(&path).unwrap();
+    let loaded = AppSettings::load_from(&path, None).unwrap();
     assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
     assert_eq!(
         loaded.guilds["7"], pinned,

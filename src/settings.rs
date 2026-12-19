@@ -810,21 +810,34 @@ fn resolve_settings_path_from(configured: Option<&Path>, database: Option<&Path>
 
 impl AppSettings {
     pub fn load() -> Result<Self, String> {
-        Self::load_from(&resolve_settings_path())
+        let seed = std::env::var_os("BOTGEK_SETTINGS_SEED").map(PathBuf::from);
+        Self::load_from(&resolve_settings_path(), seed.as_deref())
+    }
+
+    /// Ayar dosyası içeriğini ayrıştırır; desteklenmeyen şemayı reddeder (dosya ve tohum için ortak).
+    fn parse(content: &str) -> Result<Self, String> {
+        let settings =
+            serde_json::from_str::<Self>(content).map_err(|e| format!("ayrıştırılamadı: {e}"))?;
+        if settings.schema_version < 2 || settings.role_filter.is_some() {
+            return Err(format!(
+                "şema {} desteklenmiyor (en az 2, tek `role_filter` alanı olmadan); dosyayı eski sürümle açıp kaydedin",
+                settings.schema_version
+            ));
+        }
+        Ok(settings)
     }
 
     /// Bozuk ya da desteklenmeyen dosya korunur ve açılış durur: erişim politikaları sessizce
-    /// varsayılana düşmez.
-    fn load_from(path: &Path) -> Result<Self, String> {
+    /// varsayılana düşmez. Geçersiz tohum diske yazılmaz.
+    fn load_from(path: &Path, seed: Option<&Path>) -> Result<Self, String> {
         if !path.exists()
-            && let Some(seed) = std::env::var_os("BOTGEK_SETTINGS_SEED").map(PathBuf::from)
+            && let Some(seed) = seed
         {
             // Docker hostta dosya yokken bağlama noktasına boş dizin açar: tohum yok sayılır.
             if seed.is_file() {
                 let content =
-                    fs::read_to_string(&seed).map_err(|e| format!("settings seed: {e}"))?;
-                let imported: Self =
-                    serde_json::from_str(&content).map_err(|e| format!("settings seed: {e}"))?;
+                    fs::read_to_string(seed).map_err(|e| format!("settings seed: {e}"))?;
+                let imported = Self::parse(&content).map_err(|e| format!("settings seed: {e}"))?;
                 imported
                     .save_to(path)
                     .map_err(|e| format!("settings import: {e}"))?;
@@ -844,19 +857,7 @@ impl AppSettings {
         }
         let mut settings = fs::read_to_string(path)
             .map_err(|e| format!("okunamadı: {e:?}"))
-            .and_then(|content| {
-                serde_json::from_str::<Self>(&content).map_err(|e| format!("ayrıştırılamadı: {e}"))
-            })
-            .and_then(|settings| {
-                if settings.schema_version < 2 || settings.role_filter.is_some() {
-                    Err(format!(
-                        "şema {} desteklenmiyor (en az 2, tek `role_filter` alanı olmadan); dosyayı eski sürümle açıp kaydedin",
-                        settings.schema_version
-                    ))
-                } else {
-                    Ok(settings)
-                }
-            })
+            .and_then(|content| Self::parse(&content))
             .map_err(|reason| {
                 error!(
                     "Ayarlar dosyası ('{}') {reason} — dosya korunuyor, başlatma durduruldu.",
