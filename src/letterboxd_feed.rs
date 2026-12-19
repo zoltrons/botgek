@@ -126,8 +126,12 @@ fn channel_gone(err: Option<&DiscordError>) -> bool {
 /// Gönderim sonucuna göre kanalın yeni son kaydı ve turun durup durmayacağı.
 fn after_send(err: Option<&DiscordError>, seen: u64, id: u64, newest: u64) -> (u64, bool) {
     match err {
-        // Belirsiz sonuç yeniden gönderilmez: kart iki kez düşebilirdi.
-        None | Some(DiscordError::Ambiguous | DiscordError::InvalidPayload) => (id, false),
+        // Belirsiz sonuç yeniden gönderilmez: kart iki kez düşebilirdi. 400 yalnızca bu kaydın
+        // gövdesinin reddidir: kayıt atlanır, yenileri yine gönderilir.
+        None
+        | Some(
+            DiscordError::Ambiguous | DiscordError::InvalidPayload | DiscordError::Rejected(400),
+        ) => (id, false),
         // Kanal silinmiş ya da yetki yok: bekleyen kayıtlar atlanır, her turda yeniden denenmez.
         Some(DiscordError::Rejected(_)) => (newest, true),
         // Geçici (hız sınırı, Discord erişilemez): kalanlar sonraki turda denenir.
@@ -161,6 +165,10 @@ mod tests {
         assert_eq!(
             after_send(Some(&DiscordError::Rejected(403)), 1, 2, 5),
             (5, true)
+        );
+        assert_eq!(
+            after_send(Some(&DiscordError::Rejected(400)), 1, 2, 5),
+            (2, false)
         );
         assert_eq!(
             after_send(Some(&DiscordError::Unavailable), 1, 2, 5),
