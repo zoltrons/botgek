@@ -49,7 +49,7 @@ pub mod zipline;
 use std::time::Duration;
 
 use serenity::all::{
-    Channel, ChannelId, ChannelType, Context, Embed, Message, MessageId, UserId, WebhookId,
+    Channel, ChannelId, ChannelType, Context, Message, MessageId, UserId, WebhookId,
 };
 use std::sync::LazyLock;
 use tracing::{debug, error, info, warn};
@@ -1023,49 +1023,27 @@ pub async fn is_native_message(message_id: MessageId) -> bool {
     crate::store::blocking(move || crate::store::is_card(message_id)).await
 }
 
-/// Kayıttan bağımsız **yapısal kart imzası** (test edilebilir çekirdek).
+/// Bu mesaj Botgek'in ürettiği bir çıktı mı (kart, embed, feed kaydı, komut yanıtı)?
 ///
-/// Kartlar **yalnızca** Components V2 olarak gönderilir: `content` alanı boştur ve bileşenler
-/// bu crate'te tip olarak yoktur. Bu düşük seviyeli yardımcı, çağıranın ayrıca Components V2
-/// bayrağını doğrulamasına uygun olarak yalnızca Botgek kimliğiyle birleşen yapısal alanları
-/// kontrol eder; webhook kimliği tek başına güvenilir bir marker değildir.
-pub fn has_card_signature(
-    author_id: UserId,
-    from_webhook: bool,
-    content: &str,
-    embeds: &[Embed],
-    bot_id: UserId,
-) -> bool {
-    // A webhook can be created by any integration, so an empty webhook message is not
-    // evidence that Botgek sent a card. Webhook cards are recognized only through their
-    // persistent message-id registry in `is_card_message` below.
-    !from_webhook && author_id == bot_id && content.trim().is_empty() && embeds.is_empty()
-}
-
-/// Bu mesaj Botgek'in dönüştürme kartı mı?
-///
-/// Kartlara verilen yanıtlar AI sohbetini **tetiklememelidir**. Tanıma iki katmanlıdır;
-/// ilki bellekteki kayıttan bağımsızdır, çünkü kart kimliği kaydı bot yeniden
-/// başladığında boşalır ve o durumda eski kartlara gelen yanıtlar AI'yı tetikliyordu:
-///
-/// 1. Yapısal imza ([`has_card_signature`]) — içeriksiz, embedsiz kart mesajı.
-/// 2. Bu oturumda gönderilen kartların kimlik kaydı (taklit webhook'unda yazar bot
-///    olmadığı için kesin sonucu bu kayıt verir). Kayıt kalıcıdır (SQLite).
-pub async fn is_card_message(msg: &Message, bot_id: UserId) -> bool {
-    if msg.author.id != bot_id && msg.webhook_id.is_none() {
+/// Bot çıktısına verilen yanıtlar AI sohbetini **tetiklemez**; kuralın tek yeri burasıdır. Botun
+/// sohbet mesajı yalnızca düz metin AI yanıtıdır: metinsiz her bot mesajı (Components V2 kartı,
+/// klasik embed, ek), komut yanıtı ve bileşen taşıyan mesaj çıktıdır. Bot adına giden yeni bir
+/// mesaj türü böylece ayrıca kayıt istemeden kapsanır. Taklit webhook'uyla giden kartların
+/// yazarı bot değildir; onlar kalıcı kart kaydından (SQLite) tanınır. Kaydı olmayan rastgele
+/// webhook mesajı çıktı sayılmaz: başka entegrasyonların mesajları AI'yı susturmamalı.
+pub async fn is_bot_output(msg: &Message, bot_id: UserId) -> bool {
+    if msg.webhook_id.is_none() && msg.author.id != bot_id {
         return false;
     }
+    (msg.webhook_id.is_none() && bot_output_shape(msg)) || is_native_message(msg.id).await
+}
 
-    // Hızlı bellek içi kontrol: botun kendi V2 kartı SQLite turuna gerek kalmadan tanınır.
-    if let Some(flags) = msg.flags
-        && (flags.bits() & v2::COMPONENTS_V2_FLAG != 0)
-        && msg.author.id == bot_id
-        && has_card_signature(msg.author.id, false, &msg.content, &msg.embeds, bot_id)
-    {
-        return true;
-    }
-
-    is_native_message(msg.id).await
+/// Botun kendi mesajında sohbet olmadığını gösteren yapı (kayıt gerektirmez). Components V2
+/// kartında metin alanı Discord'ca yasaktır; boş metin onu da kapsar.
+fn bot_output_shape(msg: &Message) -> bool {
+    msg.content.trim().is_empty()
+        || msg.interaction_metadata.is_some()
+        || !msg.components.is_empty()
 }
 
 // -------------------------------------------------------------------------------------
@@ -2790,82 +2768,48 @@ mod message_tests {
         );
     }
 
-    #[test]
-    fn card_signature_recognises_modern_cards() {
-        let bot_id = UserId::new(1);
-        let user_id = UserId::new(2);
-
-        // Modern kart (Components V2): bot kimliğiyle ve içerik/embed yokluğuyla tanınır.
-        assert!(
-            has_card_signature(bot_id, false, "", &[], bot_id),
-            "botun gönderdiği içeriksiz modern kart tanınmalı"
-        );
-        assert!(
-            !has_card_signature(user_id, true, "", &[], bot_id),
-            "rastgele webhook'un içeriksiz mesajı kart sayılmamalı"
-        );
-        assert!(
-            !has_card_signature(bot_id, true, "", &[], bot_id),
-            "webhook işaretli mesaj bot kimliğiyle de kart sayılmamalı"
-        );
-
-        // Kart olmayanlar: bunlara verilen yanıtlar AI'yı tetikleyebilmeli.
-        assert!(
-            !has_card_signature(bot_id, false, "Sen ne dedin öyle?", &[], bot_id),
-            "botun AI yanıtı kart değildir"
-        );
-        assert!(!has_card_signature(user_id, false, "merhaba", &[], bot_id));
-        assert!(
-            !has_card_signature(user_id, true, "duyuru", &[], bot_id),
-            "başka bir botun içerikli webhook mesajı kart değildir"
-        );
-    }
-
+    /// Bot çıktısı kayıt olmadan, yalnızca yapısından tanınır; AI yanıtı ve yabancı webhook tanınmaz.
     #[tokio::test]
-    async fn card_messages_are_recognised_without_any_registry_entry() {
+    async fn bot_output_is_recognised_without_any_registry_entry() {
         let bot_id = UserId::new(1);
         let user_id = UserId::new(2);
         let webhook_id = WebhookId::new(77);
 
-        // Components V2 bayrağı olan bot kartı, kart kaydı hiç olmasa bile tanınmalı
-        // (AI tetiklenmemesi bu sayede garanti).
-        let card_id = MessageId::new(9_001);
-        let card = components_v2_message_fixture(card_id, bot_id, "", None);
+        let card = components_v2_message_fixture(MessageId::new(9_001), bot_id, "", None);
         assert!(
-            !is_native_message(card_id).await,
+            !is_native_message(card.id).await,
             "bu kimlik için kayıt yok"
         );
-        assert!(
-            is_card_message(&card, bot_id).await,
-            "içeriksiz modern kart tanınmalı"
-        );
+        assert!(is_bot_output(&card, bot_id).await, "Components V2 kartı");
 
-        // İçeriksiz bot mesajı Components V2 bayrağı taşımıyorsa kart değildir.
-        let empty_bot = message_fixture(MessageId::new(9_007), bot_id, "", None);
-        assert!(!is_card_message(&empty_bot, bot_id).await);
+        // Letterboxd takip akışının klasik embed'i: içerik boş, kayıt yok.
+        let mut feed = message_fixture(MessageId::new(9_007), bot_id, "", None);
+        feed.embeds = vec![serenity::all::Embed::default()];
+        assert!(is_bot_output(&feed, bot_id).await, "bot embed'i");
 
-        // Kayıtsız bir webhook'un içeriksiz Components V2 mesajı kart sayılamaz; başka
-        // entegrasyonların boş mesajları AI yanıtlarını susturmamalıdır.
-        let impersonated =
+        // Eğlence komutu gibi metinli etkileşim yanıtı.
+        let mut command = message_fixture(MessageId::new(9_008), bot_id, "🎱 Evet.", None);
+        command.interaction_metadata = Some(serde_json::from_value(serde_json::json!({
+            "id": "1", "type": 2, "user": {"id": "2", "username": "u", "discriminator": "0", "avatar": null},
+            "authorizing_integration_owners": {}
+        })).expect("etkileşim künyesi"));
+        assert!(is_bot_output(&command, bot_id).await, "komut yanıtı");
+
+        // Kayıtsız webhook mesajı (başka entegrasyon) çıktı sayılmaz; kayıtlı taklit kartı sayılır.
+        let foreign =
             components_v2_message_fixture(MessageId::new(9_002), user_id, "", Some(webhook_id));
-        assert!(!is_card_message(&impersonated, bot_id).await);
-
-        // Bayraksız boş webhook mesajı da kart değildir.
-        let empty_webhook = message_fixture(MessageId::new(9_003), user_id, "", Some(webhook_id));
-        assert!(!is_card_message(&empty_webhook, bot_id).await);
-
-        // Kalıcı kayıt da tanımayı sağlar (kart kaydı kalıcıdır, yeniden başlatmada kaybolmaz).
+        assert!(!is_bot_output(&foreign, bot_id).await);
         let recorded_id = MessageId::new(9_004);
         let recorded = message_fixture(recorded_id, user_id, "eski biçim", Some(webhook_id));
-        assert!(!is_card_message(&recorded, bot_id).await);
+        assert!(!is_bot_output(&recorded, bot_id).await);
         remember_author(recorded_id, ChannelId::new(5), user_id, String::new()).await;
-        assert!(is_card_message(&recorded, bot_id).await);
+        assert!(is_bot_output(&recorded, bot_id).await);
 
-        // Botun AI yanıtı ve kullanıcı mesajı kart değildir (AI tetiklenebilmeli).
+        // Botun düz metin AI yanıtı ve kullanıcı mesajı çıktı değildir (AI tetiklenebilmeli).
         let ai_reply = message_fixture(MessageId::new(9_005), bot_id, "Evet, haklısın.", None);
-        assert!(!is_card_message(&ai_reply, bot_id).await);
-        let user_message = message_fixture(MessageId::new(9_006), user_id, "merhaba", None);
-        assert!(!is_card_message(&user_message, bot_id).await);
+        assert!(!is_bot_output(&ai_reply, bot_id).await);
+        let user_message = message_fixture(MessageId::new(9_006), user_id, "", None);
+        assert!(!is_bot_output(&user_message, bot_id).await);
     }
 
     /// Alt başlıklarda (thread) ve forum gönderilerinde taklit webhook'u **üst kanalda**

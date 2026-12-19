@@ -186,14 +186,6 @@ impl EventHandler for Handler {
             return;
         }
 
-        // Kendi dönüştürme kartlarımız (bot adına veya taklit webhook'u ile gönderilenler)
-        // gelen mesaj olarak işlenmez: modern kartın içeriği boştur ama kartın metni
-        // (kullanıcının yazdığı not) bota etiket içerebilir; bu etiket AI sohbetini
-        // tetiklememeli. Kartlara verilen yanıtlar ayrı mesajlardır.
-        if crate::converters::builtin::is_card_message(&msg, current_user_id).await {
-            return;
-        }
-
         // Bağlantı içermeyen, botu etiketlemeyen ve yanıt olmayan sıradan sohbet mesajı hiçbir
         // akışı tetikleyemez: ayar çözümleme (tam kopya) ve kanal sorgusu atlanır.
         let could_convert = msg.content.contains("://");
@@ -296,15 +288,10 @@ impl Handler {
         settings: &GuildSettings,
     ) {
         let referenced = referenced_message_info(ctx, msg, bot_id).await;
-        // Eğlence komutlarının yanıtlarına (uyum kartı, düello, 8top...) verilen yanıtlar
-        // sohbet değildir; Discord yanıtı botu etiketlese bile AI çalışmaz.
-        if referenced.as_ref().is_some_and(|r| r.command_response) {
-            return;
-        }
         let should_trigger = should_trigger_ai_chat(
             msg.mentions.iter().any(|u| u.id == bot_id),
             referenced.as_ref().map(|r| r.message.author.id),
-            referenced.as_ref().is_some_and(|r| r.converted),
+            referenced.as_ref().is_some_and(|r| r.bot_output),
             bot_id,
         );
         if !should_trigger {
@@ -417,8 +404,8 @@ impl Handler {
 /// Yanıtlanan mesaj ve AI tetikleme kararı için ondan çıkarılan bilgiler.
 struct ReferencedMessage {
     message: Message,
-    converted: bool,
-    command_response: bool,
+    /// Kart, embed, feed kaydı ya da komut yanıtı (bkz. `builtin::is_bot_output`).
+    bot_output: bool,
 }
 
 /// Yanıtlanan mesajı gateway yükünden, yoksa REST'ten okur.
@@ -436,9 +423,7 @@ async fn referenced_message_info(
         &fetched
     };
     Some(ReferencedMessage {
-        converted: crate::converters::builtin::is_card_message(referenced, bot_id).await,
-        command_response: referenced.author.id == bot_id
-            && referenced.interaction_metadata.is_some(),
+        bot_output: crate::converters::builtin::is_bot_output(referenced, bot_id).await,
         message: referenced.clone(),
     })
 }
@@ -569,19 +554,19 @@ async fn claim_bot_source(message_id: MessageId) -> bool {
 
 /// Mesajın AI sohbeti tetikleyip tetiklemeyeceğini belirler.
 /// Kurallar:
-/// 1. Mesaj botun bir dönüşüm kartına yanıtsa -> ASLA tetikleme
-///    (kullanıcının yanıtında mention olsa bile).
-/// 2. Mesaj botun AI sohbet veya diğer mesajlarına yanıtsa -> Tetikle.
+/// 1. Mesaj botun bir çıktısına (kart, embed, feed kaydı, komut yanıtı; bkz.
+///    `builtin::is_bot_output`) yanıtsa -> ASLA tetikleme (yanıtta mention olsa bile).
+/// 2. Mesaj botun AI sohbet yanıtına yanıtsa -> Tetikle.
 /// 3. Mesaj bota yanıt değilse ama bot etiketlenmişse -> Tetikle.
 /// 4. Diğer tüm durumlarda -> Tetikleme.
 pub fn should_trigger_ai_chat(
     is_mentioned: bool,
     referenced_author_id: Option<UserId>,
-    referenced_is_conversion: bool,
+    referenced_is_bot_output: bool,
     bot_id: UserId,
 ) -> bool {
     // Taklit edilen mesajlarda yazar bot olmadığı için ayrıca kontrol edilir.
-    if referenced_is_conversion {
+    if referenced_is_bot_output {
         return false;
     }
 
@@ -648,7 +633,7 @@ mod tests {
         let bot_id = UserId::new(100);
         let user_id = UserId::new(200);
 
-        // 1. Karta yanıt: yazar bot ya da taklit webhook olsun, mention açık olsa bile ASLA.
+        // 1. Bot çıktısına yanıt: yazar bot ya da taklit webhook olsun, mention açık olsa bile ASLA.
         assert!(!should_trigger_ai_chat(true, Some(bot_id), true, bot_id));
         assert!(!should_trigger_ai_chat(true, Some(user_id), true, bot_id));
 
@@ -684,34 +669,5 @@ mod tests {
         let id = MessageId::new(987654321);
         assert!(claim_bot_source(id).await);
         assert!(!claim_bot_source(id).await);
-    }
-
-    /// Kart imzası → AI kararı entegrasyonu: modern kartta mesaj içeriği boştur,
-    /// bu yüzden yalnızca metin kontrolü yeterli değildir.
-    #[test]
-    fn replies_to_native_cards_do_not_trigger_the_ai() {
-        let bot_id = UserId::new(100);
-
-        // Modern kart (Components V2): içerik ve embed yok → yapısal imza ile tanınır
-        let modern = crate::converters::builtin::has_card_signature(bot_id, false, "", &[], bot_id);
-        assert!(modern, "içeriksiz modern kart tanınmalı");
-        assert!(
-            !should_trigger_ai_chat(true, Some(bot_id), modern, bot_id),
-            "modern karta verilen yanıt AI'yı tetiklememeli"
-        );
-
-        // Botun AI yanıtı (içerikli) kart değildir: yanıtlanınca AI tetiklenmeli
-        let ai_reply = crate::converters::builtin::has_card_signature(
-            bot_id,
-            false,
-            "Evet, haklısın.",
-            &[],
-            bot_id,
-        );
-        assert!(!ai_reply);
-        assert!(
-            should_trigger_ai_chat(true, Some(bot_id), ai_reply, bot_id),
-            "AI yanıtına verilen yanıt AI'yı tetiklemeli"
-        );
     }
 }

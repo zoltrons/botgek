@@ -104,8 +104,8 @@ Veri gecikmesi gönderime ayrılan payı yememelidir; yerse nedeni logda görün
 
 ### Kart tanıma
 
-`is_card_message(msg, bot_id)` ve `has_card_signature`: V2 bayrağı ve botun kimliği ya da kalıcı kayıt
-(`store`). Kaydı olmayan rastgele webhook mesajları kart sayılmaz.
+`is_bot_output(msg, bot_id)`: AI tetiklemenin tek bot çıktısı kuralı. Metinsiz bot mesajı, komut yanıtı,
+bileşenli mesaj ya da kalıcı kayıttaki (`store`) kart. Kaydı olmayan rastgele webhook mesajları çıktı sayılmaz.
 
 ## Değişmezler
 

@@ -22,8 +22,7 @@ ve `Http`.
 ### `message`
 
 1. Botun kendi mesajları, webhook mesajları ve `Regular`/`InlineReply` dışındaki türler atlanır.
-2. Botun kendi kartı olan mesajlar (`builtin::is_card_message`) işlenmez.
-3. Mesajda `://` yok, bot etiketlenmemiş ve yanıt değilse hiçbir akış tetiklenemez. Ayar çözümleme atlanır.
+2. Mesajda `://` yok, bot etiketlenmemiş ve yanıt değilse hiçbir akış tetiklenemez. Ayar çözümleme atlanır.
 4. Etkin ayarlar `get_message_settings(guild, channel, thread_parent)` ile çözülür.
 5. Yazar botsa: `respond_to_bots` açık ve `claim_bot_source` (5 dk içinde
    aynı mesaj bir kez) geçerse dönüşüm kuyruğa girer. Taklit zorla kapatılır ve AI hiç çalışmaz.
@@ -33,8 +32,8 @@ ve `Http`.
 
 `should_trigger_ai_chat` kuralları sırayla:
 
-1. Mesaj botun bir link dönüştürme mesajına yanıtsa tetiklenmez (etiket olsa bile).
-2. Botun AI sohbet ya da başka bir mesajına yanıtsa tetiklenir.
+1. Mesaj botun bir çıktısına (kart, embed, feed kaydı, komut yanıtı) yanıtsa tetiklenmez (etiket olsa bile).
+2. Botun AI sohbet yanıtına yanıtsa tetiklenir.
 3. Yanıt değilse ama bot etiketliyse tetiklenir.
 4. Diğer durumlar tetiklemez.
 
@@ -79,8 +78,11 @@ Slash, mesaj komutu, bileşen ve modal etkileşimleri `commands::handle`a verili
 
 ## Değişmezler
 
-- Botun kendi kartları ve yanıtları AI sohbetini tetiklemez. Kartları `is_card_message` tanır
-  (kalıcı kayıt ya da Components V2 bayraklı içeriksiz bot mesajı). Eski metin biçimli proxy mesajları artık tanınmaz.
+- Bot çıktısına verilen yanıt AI sohbetini tetiklemez; kuralın tek yeri `builtin::is_bot_output`. Botun
+  sohbet mesajı yalnızca düz metin AI yanıtıdır: metinsiz her bot mesajı (V2 kart, embed, ek), komut
+  yanıtı ve bileşenli mesaj çıktıdır; taklit kartları kalıcı kayıttan tanınır. Bot adına yeni bir mesaj
+  türü çoğunlukla kendiliğinden kapsanır; yalnızca komut yanıtı olmayan, bileşensiz düz metin bir çıktı eklerseniz
+  onu kart kaydına yazın, yoksa AI yanıtı sayılır.
 - Yanıt referansı `soft_reply` ile kurulur: hedef mesaj silinmişse Discord isteği reddetmez, yanıt normal
   mesaj olarak gider.
 - Bot kaynaklı dönüşümde taklit yoktur.
