@@ -1512,17 +1512,36 @@ fn log_prepare_timing(fetched: Duration, media_done: Duration, url: &str) {
     }
 }
 
-/// Medyayı çözer; X avatar emojisi bu sırada arka planda yüklenir ama kartı bekletmez. Yetişmeyen
-/// avatar için kart düzenlenmez: emoji sonraki paylaşımda hazırdır.
+/// Medyayı çözer; eksik X avatar emojisi bu sırada arka planda yüklenmeye başlar (görevi döner).
 async fn resolve_card_media(
     ctx: &Context,
     client: &reqwest::Client,
     post: &BuiltinPost,
     plan: &render::MediaPlan,
     options: &render::RenderOptions,
-) -> render::ResolvedMedia {
-    avatar_emoji::start(ctx.http.clone(), client, post);
-    render::resolve_media(client, post, plan, options).await
+) -> (render::ResolvedMedia, Option<tokio::task::JoinHandle<()>>) {
+    let avatar = avatar_emoji::start(ctx.http.clone(), client, post);
+    (
+        render::resolve_media(client, post, plan, options).await,
+        avatar,
+    )
+}
+
+/// Eksik avatar emojisi en fazla kart başlangıcından bu süreye kadar beklenir. Ölçüm (ev sunucusu,
+/// 2026-12): emoji yükleme ~470 ms (indirme ~50 + Discord ~420), veri p50 ~330 ms; bu sınırla ilk
+/// paylaşımların ~%83'ü avatarla gider, toplam p50 ~1,45 sn.
+const AVATAR_DEADLINE: Duration = Duration::from_millis(1_000);
+
+/// Yetişen avatar karta girer; yetişmeyen için kart düzenlenmez, yükleme arka planda sürer ve
+/// emoji sonraki paylaşımda hazırdır.
+async fn wait_avatar(upload: Option<tokio::task::JoinHandle<()>>, started: std::time::Instant) {
+    let Some(upload) = upload else {
+        return;
+    };
+    let waited = std::time::Instant::now();
+    let deadline = tokio::time::Instant::from_std(started + AVATAR_DEADLINE);
+    let _ = tokio::time::timeout_at(deadline, upload).await;
+    crate::telemetry::record_phase(crate::telemetry::Phase::AvatarWait, waited.elapsed());
 }
 
 /// Native kart akışı. `Failed` dönerse özgün mesaj olduğu gibi bırakılır.
@@ -1601,7 +1620,7 @@ pub async fn handle(
     let plan = render::plan_media(&post, &options);
     crate::telemetry::record_phase(crate::telemetry::Phase::Render, render_started.elapsed());
     let media_started = std::time::Instant::now();
-    let resolved = resolve_card_media(ctx, client, &post, &plan, &options).await;
+    let (resolved, avatar) = resolve_card_media(ctx, client, &post, &plan, &options).await;
     crate::telemetry::record_phase(crate::telemetry::Phase::Media, media_started.elapsed());
     let media_done = started.elapsed();
 
@@ -1610,6 +1629,8 @@ pub async fn handle(
     // Webhook çözümlemesi veri çekimiyle paralel başladı; hâlâ sürüyorsa **kalan bütçe**
     // kadar beklenir, gerisi kartı geciktirmemek için bot adına gönderilir.
     let webhook_wait = webhook_wait(media_done);
+    // Webhook bütçesi hesaplandıktan sonra beklenir: taklit kimliği de bu sürede hazırlanır.
+    wait_avatar(avatar, started).await;
 
     // Kart **yalnızca** Components V2 olarak gönderilir (klasik embed yedeği yoktur).
     if delivery.is_none() && super::change(msg.id) != super::Change::None {
@@ -2055,7 +2076,8 @@ pub async fn regenerate(
     let mut options = render::RenderOptions::from_engine(engine, platform_key(parsed.platform));
     options.file_limit = upload_limit(ctx, &msg, None);
     let plan = render::plan_media(&post, &options);
-    let resolved = resolve_card_media(ctx, client, &post, &plan, &options).await;
+    let (resolved, avatar) = resolve_card_media(ctx, client, &post, &plan, &options).await;
+    wait_avatar(avatar, std::time::Instant::now()).await;
 
     // Taklit kartında ad/avatar mesajda kalır (düzenlemeyle değişmez); bot kartında etiket yeniden yazılır.
     let sender = match webhook_id {
@@ -2436,6 +2458,32 @@ async fn finish(
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    /// Yetişen avatar beklemeyi erken bitirir; yetişmeyen sınırda bırakılır ama yüklemesi sürer.
+    #[tokio::test(start_paused = true)]
+    async fn avatar_wait_ends_at_the_upload_or_the_deadline() {
+        let upload = |ms| tokio::spawn(tokio::time::sleep(Duration::from_millis(ms)));
+        let started = std::time::Instant::now();
+        let at = tokio::time::Instant::now();
+        wait_avatar(Some(upload(400)), started).await;
+        assert_eq!(at.elapsed(), Duration::from_millis(400));
+
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let slow = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2_000)).await;
+            let _ = done_tx.send(());
+        });
+        wait_avatar(Some(slow), started).await;
+        // Sınır gerçek saatteki `started`'a bağlı; testin kendi çalışma süresi kadar kayabilir.
+        let waited = at.elapsed();
+        assert!(
+            waited >= AVATAR_DEADLINE && waited < AVATAR_DEADLINE + Duration::from_millis(100),
+            "{waited:?}"
+        );
+        done_rx
+            .await
+            .expect("bırakılan yükleme arka planda bitmeli");
+    }
 
     #[test]
     fn enriched_card_with_a_new_chart_is_edited_with_the_file() {

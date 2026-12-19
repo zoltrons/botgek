@@ -65,7 +65,8 @@ async fn delete_card(ctx: &Context, card: &crate::store::SourceCard) -> bool {
     true
 }
 
-fn is_not_found(err: &serenity::Error) -> bool {
+/// Discord isteği 404 ile döndü mü (hedef zaten yok)?
+pub(crate) fn is_not_found(err: &serenity::Error) -> bool {
     matches!(
         err,
         serenity::Error::Http(serenity::all::HttpError::UnsuccessfulRequest(response))

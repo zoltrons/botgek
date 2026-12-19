@@ -189,7 +189,7 @@ Varsayılanlar: `bot_logs.limit=120`, `bot_logs.min_level=info`, `db_query.limit
 
 - `rest`: rota sınıfı başına istek, deneme (hata = 2xx dışı), durum kodu, retry, rate-limit beklemesi,
   toplam süre, belirsiz/zaman aşımı/yavaş/geçersiz çağrılar.
-- `phase`: kuyruk beklemesi, veri, render, medya, webhook çözümleme/bekleme/gönderim, kart gönderimi,
+- `phase`: kuyruk beklemesi, veri, render, medya, avatar emojisi beklemesi, webhook çözümleme/bekleme/gönderim, kart gönderimi,
   silme ve toplam süre.
 - `http`: VxTwitter, FxTwitter, Discord, Twitter CDN, Instagram, Reddit, Spotify, Xbox, Letterboxd,
   TikTok ve diğer hostlar için sayı/hata/bayt/gecikme. Doğrudan JSON'a çözülen yanıtların baytı sayılmaz.

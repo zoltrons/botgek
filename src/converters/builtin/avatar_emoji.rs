@@ -115,7 +115,9 @@ fn pending_urls(shown: &[(String, String)]) -> Vec<String> {
 }
 
 /// Yüklemeyi ayrı görevde başlatır: bekleme süresi dolsa da POST yarıda kesilmez (kesilseydi
-/// Discord'da kaydı tutulmayan bir emoji kalabilirdi).
+/// Discord'da kaydı tutulmayan bir emoji kalabilirdi). Görev emoji önbelleğe girince biter; yer
+/// açma (eski emojiyi silme, ~300 ms) kartın beklediği yolda durmaz, izni tutan ayrı görevde
+/// yürür, böylece yükleme ve silmeler yine tek tek yapılır.
 fn spawn_upload(
     http: Arc<Http>,
     client: reqwest::Client,
@@ -123,32 +125,45 @@ fn spawn_upload(
     permit: tokio::sync::SemaphorePermit<'static>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let _permit = permit;
         if let Err(err) = upload(&http, &client, &url).await {
             warn!("Avatar emojisi yüklenemedi ({url}): {err}");
+            return;
         }
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(err) = evict_oldest(&http).await {
+                warn!("Eski avatar emojisi silinemedi: {err}");
+            }
+        });
     })
 }
 
 /// Kartın avatar paylaşımlarını sayar ve eksik emojileri (gönderi ve alıntılar) arka planda sırayla
-/// yükler; kartı hiç bekletmez. Kart hazırlanırken biten avatar karta girer, kalanı sonraki
-/// paylaşımda görünür.
-pub fn start(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) {
+/// yükler. Yüklenecek avatar varsa yükleme görevini döndürür: çağıran kartı bir süre bekletebilir,
+/// görev bırakılsa da yükleme sürer.
+pub fn start(
+    http: Arc<Http>,
+    client: &reqwest::Client,
+    post: &BuiltinPost,
+) -> Option<tokio::task::JoinHandle<()>> {
     let shown = shown_avatars(post);
     if shown.is_empty() {
-        return;
+        return None;
     }
     let urls = pending_urls(&shown);
-    let client = client.clone();
-    tokio::spawn(async move {
-        crate::store::blocking(move || {
-            for (handle, url) in shown {
-                if let Some(name) = emoji_name(&url).filter(|_| !handle.is_empty()) {
-                    crate::store::record_avatar_share(&handle, &name);
-                }
+    // Sayaç yazımı yüklemeyi geciktirmesin.
+    tokio::spawn(crate::store::blocking(move || {
+        for (handle, url) in shown {
+            if let Some(name) = emoji_name(&url).filter(|_| !handle.is_empty()) {
+                crate::store::record_avatar_share(&handle, &name);
             }
-        })
-        .await;
+        }
+    }));
+    if urls.is_empty() {
+        return None;
+    }
+    let client = client.clone();
+    Some(tokio::spawn(async move {
         for url in urls {
             let Ok(Ok(permit)) = tokio::time::timeout(UPLOAD_WAIT, UPLOAD.acquire()).await else {
                 return;
@@ -157,7 +172,7 @@ pub fn start(http: Arc<Http>, client: &reqwest::Client, post: &BuiltinPost) {
                 let _ = spawn_upload(http.clone(), client.clone(), url, permit).await;
             }
         }
-    });
+    }))
 }
 
 /// Bot açılınca var olan avatar emojilerini okur: yeniden başlatmadan sonraki ilk kartlar da
@@ -188,8 +203,6 @@ async fn upload(http: &Http, client: &reqwest::Client, url: &str) -> Result<(), 
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)
     );
-    // Yer, indirme başarılı olduktan sonra açılır: bozuk avatar sağlam bir emojiyi sildirmesin.
-    evict_oldest(http).await?;
     let body = serde_json::json!({ "name": name, "image": image });
     let emoji = http
         .create_application_emoji(&body)
@@ -197,6 +210,8 @@ async fn upload(http: &Http, client: &reqwest::Client, url: &str) -> Result<(), 
         .map_err(|err| fail(err.to_string()))?;
     debug!("Avatar emojisi yüklendi: {name}");
     insert(name, emoji.id);
+    // Yer, yeni emoji yüklendikten sonra açılır ([`spawn_upload`]): bozuk avatar sağlam bir
+    // emojiyi sildirmez. Discord sınırı (2000) [`LIMIT`]'in üstünde.
     Ok(())
 }
 
@@ -318,8 +333,15 @@ async fn load_existing(http: &Http) -> Result<(), String> {
 }
 
 /// Sınır doluysa en çok paylaşılan hesaplara ait olmayan en eski avatar emojisini siler.
+///
+/// Sınır aşıldıkça siler: yükleme silmeden önce yapıldığı için başarısız bir silme bir emoji
+/// fazlalık bırakır; döngü onu bir sonraki yüklemede temizler (yoksa fazlalık birikip Discord'un
+/// 2000 sınırında yüklemeleri kalıcı olarak durdururdu). İlk hatada döner.
 async fn evict_oldest(http: &Http) -> Result<(), String> {
-    if STATE.lock().map_err(|err| err.to_string())?.emojis.len() < LIMIT {
+    let over = || -> Result<bool, String> {
+        Ok(STATE.lock().map_err(|err| err.to_string())?.emojis.len() > LIMIT)
+    };
+    if !over()? {
         return Ok(());
     }
     let pinned: HashSet<String> =
@@ -327,18 +349,26 @@ async fn evict_oldest(http: &Http) -> Result<(), String> {
             .await
             .into_iter()
             .collect();
-    let oldest = {
-        let state = STATE.lock().map_err(|err| err.to_string())?;
-        oldest_entry(&state.emojis, &pinned)
-    };
-    let Some((name, id)) = oldest else {
-        return Ok(());
-    };
-    http.delete_application_emoji(id)
-        .await
-        .map_err(|err| err.to_string())?;
-    if let Ok(mut state) = STATE.lock() {
-        state.emojis.remove(&name);
+    while over()? {
+        let oldest = {
+            let state = STATE.lock().map_err(|err| err.to_string())?;
+            oldest_entry(&state.emojis, &pinned)
+        };
+        let Some((name, id)) = oldest else {
+            return Ok(());
+        };
+        // 404: emoji Portal'dan elle silinmiş; kayıt düşer, yoksa her silme aynı emojide takılırdı.
+        match http.delete_application_emoji(id).await {
+            Err(err) if !crate::converters::tracking::is_not_found(&err) => {
+                return Err(err.to_string());
+            }
+            _ => {}
+        }
+        STATE
+            .lock()
+            .map_err(|err| err.to_string())?
+            .emojis
+            .remove(&name);
     }
     Ok(())
 }

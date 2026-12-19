@@ -46,6 +46,8 @@ pub enum Phase {
     Fetch,
     Media,
     Render,
+    /// İlk paylaşımda avatar emojisinin beklendiği süre.
+    AvatarWait,
     WebhookWait,
     WebhookResolve,
     WebhookSend,
