@@ -31,8 +31,6 @@ use crate::converters::parser;
 use crate::store;
 use crate::web::WebState;
 
-/// `MCP_TOKEN` için üst sınır (`ADMIN_TOKEN` ile aynı politika).
-const MAX_TOKEN_LEN: usize = crate::utils::MAX_SECRET_LEN;
 /// Modern (oturumsuz) MCP revizyonu.
 const MODERN_VERSION: &str = "2026-07-28";
 /// Kabul edilen eski revizyonlar (`initialize` akışı).
@@ -53,7 +51,7 @@ pub struct Auth {
 
 impl Auth {
     pub fn new(token: String) -> Result<Arc<Self>, &'static str> {
-        if !(32..=MAX_TOKEN_LEN).contains(&token.len()) || token.trim() != token {
+        if !crate::utils::valid_secret(&token) {
             return Err(
                 "MCP_TOKEN en az 32, en fazla 512 karakter olmalı ve baş/son boşluk içermemeli",
             );
@@ -1023,7 +1021,7 @@ mod tests {
         assert!(Auth::new("a".repeat(31)).is_err());
         assert!(Auth::new(format!(" {} ", "a".repeat(32))).is_err());
         assert!(Auth::new("a".repeat(32)).is_ok());
-        assert!(Auth::new("a".repeat(MAX_TOKEN_LEN + 1)).is_err());
+        assert!(Auth::new("a".repeat(crate::utils::MAX_SECRET_LEN + 1)).is_err());
     }
 
     #[test]

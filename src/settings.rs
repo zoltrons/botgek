@@ -903,12 +903,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
-    let name: String = random.iter().fold(String::new(), |mut name, b| {
-        let _ = std::fmt::Write::write_fmt(&mut name, format_args!("{b:02x}"));
-        name
-    });
+    let name = crate::utils::random_hex(16).map_err(std::io::Error::other)?;
     let temp = parent.join(format!(".botgek-settings-{name}.tmp"));
     let written = (|| {
         let mut options = fs::OpenOptions::new();

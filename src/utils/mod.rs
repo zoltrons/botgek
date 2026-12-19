@@ -11,6 +11,24 @@ pub const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 /// Gizli değerlerin (`ADMIN_TOKEN`, `MCP_TOKEN`) en büyük uzunluğu.
 pub const MAX_SECRET_LEN: usize = 512;
 
+/// Yönetici/MCP tokenı kuralı: 32–512 karakter, baş/son boşluk yok.
+pub fn valid_secret(token: &str) -> bool {
+    (32..=MAX_SECRET_LEN).contains(&token.len()) && token.trim() == token
+}
+
+/// `bytes` rastgele bayttan küçük harfli onaltılık dize (işletim sistemi rastgeleliği).
+pub fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
+    use std::fmt::Write as _;
+    let mut random = vec![0u8; bytes];
+    getrandom::fill(&mut random)?;
+    Ok(random
+        .iter()
+        .fold(String::with_capacity(bytes * 2), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        }))
+}
+
 /// `secret` ile `candidate`'i hem içerikten hem uzunluktan bağımsız sabit sürede karşılaştırır.
 ///
 /// 512 bayta kadar olan değerler sabit boyutlu tamponda karşılaştırılarak uzunluk sızıntısı önlenir;

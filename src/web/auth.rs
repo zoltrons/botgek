@@ -7,7 +7,6 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
-use std::fmt::Write as _;
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -19,7 +18,6 @@ use tokio::sync::Mutex;
 const SESSION_TTL: Duration = Duration::from_secs(8 * 3600);
 const COOKIE: &str = "botgek_session";
 const MAX_SESSIONS: usize = 64;
-const MAX_TOKEN_LEN: usize = crate::utils::MAX_SECRET_LEN;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const FAILURES_PER_WINDOW: u32 = 20;
 /// Bounds the per-address failure table so many sources cannot grow it without limit.
@@ -42,7 +40,7 @@ impl Auth {
         secure: bool,
         trusted_proxies: Option<Vec<IpAddr>>,
     ) -> Result<Arc<Self>, &'static str> {
-        if !(32..=MAX_TOKEN_LEN).contains(&token.len()) || token.trim() != token {
+        if !crate::utils::valid_secret(&token) {
             return Err(
                 "ADMIN_TOKEN must contain 32–512 characters without surrounding whitespace",
             );
@@ -216,14 +214,9 @@ pub async fn login(
         auth.record_failure(ip).await;
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let mut random = [0u8; 32];
-    if getrandom::fill(&mut random).is_err() {
+    let Ok(session) = crate::utils::random_hex(32) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    let session = random.iter().fold(String::with_capacity(64), |mut hex, b| {
-        let _ = write!(hex, "{b:02x}");
-        hex
-    });
+    };
     let mut sessions = auth.sessions.lock().await;
     sessions.retain(|_, created| created.elapsed() < SESSION_TTL);
     if let Some(previous) = session_cookie(&headers) {
@@ -312,7 +305,7 @@ mod tests {
         assert!(!auth.token_matches(&"a".repeat(31)));
         assert!(!auth.token_matches(&"a".repeat(33)));
         assert!(!auth.token_matches(&format!("{}b", "a".repeat(31))));
-        assert!(!auth.token_matches(&"a".repeat(MAX_TOKEN_LEN * 2)));
+        assert!(!auth.token_matches(&"a".repeat(crate::utils::MAX_SECRET_LEN * 2)));
         assert!(!auth.token_matches(""));
     }
 
