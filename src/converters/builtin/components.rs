@@ -11,6 +11,8 @@ pub const THUMBNAIL: u64 = 11;
 pub const MEDIA_GALLERY: u64 = 12;
 pub const SEPARATOR: u64 = 14;
 pub const CONTAINER: u64 = 17;
+pub const OVERFLOW_MENU: u64 = 25;
+pub const MENU_ITEM: u64 = 26;
 
 /// Bağlantı butonu stili.
 pub const STYLE_LINK: u64 = 5;
@@ -56,6 +58,21 @@ pub fn section(components: Vec<Value>, accessory: Value) -> Value {
 
 pub fn thumbnail(url: &str, description: &str) -> Value {
     json!({ "type": THUMBNAIL, "media": { "url": url }, "description": description })
+}
+
+/// "⋯" menüsü; öğeler `(etiket, url, emoji)` bağlantılarıdır (en fazla 8, tıklaması bota gelmez).
+pub fn overflow_links(items: Vec<(&str, &str, Option<Value>)>) -> Value {
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|(label, url, emoji)| {
+            let mut item = json!({ "type": MENU_ITEM, "style": 3, "label": label, "url": url });
+            if let Some(emoji) = emoji {
+                item["emoji"] = emoji;
+            }
+            item
+        })
+        .collect();
+    json!({ "type": OVERFLOW_MENU, "groups": [{ "components": items }] })
 }
 
 /// `spacing`: 1 küçük, 2 büyük boşluk.

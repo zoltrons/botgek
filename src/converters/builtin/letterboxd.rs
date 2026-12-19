@@ -1309,11 +1309,19 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     if let Some(trailer) = &film.trailer {
         buttons.push(link_button("Fragman", trailer, Some(EMOJI_PLAY)));
     }
-    if let Some(imdb) = &film.imdb {
-        buttons.push(link_button("IMDb", imdb, None));
-    }
-    if let Some(tmdb) = &film.tmdb {
-        buttons.push(link_button("TMDB", tmdb, None));
+    let external: Vec<(&str, &str, Option<Value>)> = [("IMDb", &film.imdb), ("TMDB", &film.tmdb)]
+        .into_iter()
+        .filter_map(|(label, url)| Some((label, url.as_deref()?, None)))
+        .collect();
+    // Üçten fazla buton kalabalık: dış veritabanı bağlantıları "⋯" menüsüne girer.
+    if buttons.len() + external.len() > 3 && external.len() > 1 {
+        buttons.push(components::overflow_links(external));
+    } else {
+        buttons.extend(
+            external
+                .into_iter()
+                .map(|(label, url, _)| link_button(label, url, None)),
+        );
     }
     components.push(separator(true, 1));
     components.push(row(buttons));
@@ -2274,12 +2282,26 @@ mod tests {
     }
 
     /// Butonların ikon adları (ikonsuz buton boş ad döner).
-    fn button_icons(card: &CustomCard) -> Vec<String> {
+    /// Satırdaki butonlar ve "⋯" menüsünün öğeleri, göründükleri sırayla.
+    fn row_items(card: &CustomCard) -> Vec<Value> {
         card.components
             .iter()
             .chain(&card.buttons)
             .filter(|component| component["type"] == components::ACTION_ROW)
             .flat_map(|row| row["components"].as_array().cloned().unwrap_or_default())
+            .flat_map(|item| match item["type"].as_u64() {
+                Some(components::OVERFLOW_MENU) => item["groups"][0]["components"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => vec![item],
+            })
+            .collect()
+    }
+
+    fn button_icons(card: &CustomCard) -> Vec<String> {
+        row_items(card)
+            .into_iter()
             .map(|button| {
                 button["emoji"]["name"]
                     .as_str()
@@ -2290,11 +2312,8 @@ mod tests {
     }
 
     fn buttons(card: &CustomCard) -> Vec<(String, String)> {
-        card.components
-            .iter()
-            .chain(&card.buttons)
-            .filter(|component| component["type"] == components::ACTION_ROW)
-            .flat_map(|row| row["components"].as_array().cloned().unwrap_or_default())
+        row_items(card)
+            .into_iter()
             .map(|button| {
                 (
                     button["label"].as_str().unwrap_or_default().to_string(),
@@ -2626,6 +2645,12 @@ mod tests {
         );
         let labels: Vec<String> = buttons(&card).into_iter().map(|(label, _)| label).collect();
         assert_eq!(labels, vec!["Letterboxd", "Fragman", "IMDb", "TMDB"]);
+        let row = card.components.last().unwrap();
+        assert_eq!(
+            row["components"][2]["type"],
+            components::OVERFLOW_MENU,
+            "IMDb ve TMDB dördüncü buton yerine ⋯ menüsünde"
+        );
         // IMDb ve TMDB logoları Letterboxd sprite'ında yok: yalnızca yazı.
         assert_eq!(button_icons(&card), vec!["letterboxd", "lb_play", "", ""]);
     }
