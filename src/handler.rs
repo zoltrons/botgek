@@ -218,19 +218,13 @@ impl EventHandler for Handler {
             }
             let mut bot_settings = current_settings.clone();
             bot_settings.engine.impersonate_user = false;
-            let _ = converters::enqueue_message(
-                &ctx,
-                &msg,
-                &self.http_client,
-                &self.config,
-                &bot_settings,
-            )
-            .await;
+            converters::enqueue_message(&ctx, &msg, &self.http_client, &self.config, &bot_settings)
+                .await;
             return;
         }
 
         // 1. Sosyal Medya Link Dönüştürme Kontrolü
-        let _conversion_accepted = converters::enqueue_message(
+        converters::enqueue_message(
             &ctx,
             &msg,
             &self.http_client,

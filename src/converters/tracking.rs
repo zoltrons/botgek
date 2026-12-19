@@ -174,7 +174,7 @@ pub async fn source_edited(
             .read()
             .await
             .get_message_settings(message.guild_id, message.channel_id, parent_id);
-    let _ = super::enqueue_message(ctx, &message, client, config, &message_settings).await;
+    super::enqueue_message(ctx, &message, client, config, &message_settings).await;
 }
 
 /// Mesaj [`EDIT_WINDOW`]'dan eskiyse `true`.

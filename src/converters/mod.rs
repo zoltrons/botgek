@@ -181,7 +181,7 @@ fn conversion_sender() -> &'static Sender<ConversionJob> {
 
 /// Kullanıcının mesajındaki desteklenen sosyal medya linkini kuyruğa alır.
 ///
-/// Kuyruk doluysa `false` döner. Bu, ölçülebilir backpressure davranışıdır: özgün mesaj
+/// Kuyruk doluysa iş düşürülür ve metriklenir (ölçülebilir backpressure): özgün mesaj
 /// korunur ve çağıran taraf AI akışına devam edebilir. Link/module/rol kontrolleri kuyruğa
 /// girmeden önce yapılır; böylece yetkisiz işler kapasite tüketmez.
 pub async fn enqueue_message(
@@ -190,9 +190,9 @@ pub async fn enqueue_message(
     client: &reqwest::Client,
     config: &Config,
     settings: &GuildSettings,
-) -> bool {
+) {
     let Some(job) = prepare_job(ctx, msg, client, config, settings).await else {
-        return true;
+        return;
     };
 
     // Hızlı yol: boş işçi yuvası varsa `mpsc` kanalı ve tüketici uyanma sıçraması atlanır.
@@ -200,36 +200,25 @@ pub async fn enqueue_message(
         crate::telemetry::CONVERSION_QUEUE_ENQUEUED
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         spawn_job(job, permit);
-        return true;
+        return;
     }
 
     crate::telemetry::CONVERSION_QUEUE_DEPTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    match conversion_sender().try_send(job) {
-        Ok(()) => {
-            crate::telemetry::CONVERSION_QUEUE_ENQUEUED
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            true
-        }
-        Err(TrySendError::Full(_job)) => {
-            crate::telemetry::CONVERSION_QUEUE_DEPTH
-                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-            crate::telemetry::CONVERSION_QUEUE_SATURATED
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            crate::telemetry::OVERLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            warn!(
-                capacity = CONVERSION_QUEUE_CAPACITY,
-                "Conversion queue capacity reached; original message preserved"
-            );
-            false
-        }
-        Err(TrySendError::Closed(_job)) => {
-            crate::telemetry::CONVERSION_QUEUE_DEPTH
-                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-            crate::telemetry::CONVERSION_QUEUE_SATURATED
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            crate::telemetry::OVERLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Err(err) = conversion_sender().try_send(job) else {
+        crate::telemetry::CONVERSION_QUEUE_ENQUEUED
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return;
+    };
+    crate::telemetry::CONVERSION_QUEUE_DEPTH.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    crate::telemetry::CONVERSION_QUEUE_SATURATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::telemetry::OVERLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match err {
+        TrySendError::Full(_) => warn!(
+            capacity = CONVERSION_QUEUE_CAPACITY,
+            "Conversion queue capacity reached; original message preserved"
+        ),
+        TrySendError::Closed(_) => {
             error!("Conversion queue worker stopped; original message preserved");
-            false
         }
     }
 }
