@@ -499,7 +499,7 @@ async fn call_tool(state: &WebState, name: &str, args: &Value) -> Result<Value, 
         }
         "settings_patch" => tool_settings_patch(state, args).await,
         "discord_overview" => Ok(discord_overview(state)),
-        "db_stats" => Ok(db_stats()),
+        "db_stats" => Ok(db_stats().await),
         "db_query" => {
             let sql = string_arg(args, "sql")?;
             let limit = integer_arg(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
@@ -513,6 +513,8 @@ async fn call_tool(state: &WebState, name: &str, args: &Value) -> Result<Value, 
 }
 
 async fn tool_bot_status(state: &WebState) -> Value {
+    // Ayar kilidi alınmadan önce: SQLite turu kilidi tutmasın.
+    let database = db_summary().await;
     let settings = state.settings.read().await;
     json!({
         "version": {
@@ -532,14 +534,7 @@ async fn tool_bot_status(state: &WebState) -> Value {
         "discord": {
             "ready": crate::telemetry::DISCORD_READY.load(std::sync::atomic::Ordering::Relaxed)
         },
-        "database": {
-            "healthy": store::healthy(),
-            "path": store::path(),
-            "records": store::record_count(),
-            "bytes": store::file_bytes(),
-            "files": store::file_sizes(),
-            "max_records": store::MAX_RECORDS
-        },
+        "database": database,
         "process": crate::telemetry::process_snapshot(),
         "gateway": crate::telemetry::gateway_snapshot(),
         "settings": {
@@ -658,16 +653,26 @@ fn discord_overview(state: &WebState) -> Value {
     json!({"guilds": guilds, "guild_count": guilds.len()})
 }
 
-fn db_stats() -> Value {
-    json!({
-        "healthy": store::healthy(),
-        "path": store::path(),
-        "records": store::record_count(),
-        "bytes": store::file_bytes(),
-        "files": store::file_sizes(),
-        "max_records": store::MAX_RECORDS,
-        "note": "SQLite WAL; kayıtlar mesaj → paylaşan kullanıcı eşlemesidir."
+/// Veritabanı özeti. SQLite çağrıları async işçide değil `store::blocking`'te koşar
+/// (`/api/ready` ile aynı yol): sürmekte olan bir `db_query` işçiyi bekletmez.
+async fn db_summary() -> Value {
+    store::blocking(|| {
+        json!({
+            "healthy": store::healthy(),
+            "path": store::path(),
+            "records": store::record_count(),
+            "bytes": store::file_bytes(),
+            "files": store::file_sizes(),
+            "max_records": store::MAX_RECORDS
+        })
     })
+    .await
+}
+
+async fn db_stats() -> Value {
+    let mut stats = db_summary().await;
+    stats["note"] = json!("SQLite WAL; kayıtlar mesaj → paylaşan kullanıcı eşlemesidir.");
+    stats
 }
 
 /// `bot_diagnostics` bölüm filtresi: anlık görüntünün üst düzey anahtarlarından biri.

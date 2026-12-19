@@ -1590,6 +1590,8 @@ mod tests {
             .expect("metin içeriği");
         assert!(text.contains("\"semver\""), "{text}");
         assert!(text.contains(crate::version::SEMVER), "{text}");
+        // Veritabanı özeti `store::blocking` içinde toplanır; işçi düşerse alan `null` olurdu.
+        assert!(text.contains("\"max_records\""), "{text}");
 
         check_mcp_protocol(&http, &base, TOKEN).await;
         // Ayarlar MCP üzerinden değiştirilebilir: aynı normalizasyon ve diske yazma.
