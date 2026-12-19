@@ -24,7 +24,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tracing::debug;
 
-use super::components::{self, row, separator, text, thumbnail};
+use super::components::{self, expandable, row, separator, text, thumbnail};
 use super::render::{escape_markdown, format_count};
 use super::v2::COMPONENTS_V2_FLAG;
 use super::{Author, BuiltinPost, CustomCard, REQUEST_TIMEOUT, USER_AGENT, unescape_html};
@@ -128,15 +128,17 @@ static LETTERBOXD_USER_AGENT: LazyLock<String> = LazyLock::new(|| {
     format!("Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com) {USER_AGENT}")
 });
 
-/// Kartta gösterilen açıklama ve inceleme metni sınırları.
-const SYNOPSIS_LIMIT: usize = 600;
-const REVIEW_LIMIT: usize = 1_500;
+/// Kartta gösterilen açıklama ve inceleme metni sınırları; `PREVIEW_CHARS`'tan sonrası
+/// "Devamını göster" bölümünde kapalı durur.
+const SYNOPSIS_LIMIT: usize = 1_500;
+const REVIEW_LIMIT: usize = 2_500;
+const PREVIEW_CHARS: usize = 500;
 /// Gizli metin kapalıyken kara şeritten ibarettir; kısa tutulur.
 const SPOILER_LIMIT: usize = 280;
 /// Son etkinlikte uzun film adı kısaltılır: yıldızlar ve ikonlarla tek satırda kalsın.
 const ACTIVITY_TITLE_LIMIT: usize = 36;
 /// Profil bio'su ve listeleri için kart sınırları.
-const BIO_LIMIT: usize = 800;
+const BIO_LIMIT: usize = 1_200;
 const MAX_CAST: usize = 3;
 const MAX_GENRES: usize = 4;
 const MAX_FAVORITES: usize = 4;
@@ -1294,7 +1296,7 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
         &format!("{} posteri", film.title),
     ));
     if let Some(synopsis) = &film.synopsis {
-        components.push(text(bounded(synopsis, SYNOPSIS_LIMIT)));
+        components.extend(expandable(bounded(synopsis, SYNOPSIS_LIMIT), PREVIEW_CHARS));
     }
 
     let mut buttons = Vec::new();
@@ -1370,7 +1372,7 @@ fn review_card(review: &Review) -> CustomCard {
         components.push(separator(true, 1));
     }
     if let Some(body) = review_body(review) {
-        components.push(text(body));
+        components.extend(expandable(body, PREVIEW_CHARS));
     }
     if let Some(likes) = likes_line(review) {
         components.push(text(likes));
@@ -1623,7 +1625,7 @@ fn profile_card(profile: &Profile) -> CustomCard {
     )];
 
     if let Some(bio) = &profile.bio {
-        components.push(text(bounded(bio, BIO_LIMIT)));
+        components.extend(expandable(bounded(bio, BIO_LIMIT), PREVIEW_CHARS));
     }
     if !profile.favorites.is_empty() {
         let favorites = profile

@@ -10,7 +10,10 @@ use regex::Regex;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::components::{action_button, link_button, row, section, separator, text, thumbnail};
+use super::components::{
+    action_button, collapsible, link_button, row, section, separator, split_preview, text,
+    thumbnail,
+};
 use super::pager::paginate;
 use super::{Author, BuiltinPost, CustomCard, render::escape_markdown, unescape_html};
 use crate::converters::parser::{ParsedPost, Platform};
@@ -602,8 +605,26 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
         None => text(header),
     };
 
-    let (body, row) = body_components(article, host, code, View::Collapsed);
-    let components = vec![head, separator(true, 1), body, row];
+    let mut components = vec![head, separator(true, 1)];
+    // Tek sayfaya sığan makalenin devamı kapalı bölümde durur; sayfa düğmeleri gerekmez.
+    if article.text.chars().count() <= PAGE_CHARS {
+        let open = row(vec![link_button(
+            "Makaleyi aç",
+            &share_url(host, code),
+            None,
+        )]);
+        match split_preview(&article.text, PREVIEW_CHARS) {
+            Some((first, rest)) => components.extend([
+                text(first),
+                collapsible("Devamını göster", vec![text(rest)]),
+            ]),
+            None => components.push(text(article.text.as_str())),
+        }
+        components.push(open);
+    } else {
+        let (body, row) = body_components(article, host, code, View::Collapsed);
+        components.extend([body, row]);
+    }
     CustomCard {
         files: Vec::new(),
         embed: None,
@@ -765,6 +786,28 @@ mod tests {
         let (_, last) = body_components(&article, host, CODE, View::Page(99));
         assert_eq!(last["components"][1]["label"], "3/3");
         assert_eq!(last["components"][2]["disabled"], true);
+    }
+
+    #[test]
+    fn one_page_article_hides_its_rest_in_a_collapsible() {
+        let text = "kelime ".repeat(400); // 2800 karakter: tek sayfaya sığar
+        let article = parse_article(&page(&format!("<p>{text}</p>"))).unwrap();
+        let card = build_card(&article, "miniflux.example.com", CODE);
+        let first = card.components[2]["content"].as_str().unwrap();
+        assert!(first.chars().count() <= PREVIEW_CHARS);
+        let more = &card.components[3];
+        assert_eq!(more["type"], super::super::components::COLLAPSIBLE);
+        let rest = more["items"][0]["components"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            first.chars().count() + rest.chars().count() + 1,
+            article.text.chars().count()
+        );
+        // Sayfa düğmesi yok, yalnızca makale bağlantısı.
+        let buttons = card.components[4]["components"].as_array().unwrap();
+        assert_eq!(buttons.len(), 1);
+        assert_eq!(buttons[0]["label"], "Makaleyi aç");
     }
 
     #[test]

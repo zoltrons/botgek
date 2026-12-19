@@ -486,21 +486,16 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         quote_shown,
         quote_note,
     } = append_quote(card, &mut children, hidden);
-    let mut read_more = None;
+    let mut after_body = None;
     if reddit_body {
         // Kullanıcı notu, alıntı ve önizleme de aynı 4000 karakterlik sınıra sayılır. Sınır aşılırsa
         // en uzun metin düğmesiz kesilirdi (not geri gelmez); gövde kalan yere sığacak kadar kısalır.
         let used = card.user_comment.map_or(0, |c| c.trim().chars().count())
             + total_text_chars(&[], &children)
             + body.iter().map(|part| part.chars().count()).sum::<usize>();
-        let limit = REDDIT_BODY_LIMIT
-            .min(CUMULATIVE_TEXT_LIMIT.saturating_sub(used + REDDIT_FOOTER_RESERVE))
-            .max(REDDIT_BODY_MIN);
-        if post_text.chars().count() > limit {
-            read_more = pager::read_more_row(card.post, hidden);
-        }
-        let link = read_more.is_none().then_some(card.post.url.as_str());
-        body.insert(body_index, clamp_body(post_text, limit, link));
+        let (shown, after) = reddit_body_parts(card.post, used, hidden);
+        body.insert(body_index, shown);
+        after_body = after;
     }
     if !body.is_empty() {
         // Reddit başlığı bir başlık satırıdır; altındaki metinle arasına boş satır gerekmez.
@@ -514,11 +509,11 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         if !wrapped.is_empty() {
             children.insert(body_pos, text(wrapped));
             quote_start += 1;
-            if let Some(row) = read_more {
+            if let Some(row) = after_body {
                 children.insert(body_pos + 1, row);
                 quote_start += 1;
             }
-        } else if let Some(row) = read_more {
+        } else if let Some(row) = after_body {
             children.insert(body_pos, row);
             quote_start += 1;
         }
@@ -774,6 +769,39 @@ fn escape_block_markers(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// Reddit gövdesinin görünen kısmı ve altına gelen bileşen. `used`: kartın geri kalanının metni.
+///
+/// Açık kartta devamı kapalı bölümde durur, kart kısa kalır; tüm metin bütçesi kullanılır. Bütçeye
+/// de sığmayan gövdenin "Devamını oku" düğmesi bölümün sonundadır. Gizli kartta bölüm yoktur.
+fn reddit_body_parts(post: &BuiltinPost, used: usize, hidden: bool) -> (String, Option<Value>) {
+    let text_body = post.text.trim();
+    let budget = CUMULATIVE_TEXT_LIMIT.saturating_sub(used + REDDIT_FOOTER_RESERVE);
+    let limit = if hidden {
+        REDDIT_BODY_LIMIT.min(budget)
+    } else {
+        budget
+    }
+    .max(REDDIT_BODY_MIN);
+    let mut read_more = None;
+    if text_body.chars().count() > limit {
+        read_more = pager::read_more_row(post, hidden);
+    }
+    let link = read_more.is_none().then_some(post.url.as_str());
+    let shown = clamp_body(text_body, limit, link);
+    match components::split_preview(&shown, REDDIT_PREVIEW_CHARS).filter(|_| !hidden) {
+        Some((head, tail)) => {
+            let mut inside = vec![text(tail)];
+            inside.extend(read_more);
+            let more = components::collapsible("Devamını göster", inside);
+            (head.to_string(), Some(more))
+        }
+        None => (shown, read_more),
+    }
+}
+
+/// Açık kartta gövdenin ilk bu kadar karakteri görünür; devamı açılır bölümdedir.
+const REDDIT_PREVIEW_CHARS: usize = 600;
 
 /// Uzun gövdeyi kısaltır; devamı kartın altındaki düğmeyle Discord'da okunur, düğme kurulamazsa
 /// sona `Devamını oku` bağlantısı (`url`) eklenir. Mümkünse paragraf sonunda kesilir.
@@ -1950,11 +1978,9 @@ mod tests {
             vec![note.trim().to_string()],
             "not kesilmemeli"
         );
-        let has_button = components(&payload).iter().any(|c| {
-            c["components"][0]["custom_id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with(pager::TEXT_CUSTOM_ID_PREFIX))
-        });
+        let has_button = payload
+            .to_string()
+            .contains(&format!("\"custom_id\":\"{}", pager::TEXT_CUSTOM_ID_PREFIX));
         assert!(has_button, "kısalan gövdenin devamı okunabilmeli");
     }
 
@@ -1988,7 +2014,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            children[at + 1]["components"][0]["custom_id"],
+            more_button(&children[at + 1])["custom_id"],
             "rtext:0:a:comments/abc/_/def",
             "kısalan yanıtın devamı okunabilmeli"
         );
@@ -2701,23 +2727,35 @@ mod tests {
             "https://www.reddit.com/r/rust/comments/abc/x/",
             Author::new("u/a", "a"),
         );
-        post.text = format!("> alıntı\n\n{}", "uzun ".repeat(700));
+        // Açık kartta tüm metin bütçesi kullanılır; bütçeyi aşan gövde kesilir ve düğme alır.
+        post.text = format!("> alıntı\n\n{}", "uzun ".repeat(900));
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let body = texts(&payload)[1].clone();
         assert!(body.starts_with("> alıntı"), "{body}");
-        assert!(body.ends_with('…') && !body.contains("]("), "{body}");
-        assert!(body.chars().count() < REDDIT_BODY_LIMIT + 80);
-        // Devamı Reddit'e gitmeden okunur: gövdenin hemen altında düğme durur.
+        assert!(body.chars().count() <= REDDIT_PREVIEW_CHARS, "{body}");
+        // Devamı Reddit'e gitmeden okunur: gövdenin altındaki açılır bölümde, sonunda düğmeyle.
         let children = components(&payload);
         let at = children
             .iter()
             .position(|c| c["content"].as_str() == Some(body.as_str()))
             .unwrap();
-        let button = &children[at + 1]["components"][0];
+        let more = &children[at + 1];
+        assert_eq!(more["type"], components::COLLAPSIBLE);
+        let tail = more["items"][0]["components"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(tail.ends_with('…') && !tail.contains("]("), "{tail}");
+        let button = more_button(more);
         assert_eq!(button["label"], "Devamını oku");
         assert_eq!(button["custom_id"], "rtext:0:a:comments/abc");
+    }
+
+    /// Açılır bölümün sonundaki "Devamını oku" düğmesi.
+    fn more_button(collapsible: &Value) -> &Value {
+        let inside = collapsible["items"][0]["components"].as_array().unwrap();
+        &inside.last().unwrap()["components"][0]
     }
 
     #[test]
