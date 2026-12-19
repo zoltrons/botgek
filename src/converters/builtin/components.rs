@@ -72,38 +72,37 @@ pub fn collapsible(label: &str, components: Vec<Value>) -> Value {
     with(json!({ "type": COLLAPSIBLE }), "items", json!([item]))
 }
 
-/// "⋯" menüsü; öğeler `(etiket, url, emoji)` bağlantılarıdır (en fazla 8, tıklaması bota gelmez).
-pub fn overflow_links(items: Vec<(&str, &str, Option<Value>)>) -> Value {
+/// "⋯" menüsü; öğeler `(etiket, url)` bağlantılarıdır (en fazla 8, tıklaması bota gelmez).
+pub fn overflow_links(items: Vec<(&str, &str)>) -> Value {
     let items: Vec<Value> = items
         .into_iter()
-        .map(|(label, url, emoji)| {
-            let mut item = json!({ "type": MENU_ITEM, "style": 3, "label": label, "url": url });
-            if let Some(emoji) = emoji {
-                item["emoji"] = emoji;
-            }
-            item
-        })
+        .map(|(label, url)| json!({ "type": MENU_ITEM, "style": 3, "label": label, "url": url }))
         .collect();
     json!({ "type": OVERFLOW_MENU, "groups": [{ "components": items }] })
 }
 
 /// Uzun metni görünen baş ve açılır bölümdeki kuyruk olarak ikiye böler; baş en fazla `chars`
-/// karakterdir. Paragraf sonunda, olmazsa cümle ya da kelime sonunda bölünür. Kısa metin (en
-/// az `chars`'ın yarısı kadar kuyruk kalmıyorsa) bölünmez.
+/// karakterdir. Paragraf sonunda, olmazsa cümle ya da kelime sonunda bölünür; açık kalan bir
+/// `**kalın**` ya da `[link](…)` ortadan bölünmez. Kısa metin (en az `chars`'ın yarısı kadar
+/// kuyruk kalmıyorsa) bölünmez.
 pub fn split_preview(text: &str, chars: usize) -> Option<(&str, &str)> {
     if text.chars().count() <= chars + chars / 2 {
         return None;
     }
     let window = text.char_indices().nth(chars)?.0;
     let head = &text[..window];
-    let at = [
-        head.rfind("\n\n"),
-        head.rfind(". ").map(|i| i + 1),
-        head.rfind(' '),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|&i| i > window / 3)?;
+    let safe = |&i: &usize| {
+        let before = &text[..i];
+        i > window / 3
+            && before.matches("**").count().is_multiple_of(2)
+            && before.matches('[').count() <= before.matches(']').count()
+    };
+    let at = head
+        .rmatch_indices("\n\n")
+        .map(|(i, _)| i)
+        .find(safe)
+        .or_else(|| head.rmatch_indices(". ").map(|(i, _)| i + 1).find(safe))
+        .or_else(|| head.rmatch_indices(' ').map(|(i, _)| i).find(safe))?;
     let (head, tail) = (text[..at].trim_end(), text[at..].trim_start());
     (!tail.is_empty()).then_some((head, tail))
 }
@@ -152,6 +151,24 @@ mod tests {
         let (head, tail) = split_preview(&text, 600).unwrap();
         assert_eq!(head, first.trim_end());
         assert!(tail.starts_with("ikinci"));
+        // Kalın yazı ya da link ortadan bölünmez: bölme noktası öncesine kayar.
+        let bold = format!(
+            "{}**{}**{}",
+            "a ".repeat(280),
+            "kalın ".repeat(20),
+            " b".repeat(300)
+        );
+        let (bold_head, bold_tail) = split_preview(&bold, 600).unwrap();
+        assert_eq!(bold_head.matches("**").count(), 0, "{bold_head}");
+        assert!(bold_tail.starts_with("**kalın"), "{bold_tail}");
+        let link = format!(
+            "{}[uzun link adı {}](https://x.y){}",
+            "a ".repeat(280),
+            "z ".repeat(30),
+            " b".repeat(300)
+        );
+        let (link_head, _) = split_preview(&link, 600).unwrap();
+        assert!(!link_head.contains('['), "{link_head}");
         let parts = expandable(text.clone(), 600);
         assert_eq!(parts[1]["type"], COLLAPSIBLE);
         assert_eq!(parts[1]["items"][0]["components"][0]["content"], tail);

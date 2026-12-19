@@ -132,6 +132,8 @@ static LETTERBOXD_USER_AGENT: LazyLock<String> = LazyLock::new(|| {
 /// "Devamını göster" bölümünde kapalı durur.
 const SYNOPSIS_LIMIT: usize = 1_500;
 const REVIEW_LIMIT: usize = 2_500;
+/// Takip akışının embed'inde açılır bölüm yoktur; inceleme daha kısa tutulur.
+const EMBED_REVIEW_LIMIT: usize = 1_500;
 const PREVIEW_CHARS: usize = 500;
 /// Gizli metin kapalıyken kara şeritten ibarettir; kısa tutulur.
 const SPOILER_LIMIT: usize = 280;
@@ -1311,9 +1313,9 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     if let Some(trailer) = &film.trailer {
         buttons.push(link_button("Fragman", trailer, Some(EMOJI_PLAY)));
     }
-    let external: Vec<(&str, &str, Option<Value>)> = [("IMDb", &film.imdb), ("TMDB", &film.tmdb)]
+    let external: Vec<(&str, &str)> = [("IMDb", &film.imdb), ("TMDB", &film.tmdb)]
         .into_iter()
-        .filter_map(|(label, url)| Some((label, url.as_deref()?, None)))
+        .filter_map(|(label, url)| Some((label, url.as_deref()?)))
         .collect();
     // Üçten fazla buton kalabalık: dış veritabanı bağlantıları "⋯" menüsüne girer.
     if buttons.len() + external.len() > 3 && external.len() > 1 {
@@ -1322,7 +1324,7 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
         buttons.extend(
             external
                 .into_iter()
-                .map(|(label, url, _)| link_button(label, url, None)),
+                .map(|(label, url)| link_button(label, url, None)),
         );
     }
     components.push(separator(true, 1));
@@ -1371,7 +1373,7 @@ fn review_card(review: &Review) -> CustomCard {
     if review.body.is_some() {
         components.push(separator(true, 1));
     }
-    if let Some(body) = review_body(review) {
+    if let Some(body) = review_body(review, REVIEW_LIMIT) {
         components.extend(expandable(body, PREVIEW_CHARS));
     }
     if let Some(likes) = likes_line(review) {
@@ -1408,7 +1410,7 @@ fn verdict_line(review: &Review) -> Option<String> {
 }
 
 /// İnceleme metni: spoiler gizli ve kısa, değilse paragraflar korunarak sınırlı.
-fn review_body(review: &Review) -> Option<String> {
+fn review_body(review: &Review, limit: usize) -> Option<String> {
     match review.body.as_deref() {
         Some(body) if review.spoiler => {
             let (body, cut) = spoiler_body(body);
@@ -1427,7 +1429,7 @@ fn review_body(review: &Review) -> Option<String> {
             }
         }
         Some(body) => {
-            let body = bounded(body, REVIEW_LIMIT);
+            let body = bounded(body, limit);
             (!body.is_empty()).then_some(body)
         }
         None => None,
@@ -1478,11 +1480,14 @@ fn review_embed_message(review: &Review) -> Value {
     if let Some(year) = &review.film_year {
         title.push_str(&format!(" ({year})"));
     }
-    let description = [verdict_line(review), review_body(review)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let description = [
+        verdict_line(review),
+        review_body(review, EMBED_REVIEW_LIMIT),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n\n");
     let mut embed = json!({
         "author": author,
         "title": truncate_chars(&title, 256),
