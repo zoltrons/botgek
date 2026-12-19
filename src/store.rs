@@ -721,8 +721,6 @@ impl Db {
     }
 }
 
-/// Kart kaydı (mesaj → paylaşan kullanıcı) yazar. Her yazmada hafif bir sayaç artar;
-/// sayaç eşiğe gelince en eski kayıtlar budanır.
 /// Hazırlanan ifadenin salt okunur olduğunu doğrular ve en fazla `limit` satırı JSON'a çevirir.
 fn run_readonly(
     connection: &Connection,
@@ -760,6 +758,8 @@ fn run_readonly(
     })
 }
 
+/// Kart kaydı (mesaj → paylaşan kullanıcı) yazar. Her yazmada hafif bir sayaç artar;
+/// sayaç eşiğe gelince en eski kayıtlar budanır.
 pub fn remember_card(
     message_id: MessageId,
     channel_id: ChannelId,
@@ -770,7 +770,11 @@ pub fn remember_card(
         return;
     };
     db.remember_with_source(message_id, channel_id, author_id, None, Some(source_url));
+    count_write(db);
+}
 
+/// Yazma sayacını artırır; [`PRUNE_EVERY`] yazmada bir en eski kayıtları budar.
+fn count_write(db: &Db) {
     if WRITES.fetch_add(1, Ordering::Relaxed) + 1 >= PRUNE_EVERY {
         WRITES.store(0, Ordering::Relaxed);
         prune_db(db);
@@ -795,11 +799,7 @@ pub fn remember_card_for_source(
         Some(source_id),
         Some(source_url),
     );
-
-    if WRITES.fetch_add(1, Ordering::Relaxed) + 1 >= PRUNE_EVERY {
-        WRITES.store(0, Ordering::Relaxed);
-        prune_db(db);
-    }
+    count_write(db);
 }
 
 /// Bu kaynak mesajdan üretilmiş kart (yoksa `None`).
@@ -821,7 +821,6 @@ pub fn move_card(from: MessageId, to: MessageId) {
     }
 }
 
-/// Kartı paylaşan kullanıcı.
 pub fn follow_letterboxd(
     guild_id: GuildId,
     channel_id: ChannelId,
@@ -852,6 +851,7 @@ pub fn set_letterboxd_last_entry(channel_id: ChannelId, username: &str, entry: u
     }
 }
 
+/// Kartı paylaşan kullanıcı.
 pub fn card_author(message_id: MessageId) -> Option<UserId> {
     database().and_then(|db| db.author(message_id))
 }
@@ -867,7 +867,6 @@ pub fn remember_hosted_video(source: &str, url: &str, now: i64, expired: i64) {
     }
 }
 
-/// Kartın üretildiği bağlantı.
 pub fn record_avatar_share(handle: &str, emoji: &str) {
     if let Some(db) = database() {
         db.record_avatar_share(handle, emoji, now_unix());
@@ -878,6 +877,7 @@ pub fn pinned_avatar_emojis(top: i64) -> Vec<String> {
     database().map_or_else(Vec::new, |db| db.pinned_avatar_emojis(top))
 }
 
+/// Kartın üretildiği bağlantı.
 pub fn card_source_url(message_id: MessageId) -> Option<String> {
     database().and_then(|db| db.source_url(message_id))
 }
