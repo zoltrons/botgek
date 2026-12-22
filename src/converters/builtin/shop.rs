@@ -25,6 +25,7 @@ use super::components::{link_button, row};
 use super::render::escape_markdown as escape;
 use super::{Author, BuiltinPost, CustomCard};
 use crate::converters::parser::Platform;
+use crate::locale::Lang;
 
 /// Maximum characters of the product name (embed titles are limited to 256).
 pub(super) const MAX_TITLE_CHARS: usize = 150;
@@ -39,6 +40,8 @@ pub(super) static REVIEWS: LazyLock<Regex> = LazyLock::new(|| {
 /// Product card data independent of the shop.
 #[derive(Debug, Default)]
 pub(super) struct Product {
+    /// Language of the bot's own texts, here and in the fields below; scraped text stays as it is.
+    pub(super) lang: Lang,
     pub(super) title: String,
     pub(super) clean_url: String,
     /// Shop name in the card's top line ("Amazon.com.tr", "Trendyol").
@@ -73,14 +76,26 @@ pub(super) fn value(amount: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// "−%12" in Turkish, "−12%" in English.
+pub(super) fn discount(pct: &str, lang: Lang) -> String {
+    format!("−{}", lang.percent(pct))
+}
+
+/// Badge for low stock.
+pub(super) fn low_stock(count: &str, lang: Lang) -> String {
+    lang.pick(format!("Son {count} adet"), format!("Only {count} left"))
+}
+
 /// Discount ("−%2") when both prices are on the page; the shop may not state it.
-pub(super) fn savings(now: Option<&str>, was: Option<&str>) -> Option<String> {
+pub(super) fn savings(now: Option<&str>, was: Option<&str>, lang: Lang) -> Option<String> {
     let (now, was) = (value(now?), value(was?));
     if !now.is_finite() || !was.is_finite() || now <= 0.0 || now >= was {
         return None;
     }
     let pct = ((was - now) / was * 100.0).round() as u32;
-    (1..=99).contains(&pct).then(|| format!("−%{pct}"))
+    (1..=99)
+        .contains(&pct)
+        .then(|| discount(&pct.to_string(), lang))
 }
 
 /// Main fields that are always on the page but could not be read. The line patterns depend on the
@@ -94,6 +109,23 @@ fn unread_fields(product: &Product) -> Vec<&'static str> {
     .into_iter()
     .filter_map(|(name, missing)| missing.then_some(name))
     .collect()
+}
+
+/// "★ 4,3 · 1.234 değerlendirme" in Turkish, "★ 4.3 · 1,234 reviews" in English. A plain star (not a
+/// colored emoji), so the rating line does not compete with the price.
+fn rating_line(rating: &str, reviews: Option<&str>, lang: Lang) -> String {
+    let mut line = format!(
+        "★ {}",
+        lang.pick(rating.to_string(), rating.replace(',', "."))
+    );
+    if let Some(reviews) = reviews {
+        let noun = if reviews == "1" { "review" } else { "reviews" };
+        line.push_str(&lang.pick(
+            format!(" · {reviews} değerlendirme"),
+            format!(" · {} {noun}", reviews.replace('.', ",")),
+        ));
+    }
+    line
 }
 
 /// Post with a product card.
@@ -114,6 +146,7 @@ pub(super) fn product_post(platform: Platform, label: &str, product: &Product) -
 }
 
 pub(super) fn build_card(p: &Product, fetched_at: u64) -> CustomCard {
+    let lang = p.lang;
     // Description: price (largest text); below it one small line with old price · discount · badge;
     // rating; delivery + stock (bold only for urgency: "Son N adet").
     let mut lines = Vec::new();
@@ -139,21 +172,18 @@ pub(super) fn build_card(p: &Product, fetched_at: u64) -> CustomCard {
         lines.push(format!("-# {}", note.join(" · ")));
     }
     if let Some(rating) = &p.rating {
-        // A plain star (not a colored emoji), so the rating line does not compete with the price.
-        let mut line = format!("★ {rating}");
-        if let Some(reviews) = &p.reviews {
-            line.push_str(&format!(" · {reviews} değerlendirme"));
-        }
-        lines.push(line);
+        lines.push(rating_line(rating, p.reviews.as_deref(), lang));
     }
     let mut ship = Vec::new();
     if let Some((fee, date)) = &p.delivery {
         if fee.is_empty() {
             ship.push(escape(date));
         } else if fee.eq_ignore_ascii_case("ÜCRETSİZ") || fee.eq_ignore_ascii_case("FREE") {
-            ship.push(format!("Ücretsiz teslimat · {}", escape(date)));
+            let free = lang.pick("Ücretsiz teslimat", "Free delivery");
+            ship.push(format!("{free} · {}", escape(date)));
         } else {
-            ship.push(format!("Teslimat {} · {}", escape(fee), escape(date)));
+            let label = lang.pick("Teslimat", "Delivery");
+            ship.push(format!("{label} {} · {}", escape(fee), escape(date)));
         }
     }
     if let Some(av) = &p.availability {
@@ -193,10 +223,10 @@ pub(super) fn build_card(p: &Product, fetched_at: u64) -> CustomCard {
     }
     let mut footer = Vec::new();
     if let Some(seller) = p.seller.as_ref().filter(|s| p.brand.as_ref() != Some(*s)) {
-        footer.push(format!("satıcı {seller}"));
+        footer.push(format!("{} {seller}", lang.pick("satıcı", "sold by")));
     }
     if let Some(days) = &p.return_days {
-        footer.push(format!("{days} gün iade"));
+        footer.push(lang.pick(format!("{days} gün iade"), format!("{days}-day returns")));
     }
     if !footer.is_empty() {
         embed["footer"] = json!({ "text": footer.join(" · ") });
@@ -229,6 +259,7 @@ mod tests {
     fn sample() -> Product {
         let s = |v: &str| Some(v.to_string());
         Product {
+            lang: Lang::Tr,
             title: "MSI CYBORG 15 A13VE-2269XTRNN Dizüstü Bilgisayar".into(),
             clean_url: "https://www.amazon.com.tr/dp/B0GHR4L88D".into(),
             store: "Amazon.com.tr".into(),
@@ -282,6 +313,36 @@ mod tests {
         assert_eq!(row.len(), 1);
         assert_eq!(row[0]["label"], "Amazon'da aç");
         assert_eq!(row[0]["url"], "https://www.amazon.com.tr/dp/B0GHR4L88D");
+    }
+
+    #[test]
+    fn english_card_has_english_labels() {
+        let p = Product {
+            lang: Lang::En,
+            title: "Laptop".into(),
+            deal: None,
+            savings: savings(Some("49.911,94 TL"), Some("56.999,00 TL"), Lang::En),
+            reviews: Some("1.234".into()),
+            delivery: Some(("ÜCRETSİZ".into(), "24 Nov".into())),
+            availability: Some(low_stock("1", Lang::En)),
+            specs: Vec::new(),
+            button_label: "Open on Amazon",
+            ..sample()
+        };
+        let card = build_card(&p, 1);
+        assert_eq!(
+            description(&card),
+            "# 49.911,94 TL\n\
+             -# ~~56.999,00 TL~~ −12%\n\
+             ★ 4.3 · 1,234 reviews\n\
+             Free delivery · 24 Nov · **Only\u{a0}1\u{a0}left**"
+        );
+        let embed = card.embed.unwrap();
+        assert_eq!(
+            embed["footer"]["text"],
+            "sold by Amazon.com.tr · 14-day returns"
+        );
+        assert!(!embed.to_string().contains(|c| "çğıöşüÇĞİÖŞÜ".contains(c)));
     }
 
     #[test]

@@ -64,7 +64,7 @@ ENV BOTGEK_SETTINGS_PATH=/app/data/settings.json
 # Copy the binary
 COPY --chmod=755 --from=builder --chown=botgek:botgek /usr/local/bin/botgek /app/botgek
 
-# Polls `/api/ready` (Discord + SQLite) if the WebUI is on; otherwise always healthy.
+# Polls `/api/ready` (Discord + SQLite) on the internal HTTP server.
 # `restart: unless-stopped` does not restart an unhealthy container; `docker ps` shows the state.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=90s --retries=3 \
     CMD ["/app/botgek", "--healthcheck"]

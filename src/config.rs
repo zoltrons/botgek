@@ -21,7 +21,7 @@ pub struct Config {
     /// Instagram does not give the reel/video mp4 (or all carousel images) to clients without a
     /// login. With this value the bot reads the post from Instagram's app API
     /// (`/api/v1/media/{pk}/info/`) and puts the video on the card. It is a secret and never
-    /// written to `settings.json` or the WebUI.
+    /// written to `settings.json`.
     pub instagram_sessionid: Option<String>,
     pub web_port: u16,
     /// Development server (`DEV_GUILD_ID`). If set, slash commands are registered only there
@@ -104,7 +104,7 @@ impl Config {
             .unwrap_or_else(|| DEFAULT_REDDIT_CLIENT_ID.to_string());
 
         // Instagram session cookie: read only from the environment (a secret, never written to a
-        // file/the WebUI).
+        // file).
         let instagram_sessionid = env::var("INSTAGRAM_SESSIONID")
             .ok()
             .map(|v| v.trim().to_string())

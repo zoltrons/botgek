@@ -5,6 +5,7 @@
 //! The proxy puts the JSON below a `Markdown Content:` heading; the **first complete JSON value**
 //! from the first `{` is read and any text after it (footnotes, browser leftovers) ignored.
 
+use crate::locale::Lang;
 use serde::Deserialize;
 
 use super::render::escape_markdown;
@@ -56,7 +57,11 @@ struct Asset {
     height: Option<u32>,
 }
 
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let hash = parsed
         .original_url
         .rsplit('/')
@@ -70,10 +75,10 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     let body =
         super::get_text_with_timeout(client, &url, super::DATACAT_TIMEOUT, &[("x-render", "off")])
             .await?;
-    project_post(&body)
+    project_post(&body, lang)
 }
 
-fn project_post(body: &str) -> Result<BuiltinPost, String> {
+fn project_post(body: &str, lang: Lang) -> Result<BuiltinPost, String> {
     let start = body.find('{').ok_or("no JSON in the ArtStation response")?;
     let project: Project = serde_json::Deserializer::from_str(&body[start..])
         .into_iter()
@@ -140,7 +145,7 @@ fn project_post(body: &str) -> Result<BuiltinPost, String> {
         .collect();
     post.extra_label = Some(match images.len() {
         0 | 1 => "Artwork".to_string(),
-        count => format!("Artwork · {count} görsel"),
+        count => format!("Artwork · {count} {}", lang.pick("görsel", "images")),
     });
     // More than 10 images are shown on ◀ ▶ pages by pager.rs.
     post.media = images;
@@ -160,7 +165,7 @@ Markdown Content:
 
     #[test]
     fn reads_all_images_as_direct_4k_links() {
-        let post = project_post(BODY).unwrap();
+        let post = project_post(BODY, Lang::Tr).unwrap();
         let urls: Vec<_> = post.media.iter().map(|m| m.url.as_str()).collect();
         assert_eq!(
             urls,
@@ -173,6 +178,8 @@ Markdown Content:
         assert_eq!(post.author.handle, "dardostudios");
         assert_eq!(post.stats.likes, 98);
         assert_eq!(post.extra_label.as_deref(), Some("Artwork · 2 görsel"));
+        let english = project_post(BODY, Lang::En).unwrap();
+        assert_eq!(english.extra_label.as_deref(), Some("Artwork · 2 images"));
         assert!(
             post.text.starts_with("**Rogue**\nThe queen."),
             "{}",
@@ -187,17 +194,17 @@ Markdown Content:
             r#"{{"assets":[{}],"permalink":"https://www.artstation.com/artwork/x","user":{{}}}}"#,
             [asset; 11].join(",")
         );
-        assert_eq!(project_post(&body).unwrap().media.len(), 11);
+        assert_eq!(project_post(&body, Lang::Tr).unwrap().media.len(), 11);
     }
 
     #[test]
     fn ignores_text_after_the_json() {
         let body = format!("{BODY}\n\n[Source](https://x.y) {{not json}}");
-        assert_eq!(project_post(&body).unwrap().media.len(), 2);
+        assert_eq!(project_post(&body, Lang::Tr).unwrap().media.len(), 2);
     }
 
     #[test]
     fn rejects_proxy_error_pages() {
-        assert!(project_post("error code: 1102").is_err());
+        assert!(project_post("error code: 1102", Lang::Tr).is_err());
     }
 }

@@ -11,6 +11,7 @@
 //! `track`, `album`, `playlist`, `artist`, `episode` and `show` links are supported; `spotify.link`
 //! short links are resolved in the native engine.
 
+use crate::locale::Lang;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -79,11 +80,15 @@ struct Target {
 }
 
 /// Fetches a Spotify post and turns it into a modern card.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let target = resolve_target(client, &parsed.original_url).await?;
     let entity = fetch_entity(client, &target).await?;
 
-    let view = EntityView::from(&entity, &target.kind);
+    let view = EntityView::from(&entity, &target.kind, lang);
     if view.title.is_none() {
         return Err(format!("Spotify title unreadable: {}", target.open_url));
     }
@@ -99,7 +104,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     // `||url||` is a per-message presentation choice, not source metadata.  Keeping the
     // fetched card plain is important because the post is cached and may be requested both
     // with and without a user spoiler.
-    post.custom_card = Some(build_card(&view, &target.open_url));
+    post.custom_card = Some(build_card(&view, &target.open_url, lang));
     if let Some(media) = preview_media(&view) {
         post.media.push(media);
     }
@@ -228,7 +233,7 @@ fn extract_next_data(html: &str) -> Option<Value> {
 struct EntityView {
     title: Option<String>,
     subtitle: Option<String>,
-    /// Detail parts (e.g. `["3:21", "Çıkış 2025-03-14"]`).
+    /// Detail parts (e.g. `["3:21", "Released 2025-03-14"]`).
     details: Vec<String>,
     image: Option<String>,
     /// 30 s preview audio (`audioPreview.url`, MP3).
@@ -274,7 +279,7 @@ impl TrackLine {
 }
 
 impl EntityView {
-    fn from(entity: &Value, kind: &str) -> Self {
+    fn from(entity: &Value, kind: &str, lang: Lang) -> Self {
         let title = json_str(entity, "name").or_else(|| json_str(entity, "title"));
         let image = best_image(entity);
         let preview = entity
@@ -297,7 +302,10 @@ impl EntityView {
         let release = entity
             .get("releaseDate")
             .and_then(|release| json_str(release, "isoString"))
-            .map(|iso| format!("Çıkış {}", iso.get(..10).unwrap_or(&iso)));
+            .map(|iso| {
+                let label = lang.pick("Çıkış", "Released");
+                format!("{label} {}", iso.get(..10).unwrap_or(&iso))
+            });
 
         let tracks: Vec<TrackLine> = entity
             .get("trackList")
@@ -314,7 +322,11 @@ impl EntityView {
         match kind {
             "artist" => {
                 if let Some(followers) = entity.get("followers").and_then(Value::as_u64) {
-                    details.push(format!("{} takipçi", format_count(followers)));
+                    let label = match followers {
+                        1 => lang.pick("takipçi", "follower"),
+                        _ => lang.pick("takipçi", "followers"),
+                    };
+                    details.push(format!("{} {label}", format_count(followers)));
                 }
                 if let Some(duration) = &duration {
                     details.push(duration.clone());
@@ -322,7 +334,13 @@ impl EntityView {
             }
             "album" | "playlist" | "show" => {
                 if let Some(total) = total_tracks {
-                    details.push(format!("{total} parça"));
+                    let label = match (kind, total) {
+                        ("show", 1) => lang.pick("parça", "episode"),
+                        ("show", _) => lang.pick("parça", "episodes"),
+                        (_, 1) => lang.pick("parça", "track"),
+                        _ => lang.pick("parça", "tracks"),
+                    };
+                    details.push(format!("{total} {label}"));
                 }
                 if let Some(release) = release {
                     details.push(release);
@@ -384,7 +402,7 @@ fn preview_media(view: &EntityView) -> Option<Media> {
 /// Button row: Spotify (main) + Apple Music and YouTube Music searches. The 30 s preview is not on
 /// the card but attached as a video produced when sending (see [`preview_media`]); the video
 /// already shows the cover, so [`compact_video_components`] is used with it.
-fn build_card(view: &EntityView, open_url: &str) -> CustomCard {
+fn build_card(view: &EntityView, open_url: &str, lang: Lang) -> CustomCard {
     let title = escape_markdown(view.title.as_deref().unwrap_or("Spotify"));
     let subtitle_line = match view
         .subtitle
@@ -403,7 +421,7 @@ fn build_card(view: &EntityView, open_url: &str) -> CustomCard {
     }
 
     let accessory = match view.image.as_deref().filter(|url| url.starts_with("http")) {
-        Some(image) => thumbnail(image, "Spotify kapak görseli"),
+        Some(image) => thumbnail(image, lang.pick("Spotify kapak görseli", "Spotify cover")),
         None => link_button("Spotify", open_url, SPOTIFY_EMOJI),
     };
 
@@ -536,6 +554,7 @@ pub async fn turn_page(
     client: &reqwest::Client,
     custom_id: &str,
     components: &mut Value,
+    lang: Lang,
 ) -> Result<(), String> {
     let (kind, id, page) = parse_page_custom_id(custom_id).ok_or("invalid page id")?;
     let target = Target {
@@ -544,7 +563,7 @@ pub async fn turn_page(
         id: id.to_string(),
     };
     let entity = fetch_entity(client, &target).await?;
-    let view = EntityView::from(&entity, kind);
+    let view = EntityView::from(&entity, kind, lang);
     let (list, pager) = track_page(&view, kind, id, page).ok_or("no such page")?;
     if replace_page_components(components, &list, pager.as_ref()) {
         Ok(())
@@ -765,7 +784,7 @@ mod tests {
             }
         });
 
-        let view = EntityView::from(&entity, "track");
+        let view = EntityView::from(&entity, "track", Lang::Tr);
         assert_eq!(view.title.as_deref(), Some("Never Gonna Give You Up"));
         assert_eq!(view.subtitle.as_deref(), Some("Rick Astley"));
         assert_eq!(
@@ -777,6 +796,7 @@ mod tests {
         let compact = build_card(
             &view,
             "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            Lang::Tr,
         )
         .video_components
         .expect("compact video layout for a track with a preview");
@@ -807,6 +827,7 @@ mod tests {
         let card = build_card(
             &view,
             "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            Lang::Tr,
         );
         assert_eq!(card.accent_color, Some(0x1DB954));
         assert_eq!(card.components.len(), 3);
@@ -853,7 +874,7 @@ mod tests {
     #[test]
     fn entity_without_artists_or_preview_still_builds() {
         let entity = json!({ "name": "Discover", "visualIdentity": { "image": [] } });
-        let view = EntityView::from(&entity, "playlist");
+        let view = EntityView::from(&entity, "playlist", Lang::Tr);
         assert_eq!(view.title.as_deref(), Some("Discover"));
         assert!(view.subtitle.is_none());
         assert!(
@@ -861,12 +882,12 @@ mod tests {
             "without a preview there is no video"
         );
         assert!(
-            build_card(&view, "https://open.spotify.com/playlist/x")
+            build_card(&view, "https://open.spotify.com/playlist/x", Lang::Tr)
                 .video_components
                 .is_none()
         );
 
-        let card = build_card(&view, "https://open.spotify.com/playlist/x");
+        let card = build_card(&view, "https://open.spotify.com/playlist/x", Lang::Tr);
         // Without an image the section accessory is a link button.
         assert_eq!(card.components[0]["accessory"]["type"], 2);
         // The music buttons are always there (Spotify + Apple Music + YouTube Music).
@@ -879,8 +900,8 @@ mod tests {
     #[test]
     fn cached_spotify_card_stays_plain_for_per_send_spoilers() {
         let entity = json!({ "name": "Hidden track", "artists": [{ "name": "Someone" }] });
-        let view = EntityView::from(&entity, "track");
-        let card = build_card(&view, "https://open.spotify.com/track/x");
+        let view = EntityView::from(&entity, "track", Lang::Tr);
+        let card = build_card(&view, "https://open.spotify.com/track/x", Lang::Tr);
         assert!(
             !card.components[0]["components"][0]["content"]
                 .as_str()
@@ -920,11 +941,12 @@ mod tests {
 
     #[test]
     fn playlist_card_lists_first_page_with_pager() {
-        let view = EntityView::from(&playlist_entity(23), "playlist");
+        let view = EntityView::from(&playlist_entity(23), "playlist", Lang::Tr);
         assert_eq!(view.tracks.len(), 23);
         let card = build_card(
             &view,
             "https://open.spotify.com/playlist/0ej4YNptsYtdPEYN5y4bvc",
+            Lang::Tr,
         );
         let components = Value::Array(card.components.clone());
 
@@ -961,22 +983,23 @@ mod tests {
 
     #[test]
     fn short_lists_have_no_pager_and_tracks_have_no_list() {
-        let view = EntityView::from(&playlist_entity(7), "album");
+        let view = EntityView::from(&playlist_entity(7), "album", Lang::Tr);
         let card = build_card(
             &view,
             "https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3",
+            Lang::Tr,
         );
         let components = Value::Array(card.components);
         assert!(component_with_id(&components, TRACK_LIST_COMPONENT_ID).is_some());
         assert!(component_with_id(&components, PAGER_COMPONENT_ID).is_none());
 
-        let view = EntityView::from(&playlist_entity(30), "track");
+        let view = EntityView::from(&playlist_entity(30), "track", Lang::Tr);
         assert!(view.tracks.is_empty());
     }
 
     #[test]
     fn last_page_disables_next_and_out_of_range_is_rejected() {
-        let view = EntityView::from(&playlist_entity(23), "playlist");
+        let view = EntityView::from(&playlist_entity(23), "playlist", Lang::Tr);
         let (list, pager) = track_page(&view, "playlist", "abc", 2).expect("last page");
         let content = list["content"].as_str().unwrap();
         assert_eq!(content.lines().count(), 3);
@@ -1009,10 +1032,11 @@ mod tests {
 
     #[test]
     fn page_swap_touches_only_list_and_pager_and_keeps_spoiler() {
-        let view = EntityView::from(&playlist_entity(23), "playlist");
+        let view = EntityView::from(&playlist_entity(23), "playlist", Lang::Tr);
         let card = build_card(
             &view,
             "https://open.spotify.com/playlist/0ej4YNptsYtdPEYN5y4bvc",
+            Lang::Tr,
         );
         let mut children = card.components;
         // List text with the spoiler applied when sending.
@@ -1040,5 +1064,23 @@ mod tests {
             &list.clone(),
             None
         ));
+    }
+
+    #[test]
+    fn english_card_has_no_turkish_labels() {
+        let mut entity = playlist_entity(23);
+        entity["releaseDate"] = json!({ "isoString": "2025-03-14T00:00:00Z" });
+        entity["visualIdentity"] =
+            json!({ "image": [{ "url": "https://i.scdn.co/image/a.jpg", "maxWidth": 640 }] });
+        let view = EntityView::from(&entity, "album", Lang::En);
+        assert_eq!(view.details, vec!["23 tracks", "Released 2025-03-14"]);
+        let url = "https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3";
+        let card = Value::Array(build_card(&view, url, Lang::En).components).to_string();
+        assert!(card.contains("Spotify cover"), "{card}");
+        for turkish in ["parça", "Çıkış", "kapak"] {
+            assert!(!card.contains(turkish), "{turkish}: {card}");
+        }
+        let artist = EntityView::from(&json!({ "followers": 1_500 }), "artist", Lang::En);
+        assert_eq!(artist.details, vec!["1.5K followers"]);
     }
 }

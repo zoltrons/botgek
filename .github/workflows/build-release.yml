@@ -71,17 +71,6 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Setup Node for dependency-free panel tests
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Panel syntax and behavior
-        run: |
-          node --check src/web/ui/app.js
-          node --check src/web/ui/login.js
-          node --test tests/web-ui.test.cjs
-
       - name: Version details (from the compiled binary)
         id: version
         env:

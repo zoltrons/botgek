@@ -8,6 +8,7 @@
 //! ([`FXTIKTOK_VIDEO`]), which redirects to a signed CDN address without a cookie: the bot does not
 //! download or upload the video.
 
+use crate::locale::Lang;
 use serde::Deserialize;
 
 use super::{Author, BuiltinPost, Media, MediaKind, REQUEST_TIMEOUT, Stats, USER_AGENT};
@@ -18,7 +19,11 @@ const TIKTOK: &str = "https://www.tiktok.com";
 const FXTIKTOK_VIDEO: &str = "https://tnktok.com/generate/video/";
 
 /// Fetches a TikTok post and turns it into card data.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     // If the link has a numeric id, warm the fxTikTok redirect in the background, so Discord does
     // not wait seconds for a cold tnktok.com response during WebhookExecute.
     if let Some(id) = video_id_from_url(&parsed.original_url) {
@@ -26,7 +31,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     }
     // A direct `/photo/` link returns an empty page: the first request goes to the `/video/` page.
     let url = photo_as_video(&parsed.original_url);
-    fetch_page(client, url.as_deref().unwrap_or(&parsed.original_url)).await
+    fetch_page(client, url.as_deref().unwrap_or(&parsed.original_url), lang).await
 }
 
 /// Extracts the numeric post id from a `…/video/<id>` or `…/photo/<id>` path.
@@ -60,7 +65,11 @@ fn warm_fxtiktok(client: &reqwest::Client, id: &str) {
 
 /// The post page is requested with the bot's own User-Agent: with a browser identity TikTok's WAF
 /// returns a challenge page. Short links (`vm.tiktok.com`, `/t/`) reach the post through redirects.
-async fn fetch_page(client: &reqwest::Client, url: &str) -> Result<BuiltinPost, String> {
+async fn fetch_page(
+    client: &reqwest::Client,
+    url: &str,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let (final_url, html) = fetch_html(client, url).await?;
     let item = match item_from_html(&html) {
         Ok(item) => item,
@@ -70,7 +79,7 @@ async fn fetch_page(client: &reqwest::Client, url: &str) -> Result<BuiltinPost, 
             item_from_html(&fetch_html(client, &video_url).await?.1)?
         }
     };
-    item_post(&item)
+    item_post(&item, lang)
 }
 
 /// `…/@user/photo/<id>` → `…/@user/video/<id>` (the query is dropped).
@@ -250,7 +259,7 @@ fn item_from_html(html: &str) -> Result<Item, String> {
         .ok_or_else(|| "TikTok post not found".into())
 }
 
-fn item_post(item: &Item) -> Result<BuiltinPost, String> {
+fn item_post(item: &Item, lang: Lang) -> Result<BuiltinPost, String> {
     let handle = item.author.unique_id.trim();
     if handle.is_empty() || item.id.is_empty() || !item.id.bytes().all(|b| b.is_ascii_digit()) {
         return Err("the TikTok post has no author/id".into());
@@ -292,9 +301,10 @@ fn item_post(item: &Item) -> Result<BuiltinPost, String> {
     };
     // The card already shows that a video is a video; the label names the sound instead.
     let music = item.music.as_ref().and_then(ItemMusic::label);
+    let photo = lang.pick("Fotoğraf", "Photo");
     post.extra_label = match (is_photo, music) {
-        (true, Some(music)) => Some(format!("Fotoğraf • {music}")),
-        (true, None) => Some("Fotoğraf".into()),
+        (true, Some(music)) => Some(format!("{photo} • {music}")),
+        (true, None) => Some(photo.into()),
         (false, music) => music,
     };
 
@@ -452,7 +462,7 @@ mod tests {
 
     #[test]
     fn page_item_becomes_a_full_card_with_a_remote_fxtiktok_video() {
-        let post = item_post(&item_from_html(PAGE).unwrap()).unwrap();
+        let post = item_post(&item_from_html(PAGE).unwrap(), Lang::Tr).unwrap();
         assert_eq!(
             post.url,
             "https://www.tiktok.com/@scout2015/video/6718335390845095173"
@@ -510,7 +520,7 @@ mod tests {
             is_spoiler: false,
             user_comment: None,
         };
-        let post = fetch(&reqwest::Client::new(), &parsed)
+        let post = fetch(&reqwest::Client::new(), &parsed, Lang::Tr)
             .await
             .expect("the post must be read");
         assert!(post.url.contains("/photo/"), "{}", post.url);
@@ -527,7 +537,7 @@ mod tests {
             is_spoiler: false,
             user_comment: None,
         };
-        let post = fetch(&reqwest::Client::new(), &parsed)
+        let post = fetch(&reqwest::Client::new(), &parsed, Lang::Tr)
             .await
             .expect("the post must be read");
         println!("{post:#?}");

@@ -50,13 +50,14 @@ pub mod youtube;
 use std::time::Duration;
 
 use serenity::all::{
-    Channel, ChannelId, ChannelType, Context, Message, MessageId, UserId, WebhookId,
+    Channel, ChannelId, ChannelType, Context, Message, MessageFlags, MessageId, UserId, WebhookId,
 };
 use std::sync::LazyLock;
 use tracing::{debug, error, info, warn};
 
 use super::parser::{ParsedPost, Platform};
 use crate::config::Config;
+use crate::locale::Lang;
 use crate::settings::{EmojiSettings, EngineSettings};
 use crate::utils::mentions::build_selective_allowed_mentions;
 
@@ -245,7 +246,7 @@ fn post_cache_key(parsed: &ParsedPost, engine: &EngineSettings) -> String {
     // A manually chosen X fallback source (vx) returns different data than the main source: cached
     // separately.
     format!(
-        "post:{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "post:{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         parsed.original_url,
         if engine.x_alternative_source {
             "vx"
@@ -254,6 +255,8 @@ fn post_cache_key(parsed: &ParsedPost, engine: &EngineSettings) -> String {
         },
         engine.auto_translate,
         engine.translation_target,
+        engine.translation_skip.join(","),
+        engine.lang.code(),
         engine.show_quote,
         engine.max_video_mb,
         parsed.is_spoiler,
@@ -292,25 +295,27 @@ pub async fn fetch(
                 cacheable = fetched.cacheable;
                 fetched.post
             }),
-            Platform::Bluesky => bluesky::fetch(client, parsed).await,
-            Platform::Reddit => reddit::fetch(client, parsed, &config.reddit_client_id).await,
-            Platform::TikTok => tiktok::fetch(client, parsed).await,
+            Platform::Bluesky => bluesky::fetch(client, parsed, engine.lang).await,
+            Platform::Reddit => {
+                reddit::fetch(client, parsed, &config.reddit_client_id, engine.lang).await
+            }
+            Platform::TikTok => tiktok::fetch(client, parsed, engine.lang).await,
             Platform::Instagram => {
                 instagram::fetch(client, parsed, config.instagram_sessionid.as_deref()).await
             }
-            Platform::Spotify => spotify::fetch(client, parsed).await,
-            Platform::Twitch => twitch::fetch(client, parsed).await,
-            Platform::Kick => kick::fetch(client, parsed).await,
+            Platform::Spotify => spotify::fetch(client, parsed, engine.lang).await,
+            Platform::Twitch => twitch::fetch(client, parsed, engine.lang).await,
+            Platform::Kick => kick::fetch(client, parsed, engine.lang).await,
             Platform::Xbox => xbox::fetch(client, parsed).await,
-            Platform::Pixiv => pixiv::fetch(client, parsed).await,
+            Platform::Pixiv => pixiv::fetch(client, parsed, engine.lang).await,
             Platform::Tumblr => tumblr::fetch(client, parsed).await,
-            Platform::Letterboxd => letterboxd::fetch(client, parsed).await,
-            Platform::Miniflux => miniflux::fetch(parsed).await,
-            Platform::Amazon => amazon::fetch(client, parsed).await,
-            Platform::Trendyol => trendyol::fetch(client, parsed).await,
-            Platform::Hepsiburada => hepsiburada::fetch(client, parsed).await,
-            Platform::Steam => steam::fetch(client, parsed).await,
-            Platform::ArtStation => artstation::fetch(client, parsed).await,
+            Platform::Letterboxd => letterboxd::fetch(client, parsed, engine.lang).await,
+            Platform::Miniflux => miniflux::fetch(parsed, engine.lang).await,
+            Platform::Amazon => amazon::fetch(client, parsed, engine.lang).await,
+            Platform::Trendyol => trendyol::fetch(client, parsed, engine.lang).await,
+            Platform::Hepsiburada => hepsiburada::fetch(client, parsed, engine.lang).await,
+            Platform::Steam => steam::fetch(client, parsed, engine.lang).await,
+            Platform::ArtStation => artstation::fetch(client, parsed, engine.lang).await,
             Platform::Facebook => facebook::fetch(client, parsed).await,
             Platform::YouTube => youtube::fetch(client, parsed).await,
         }
@@ -343,7 +348,7 @@ pub async fn enrich(
         Platform::Twitter => twitter::enrich(client, post, engine).await,
         Platform::Bluesky => bluesky::enrich(client, post).await,
         Platform::Reddit => reddit::enrich(post).await,
-        Platform::Steam => steam::enrich(client, post).await,
+        Platform::Steam => steam::enrich(client, post, engine.lang).await,
         _ => None,
     }
 }
@@ -1093,8 +1098,11 @@ pub async fn handle(
 
     // The impersonation (webhook) identity is resolved **in parallel with fetching**: both are
     // network calls.
-    let identity = (!msg.author.bot && should_impersonate(engine, msg.message_reference.is_some()))
-        .then(|| Impersonation::from_message(msg));
+    // A card that is the interaction response itself never goes through a webhook.
+    let identity = (!msg.author.bot
+        && delivery.is_none_or(|delivery| delivery.fallback_only)
+        && should_impersonate(engine, msg.message_reference.is_some()))
+    .then(|| Impersonation::from_message(msg));
     let webhook_warmup = identity
         .as_ref()
         .map(|_| spawn_webhook_warmup(ctx, client, config, msg));
@@ -1219,7 +1227,11 @@ pub async fn handle(
                 )
                 .await;
             } else {
-                finish(ctx, msg, config, engine, message_id, parsed).await;
+                let deleted = finish(ctx, msg, config, engine, message_id, parsed).await;
+                // A command has no source message here: `msg` was made up for it.
+                if !deleted && delivery.is_none() {
+                    hide_link_preview(ctx, msg.guild_id, msg.channel_id, msg.id, msg.flags).await;
+                }
             }
             HandleResult::Sent { in_interaction }
         }
@@ -1612,6 +1624,52 @@ fn webhook_message_url(
 /// Maximum wait for the extra data in Apps → Yenile.
 const REFRESH_ENRICH_BUDGET: Duration = Duration::from_secs(12);
 
+/// Why Apps → Refresh failed; shown to the user.
+#[derive(Debug)]
+pub enum RefreshError {
+    NotACard,
+    /// The message could not be read from Discord.
+    Unreadable(String),
+    NoLink,
+    VideoUnavailable,
+    Fetch(String),
+    Discord(String),
+}
+
+impl RefreshError {
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::NotACard => lang
+                .pick("Bu mesaj Botgek kartı değil.", "This message is not a Botgek card.")
+                .into(),
+            Self::Unreadable(err) => lang.pick(
+                format!("Mesaj okunamadı (bot bu kanalda mı?): {err}"),
+                format!("The message could not be read (is the bot in this channel?): {err}"),
+            ),
+            Self::NoLink => lang
+                .pick(
+                    "Kartta yeniden üretilecek bağlantı bulunamadı.",
+                    "The card has no link to refresh it from.",
+                )
+                .into(),
+            Self::VideoUnavailable => lang
+                .pick(
+                    "Video şu an indirilemedi; karttaki video silinmesin diye kart değiştirilmedi.",
+                    "The video could not be downloaded right now. The card was left as it is so it keeps its video.",
+                )
+                .into(),
+            Self::Fetch(err) => lang.pick(
+                format!("Gönderi verisi alınamadı: {err}"),
+                format!("The post data could not be fetched: {err}"),
+            ),
+            Self::Discord(err) => lang.pick(
+                format!("Kart düzenlenemedi: {err}"),
+                format!("The card could not be edited: {err}"),
+            ),
+        }
+    }
+}
+
 /// Regenerates an existing card **in place** with current data (Apps → Yenile).
 ///
 /// The message id stays, and so do the sender (impersonated name/avatar or the `Gönderen:` mention)
@@ -1626,16 +1684,15 @@ pub async fn regenerate(
     engine: &EngineSettings,
     guild_id: Option<serenity::all::GuildId>,
     card: &serde_json::Value,
-) -> Result<(Platform, bool), String> {
+) -> Result<(Platform, bool), RefreshError> {
     let id_of = |value: Option<&serde_json::Value>| {
         value
             .and_then(serde_json::Value::as_str)
             .and_then(|raw| raw.parse::<u64>().ok())
             .filter(|id| *id != 0)
     };
-    let message_id = MessageId::new(id_of(card.get("id")).ok_or("mesaj kimliği okunamadı")?);
-    let channel_id =
-        ChannelId::new(id_of(card.get("channel_id")).ok_or("kanal kimliği okunamadı")?);
+    let message_id = MessageId::new(id_of(card.get("id")).ok_or(RefreshError::NotACard)?);
+    let channel_id = ChannelId::new(id_of(card.get("channel_id")).ok_or(RefreshError::NotACard)?);
     let webhook_id = id_of(card.get("webhook_id")).map(WebhookId::new);
     let author_id = id_of(card.get("author").and_then(|author| author.get("id")));
 
@@ -1647,11 +1704,10 @@ pub async fn regenerate(
     if !is_native_message(message_id).await
         || (webhook_id.is_none() && author_id != Some(bot_id.get()))
     {
-        return Err("Bu mesaj Botgek kartı değil.".into());
+        return Err(RefreshError::NotACard);
     }
     let stored = crate::store::blocking(move || crate::store::card_source_url(message_id)).await;
-    let parsed = card_source(card, stored.as_deref())
-        .ok_or("Kartta yeniden üretilecek bağlantı bulunamadı.")?;
+    let parsed = card_source(card, stored.as_deref()).ok_or(RefreshError::NoLink)?;
 
     cache::forget(&post_cache_key(&parsed, engine));
     let mut msg = Message::default();
@@ -1663,7 +1719,7 @@ pub async fn regenerate(
         fetch(client, &parsed, engine, config),
         resolve_channel_nsfw(ctx, &msg)
     );
-    let post = post.map_err(|err| format!("Gönderi verisi alınamadı: {err}"))?;
+    let post = post.map_err(RefreshError::Fetch)?;
     // A refresh waits: extra data (thread position, replied-to post, missing translation) goes
     // straight into the card. The wait is limited because Steam price history can take 80 s and
     // would hold the command slot.
@@ -1686,9 +1742,7 @@ pub async fn regenerate(
     let plan = render::plan_media(&post, &options);
     let (resolved, avatar) = resolve_card_media(ctx, client, &post, &plan, &options).await;
     if options.video_requires_download && loses_video(card, &plan, &resolved) {
-        return Err(
-            "Video şu an indirilemedi; karttaki video silinmesin diye kart değiştirilmedi.".into(),
-        );
+        return Err(RefreshError::VideoUnavailable);
     }
     wait_avatar(avatar, std::time::Instant::now()).await;
 
@@ -1738,10 +1792,12 @@ pub async fn regenerate(
             Err(err) if err.expired_webhook() => {
                 let mut payload = payload;
                 impersonate_like(&mut payload, card, webhook_id);
-                resend_card(ctx, client, config, target, message_id, &payload, &resolved).await?;
+                resend_card(ctx, client, config, target, message_id, &payload, &resolved)
+                    .await
+                    .map_err(RefreshError::Discord)?;
                 true
             }
-            Err(err) => return Err(format!("Kart düzenlenemedi: {err}")),
+            Err(err) => return Err(RefreshError::Discord(err.to_string())),
         }
     } else {
         raw::edit_message(
@@ -1753,7 +1809,7 @@ pub async fn regenerate(
             &resolved.attachments,
         )
         .await
-        .map_err(|err| format!("Kart düzenlenemedi: {err}"))?;
+        .map_err(|err| RefreshError::Discord(err.to_string()))?;
         false
     };
     info!(message = %message_id, resent, "Card regenerated: {}", parsed.original_url);
@@ -2039,7 +2095,7 @@ fn unchanged_source(original: &Message, current: &Message) -> bool {
 /// The Apps → Sil permission and the "do not trigger the AI" rule work independently of the message
 /// text.
 ///
-/// The job record is held until the deletion completes.
+/// The job record is held until the deletion completes. Returns whether the source was deleted.
 async fn finish(
     ctx: &Context,
     msg: &Message,
@@ -2047,7 +2103,7 @@ async fn finish(
     engine: &EngineSettings,
     message_id: MessageId,
     parsed: &ParsedPost,
-) {
+) -> bool {
     let source_url = parsed.original_url.as_str();
     let delete_original = should_delete_original(config, engine, msg) && note_fits(parsed);
     if delete_original {
@@ -2072,7 +2128,7 @@ async fn finish(
     }
 
     if !delete_original {
-        return;
+        return false;
     }
     let delete_started = std::time::Instant::now();
     let deleted = delete_user_message(ctx, msg).await;
@@ -2086,6 +2142,36 @@ async fn finish(
             source_url.to_string(),
         )
         .await;
+    }
+    deleted
+}
+
+/// Hides Discord's own link preview on a message that stays next to its card. Needs Manage
+/// Messages; without it no request is made (every 403 counts toward Discord's invalid request
+/// limit) and the preview stays.
+///
+/// Discord replaces the whole flag field, so the flags the message already has go along.
+pub(super) async fn hide_link_preview(
+    ctx: &Context,
+    guild_id: Option<serenity::all::GuildId>,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    flags: Option<MessageFlags>,
+) {
+    let flags = flags.unwrap_or_default();
+    let bot_id = ctx.cache.current_user().id;
+    let bot =
+        guild_id.and_then(|id| Some((id, ctx.cache.guild(id)?.members.get(&bot_id)?.clone())));
+    if flags.contains(MessageFlags::SUPPRESS_EMBEDS)
+        || !bot.is_some_and(|(guild_id, member)| {
+            crate::handler::can_manage_messages(ctx, guild_id, channel_id, &member)
+        })
+    {
+        return;
+    }
+    let edit = serenity::all::EditMessage::new().flags(flags | MessageFlags::SUPPRESS_EMBEDS);
+    if let Err(err) = channel_id.edit_message(&ctx.http, message_id, edit).await {
+        debug!("Link preview could not be hidden ({message_id}): {err:?}");
     }
 }
 

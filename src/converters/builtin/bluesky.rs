@@ -3,6 +3,7 @@
 //! Uses the public XRPC endpoints of the official AppView (`public.api.bsky.app`): the post thread
 //! comes from `getPostThread`, which resolves the handle itself.
 
+use crate::locale::Lang;
 use regex::Regex;
 use serde::Deserialize;
 use std::sync::LazyLock;
@@ -24,7 +25,11 @@ static BSKY_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Fetches post data from the Bluesky AppView.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let captures = BSKY_URL_REGEX
         .captures(&parsed.original_url)
         .ok_or_else(|| {
@@ -60,7 +65,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
         .as_ref()
         .ok_or_else(|| format!("Bluesky post not found ({rkey}); it may be deleted or blocked"))?;
 
-    let mut post = thread_view_to_post(&response.thread, &handle);
+    let mut post = thread_view_to_post(&response.thread, &handle, lang);
     // The position is resolved after the card is sent (`enrich`), so the thread request does not
     // delay it.
     post.thread_lookup = in_own_thread(&post);
@@ -150,7 +155,7 @@ fn op_position(thread: &ThreadV2) -> Option<(u32, u32)> {
 
 // Conversion
 
-fn post_view_to_post(post: &PostView, fallback_handle: &str) -> BuiltinPost {
+fn post_view_to_post(post: &PostView, fallback_handle: &str, lang: Lang) -> BuiltinPost {
     let profile = post.author.as_ref();
     let handle = profile
         .and_then(|p| p.handle.clone())
@@ -189,7 +194,7 @@ fn post_view_to_post(post: &PostView, fallback_handle: &str) -> BuiltinPost {
         || has_adult_label(profile.and_then(|p| p.labels.as_deref()));
 
     if let Some(embed) = post.embed.as_ref() {
-        let parts = embed_to_parts(embed);
+        let parts = embed_to_parts(embed, lang);
         built.media = parts.media;
 
         // A link card is drawn as title + description + site name, like on X; its thumbnail goes
@@ -225,7 +230,7 @@ fn post_view_to_post(post: &PostView, fallback_handle: &str) -> BuiltinPost {
 /// Converts the requested post plus the single bounded parent/repost relation returned by
 /// AppView. Replies are represented as a compact label because the shared model has one quote
 /// slot and no thread collection.
-fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPost {
+fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str, lang: Lang) -> BuiltinPost {
     let Some(post) = thread.post.as_ref() else {
         return BuiltinPost::new(
             Platform::Bluesky,
@@ -233,7 +238,7 @@ fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPos
             Author::new(fallback_handle, fallback_handle),
         );
     };
-    let mut built = post_view_to_post(post, fallback_handle);
+    let mut built = post_view_to_post(post, fallback_handle, lang);
 
     // The replied-to post is not a quote: it goes into the separate `reply_to` field, so the post
     // keeps its own quote and the card shows the parent post as context.
@@ -242,18 +247,18 @@ fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPos
         .as_deref()
         .and_then(|parent| parent.post.as_ref())
     {
-        built.reply_to = quote_from_post_view(parent).map(Box::new);
+        built.reply_to = quote_from_post_view(parent, lang).map(Box::new);
     } else if post
         .record
         .as_ref()
         .and_then(|record| record.reply.as_ref())
         .is_some()
     {
-        built.extra_label = Some("Yanıt".to_string());
+        built.extra_label = Some(lang.pick("Yanıt", "Reply").to_string());
     }
 
     // A thread fetched with limited depth returns only some of the replies; the real number is in
-    // `replyCount`. It is shown on the metrics line, so the footer has no extra `+N yanıt`.
+    // `replyCount`. It is shown on the metrics line, so the footer has no extra `+N replies`.
     if post.reply_count.is_none() {
         built.stats.replies = thread
             .replies
@@ -272,7 +277,7 @@ fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPos
             .as_ref()
             .and_then(|profile| profile.handle.as_deref())
             .map_or_else(
-                || "başka kullanıcı".to_string(),
+                || lang.pick("başka kullanıcı", "another user").to_string(),
                 |handle| format!("@{handle}"),
             );
         let repost_label = format!("Repost • {by}");
@@ -384,7 +389,7 @@ struct EmbedParts {
 }
 
 /// Splits the `post.embed` view into media / link card / quote.
-fn embed_to_parts(embed: &EmbedView) -> EmbedParts {
+fn embed_to_parts(embed: &EmbedView, lang: Lang) -> EmbedParts {
     let mut parts = EmbedParts::default();
     let kind = embed.kind.as_deref().unwrap_or_default();
 
@@ -396,18 +401,27 @@ fn embed_to_parts(embed: &EmbedView) -> EmbedParts {
 
     if record_with_media {
         if let Some(media) = embed.media.as_deref() {
-            let nested = embed_to_parts(media);
+            let nested = embed_to_parts(media, lang);
             parts.media.extend(nested.media);
             parts.external = nested.external;
         }
-        parts.quote = embed.record.as_ref().and_then(quote_from_embed_record);
+        parts.quote = embed
+            .record
+            .as_ref()
+            .and_then(|record| quote_from_embed_record(record, lang));
         return parts;
     }
 
     if record_only {
-        parts.quote = embed.record.as_ref().and_then(quote_from_embed_record);
+        parts.quote = embed
+            .record
+            .as_ref()
+            .and_then(|record| quote_from_embed_record(record, lang));
         if parts.quote.is_none() {
-            parts.external = embed.record.as_ref().and_then(graph_record_card);
+            parts.external = embed
+                .record
+                .as_ref()
+                .and_then(|record| graph_record_card(record, lang));
         }
         return parts;
     }
@@ -482,17 +496,17 @@ fn aspect_dimensions(ratio: Option<&AspectRatio>) -> (Option<u32>, Option<u32>) 
 ///
 /// In `record#view` this field is the `viewRecord` itself; in `recordWithMedia#view` it is a
 /// `record#view` wrapper of the form `{ "record": viewRecord }`.
-fn quote_from_embed_record(value: &serde_json::Value) -> Option<BuiltinPost> {
+fn quote_from_embed_record(value: &serde_json::Value, lang: Lang) -> Option<BuiltinPost> {
     let view_record = value
         .get("record")
         .filter(|inner| inner.is_object())
         .unwrap_or(value);
     let view = PostView::deserialize(view_record).ok()?;
-    quote_from_post_view(&view)
+    quote_from_post_view(&view, lang)
 }
 
 /// An embedded record that is not a post (starter pack, feed, list) is shown as a link card.
-fn graph_record_card(value: &serde_json::Value) -> Option<EmbedExternal> {
+fn graph_record_card(value: &serde_json::Value, lang: Lang) -> Option<EmbedExternal> {
     let text = |value: Option<&serde_json::Value>| {
         value
             .and_then(serde_json::Value::as_str)
@@ -507,19 +521,19 @@ fn graph_record_card(value: &serde_json::Value) -> Option<EmbedExternal> {
     let (path, label, name, description) = match collection {
         "app.bsky.graph.starterpack" => (
             format!("starter-pack/{creator}/{rkey}"),
-            "Başlangıç paketi",
+            lang.pick("Başlangıç paketi", "Starter pack"),
             text(value.pointer("/record/name")),
             text(value.pointer("/record/description")),
         ),
         "app.bsky.feed.generator" => (
             format!("profile/{creator}/feed/{rkey}"),
-            "Akış",
+            lang.pick("Akış", "Feed"),
             text(value.get("displayName")),
             text(value.get("description")),
         ),
         "app.bsky.graph.list" => (
             format!("profile/{creator}/lists/{rkey}"),
-            "Liste",
+            lang.pick("Liste", "List"),
             text(value.get("name")),
             text(value.get("description")),
         ),
@@ -546,7 +560,7 @@ fn graph_record_card(value: &serde_json::Value) -> Option<EmbedExternal> {
 }
 
 /// Turns a quoted post (embed record) into the post model.
-fn quote_from_post_view(view: &PostView) -> Option<BuiltinPost> {
+fn quote_from_post_view(view: &PostView, lang: Lang) -> Option<BuiltinPost> {
     let record = view.record.as_ref().or(view.value.as_ref())?;
     let text = record.text.clone().unwrap_or_default();
 
@@ -555,7 +569,7 @@ fn quote_from_post_view(view: &PostView) -> Option<BuiltinPost> {
         .embed
         .iter()
         .chain(view.embeds.iter().flatten())
-        .flat_map(|embed| embed_to_parts(embed).media)
+        .flat_map(|embed| embed_to_parts(embed, lang).media)
         .collect();
     if text.trim().is_empty() && media.is_empty() {
         return None;
@@ -816,7 +830,7 @@ mod tests {
             }
         }"#;
 
-        let post = post_view_to_post(&thread_from(json), "bsky.app");
+        let post = post_view_to_post(&thread_from(json), "bsky.app", Lang::Tr);
 
         assert_eq!(post.platform, Platform::Bluesky);
         assert_eq!(
@@ -841,14 +855,15 @@ mod tests {
     #[test]
     fn adult_label_of_a_quoted_post_is_kept() {
         let quote = |post_label: &str, author_label: &str| {
-            quote_from_embed_record(&serde_json::json!({
+            let record = serde_json::json!({
                 "uri": "at://did:plc:a/app.bsky.feed.post/1",
                 "author": {"handle": "a.example", "labels": [{"val": author_label}]},
                 "value": {"text": "quote"},
                 "labels": [{"val": post_label}],
-            }))
-            .expect("the quote must be read")
-            .sensitive
+            });
+            quote_from_embed_record(&record, Lang::Tr)
+                .expect("the quote must be read")
+                .sensitive
         };
         assert!(quote("porn", "x"));
         assert!(quote("x", "sexual"));
@@ -873,7 +888,7 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "photo.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "photo.bsky.social", Lang::Tr);
         assert!(post.sensitive, "an adult label must make it a spoiler");
         assert_eq!(post.media.len(), 2);
         assert_eq!(post.media[0].url, "https://cdn.bsky.app/img/1.jpg");
@@ -897,7 +912,7 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "news.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "news.bsky.social", Lang::Tr);
         let preview = post
             .link_preview
             .expect("the link card must become a preview");
@@ -930,7 +945,7 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "ana.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "ana.bsky.social", Lang::Tr);
         let quote = post.quote.expect("the quote must be added");
         assert_eq!(quote.text, "quoted text");
         assert_eq!(quote.author.label(), "Quoted (@quoted.bsky.social)");
@@ -957,7 +972,7 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "video.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "video.bsky.social", Lang::Tr);
         assert_eq!(post.media.len(), 1);
         assert_eq!(post.media[0].kind, MediaKind::Video);
         assert_eq!(
@@ -985,7 +1000,7 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "gallery.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "gallery.bsky.social", Lang::Tr);
         assert_eq!(post.media.len(), 2);
         assert_eq!(post.media[0].url, "https://cdn.bsky.app/img/1.jpg");
         assert_eq!(post.media[0].alt.as_deref(), Some("one"));
@@ -1013,7 +1028,7 @@ mod tests {
             }
         }"#;
         let response: ThreadResponse = serde_json::from_str(json).expect("valid");
-        let post = thread_view_to_post(&response.thread, "ana.bsky.social");
+        let post = thread_view_to_post(&response.thread, "ana.bsky.social", Lang::Tr);
         assert_eq!(post.reply_to.expect("parent post").text, "parent");
         assert_eq!(post.quote.expect("quote").text, "quote");
     }
@@ -1094,11 +1109,16 @@ mod tests {
                 } }
             }}}
         "#;
-        let post = post_view_to_post(&thread_from(json), "bsky.app");
+        let post = post_view_to_post(&thread_from(json), "bsky.app", Lang::Tr);
         assert!(post.quote.is_none());
         let preview = post.link_preview.expect("link card");
         assert_eq!(preview.url, "https://bsky.app/starter-pack/bsky.app/3mzd");
         assert_eq!(preview.title.as_deref(), Some("Başlangıç paketi: Election"));
+        let english = post_view_to_post(&thread_from(json), "bsky.app", Lang::En);
+        assert_eq!(
+            english.link_preview.unwrap().title.as_deref(),
+            Some("Starter pack: Election")
+        );
         assert_eq!(preview.description.as_deref(), Some("Reporters"));
     }
 
@@ -1143,7 +1163,7 @@ mod tests {
         }"#;
         let response: ThreadResponse =
             serde_json::from_str(json).expect("the thread fixture must be valid");
-        let post = thread_view_to_post(&response.thread, "main.bsky.social");
+        let post = thread_view_to_post(&response.thread, "main.bsky.social", Lang::Tr);
         let parent = post
             .reply_to
             .expect("the parent post must be kept as reply context");
@@ -1174,7 +1194,7 @@ mod tests {
         repost_thread.parent = None;
         repost_thread.replies = None;
         repost_thread.reason = Some(repost);
-        let repost_post = thread_view_to_post(&repost_thread, "main.bsky.social");
+        let repost_post = thread_view_to_post(&repost_thread, "main.bsky.social", Lang::Tr);
         assert_eq!(
             repost_post.extra_label.as_deref(),
             Some("Repost • @resharer.bsky.social")
@@ -1258,7 +1278,7 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "ana.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "ana.bsky.social", Lang::Tr);
         assert_eq!(post.media.len(), 1);
         assert_eq!(post.media[0].url, "https://cdn.bsky.app/img/1.jpg");
         let quote = post.quote.expect("the recordWithMedia quote must be kept");
@@ -1294,7 +1314,7 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "ana.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "ana.bsky.social", Lang::Tr);
         let quote = post.quote.expect("an image-only quote must be kept");
         assert!(quote.text.is_empty());
         assert_eq!(quote.media.len(), 2);
@@ -1318,7 +1338,7 @@ mod tests {
         }"#;
         let response: ThreadResponse =
             serde_json::from_str(json).expect("the thread fixture must be valid");
-        let post = thread_view_to_post(&response.thread, "main.bsky.social");
+        let post = thread_view_to_post(&response.thread, "main.bsky.social", Lang::Tr);
         assert_eq!(post.stats.replies, 87);
         assert_eq!(post.extra_label, None);
     }

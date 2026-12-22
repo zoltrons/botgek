@@ -5,6 +5,7 @@ fn engine() -> EngineSettings {
     EngineSettings {
         auto_translate: true,
         show_quote: true,
+        translation_target: "tr".into(),
         ..EngineSettings::default()
     }
 }

@@ -5,6 +5,7 @@
 //! for TikTok). A video that fits the file limit is attached to the card later (see `keep_video`);
 //! 1080p60 clips usually do not fit and keep playing remotely.
 
+use crate::locale::Lang;
 use serde::Deserialize;
 
 use super::twitch::{clip_card, https};
@@ -46,10 +47,14 @@ struct User {
 
 /// Fetches the clip and turns it into a card. On failure returns an error and the original message
 /// stays.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let id = clip_id(&parsed.original_url).ok_or("Kick clip id unreadable")?;
     let response: Response = super::get_json(client, &format!("{API_URL}{id}")).await?;
-    clip_post(&parsed.original_url, id, &response.clip)
+    clip_post(&parsed.original_url, id, &response.clip, lang)
 }
 
 /// `https://kick.com/{channel}/clips/{id}` (the parser's canonical form) → id.
@@ -60,7 +65,7 @@ fn clip_id(url: &str) -> Option<&str> {
     valid.then_some(id)
 }
 
-fn clip_post(url: &str, id: &str, clip: &Clip) -> Result<BuiltinPost, String> {
+fn clip_post(url: &str, id: &str, clip: &Clip, lang: Lang) -> Result<BuiltinPost, String> {
     let title = clip.title.as_deref().unwrap_or_default().trim();
     if title.is_empty() {
         return Err(format!("Kick clip title unreadable: {id}"));
@@ -90,7 +95,14 @@ fn clip_post(url: &str, id: &str, clip: &Clip) -> Result<BuiltinPost, String> {
         duration: clip.duration,
     });
     let clipper = clip.creator.as_ref().map(|user| user.username.as_str());
-    post.custom_card = Some(clip_card(&post, clip.duration, clipper, None, KICK_GREEN));
+    post.custom_card = Some(clip_card(
+        &post,
+        clip.duration,
+        clipper,
+        None,
+        KICK_GREEN,
+        lang,
+    ));
     Ok(post)
 }
 
@@ -116,7 +128,7 @@ mod tests {
 
     #[test]
     fn clip_becomes_a_playable_card() {
-        let post = clip_post(URL, clip_id(URL).unwrap(), &sample()).unwrap();
+        let post = clip_post(URL, clip_id(URL).unwrap(), &sample(), Lang::Tr).unwrap();
         assert_eq!(post.created_at, Some(1_712_790_982));
         assert!(post.media[0].is_video());
         assert_eq!(
@@ -141,9 +153,9 @@ mod tests {
         clip.category = None;
         clip.creator = None;
         clip.channel.profile_picture = None;
-        assert!(clip_post(URL, "clip_1", &clip).is_ok());
+        assert!(clip_post(URL, "clip_1", &clip, Lang::Tr).is_ok());
         clip.title = Some(" ".into());
-        assert!(clip_post(URL, "clip_1", &clip).is_err());
+        assert!(clip_post(URL, "clip_1", &clip, Lang::Tr).is_err());
     }
 
     #[test]
@@ -158,7 +170,7 @@ mod tests {
     async fn live_clip_plays_as_mp4() {
         let client = reqwest::Client::new();
         let parsed = crate::converters::parser::parse_message(URL).unwrap();
-        let post = fetch(&client, &parsed)
+        let post = fetch(&client, &parsed, Lang::Tr)
             .await
             .expect("the clip must be read");
         let file = crate::converters::builtin::media::download(&post.media[0].url, 50 << 20).await;

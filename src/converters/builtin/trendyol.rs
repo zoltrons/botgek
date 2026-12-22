@@ -9,12 +9,15 @@
 //! is no card (an error), and an unreadable price or image makes `shop::product_post` log a
 //! warning.
 
+use crate::locale::Lang;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::BuiltinPost;
-use super::shop::{MAX_TITLE_CHARS, Product, RATING, REVIEWS, product_post, savings, value};
+use super::shop::{
+    MAX_TITLE_CHARS, Product, RATING, REVIEWS, low_stock, product_post, savings, value,
+};
 use crate::converters::parser::{ParsedPost, Platform};
 use crate::utils::truncate_chars;
 
@@ -56,16 +59,21 @@ static CANONICAL: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid canonical regex")
 });
 
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let url = &parsed.original_url;
     let product = super::read_markdown(client, url, |markdown| {
-        parse_product(markdown, url).ok_or_else(|| format!("Trendyol product unreadable: {url}"))
+        parse_product(markdown, url, lang)
+            .ok_or_else(|| format!("Trendyol product unreadable: {url}"))
     })
     .await?;
     Ok(product_post(Platform::Trendyol, "Trendyol", &product))
 }
 
-fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
+fn parse_product(markdown: &str, source_url: &str, lang: Lang) -> Option<Product> {
     let lines: Vec<&str> = markdown
         .lines()
         .map(str::trim)
@@ -94,6 +102,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     let free = info.contains(&"Ücretsiz Kargo");
 
     Some(Product {
+        lang,
         // "… Kedi Damla 50 ml | Anti Hairball | Biotin Damla": anything after "|" is a search tag.
         title: truncate_chars(
             caps[3].split(" | ").next().unwrap_or("").trim(),
@@ -110,8 +119,8 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         )),
         deal: after[..buy_end]
             .contains(&"Kampanyalı Fiyat")
-            .then(|| "Kampanyalı fiyat".to_string()),
-        savings: savings(price_now.as_deref(), price_was.as_deref()),
+            .then(|| lang.pick("Kampanyalı fiyat", "Sale price").to_string()),
+        savings: savings(price_now.as_deref(), price_was.as_deref(), lang),
         price_now,
         price_was,
         rating: after
@@ -129,7 +138,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         availability: before
             .iter()
             .find_map(|l| LOW_STOCK.captures(l))
-            .map(|c| format!("Son {} adet", &c[1])),
+            .map(|c| low_stock(&c[1], lang)),
         seller: SELLER.captures(markdown).map(|c| c[1].trim().to_string()),
         return_days: None,
         image: before
@@ -138,7 +147,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
             .map(|c| format!("https://cdn.dsmcdn.com/{}", &c[1])),
         specs: specs(after),
         accent: TRENDYOL_ORANGE,
-        button_label: "Trendyol'da aç",
+        button_label: lang.pick("Trendyol'da aç", "Open on Trendyol"),
     })
 }
 
@@ -265,7 +274,12 @@ Ekran Boyutu
 ";
 
     fn sample() -> Product {
-        parse_product(SAMPLE, "https://www.trendyol.com/apple/x-p-857296077").unwrap()
+        parse_product(
+            SAMPLE,
+            "https://www.trendyol.com/apple/x-p-857296077",
+            Lang::Tr,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -313,7 +327,7 @@ Ekran Boyutu
             "Kampanyalı Fiyat\n\nSepette\n\n82.172,02 TL\n\n83.899 TL",
             "Trendyol Plus'a Özel\n\nSepette 116,42 TL\n\n122,55 TL129 TL",
         );
-        let p = parse_product(&md, "u").unwrap();
+        let p = parse_product(&md, "u", Lang::Tr).unwrap();
         assert_eq!(p.price_now.as_deref(), Some("122,55 TL"));
         assert_eq!(p.price_was.as_deref(), Some("129 TL"));
         assert_eq!(p.savings.as_deref(), Some("−%5"));
@@ -323,7 +337,7 @@ Ekran Boyutu
     #[test]
     fn conditional_shipping_shows_only_the_date_and_card_uses_trendyol_button() {
         let md = SAMPLE.replace("Ücretsiz Kargo", "350 TL ve Üzeri Kargo Bedava");
-        let p = parse_product(&md, "u").unwrap();
+        let p = parse_product(&md, "u", Lang::Tr).unwrap();
         assert_eq!(p.delivery.as_ref().unwrap().0, "");
         let card = build_card(&p, 0);
         let all = description(&card);
@@ -334,18 +348,28 @@ Ekran Boyutu
     }
 
     #[test]
+    fn english_reader_gets_english_labels() {
+        let p = parse_product(SAMPLE, "u", Lang::En).unwrap();
+        assert_eq!(p.deal.as_deref(), Some("Sale price"));
+        assert_eq!(p.savings.as_deref(), Some("−2%"));
+        assert_eq!(p.availability.as_deref(), Some("Only 1 left"));
+        assert_eq!(p.button_label, "Open on Trendyol");
+        assert!(description(&build_card(&p, 0)).contains("★ 4.6 · 158 reviews\nFree delivery · "));
+    }
+
+    #[test]
     fn brand_without_its_own_page_is_read_too() {
         let md = SAMPLE.replace(
             "# [**Apple**](https://www.trendyol.com/apple-x-b101470)",
             "# **TP Tekinoğlu Plastik**",
         );
-        let p = parse_product(&md, "u").unwrap();
+        let p = parse_product(&md, "u", Lang::Tr).unwrap();
         assert_eq!(p.brand.as_deref(), Some("TP Tekinoğlu Plastik"));
         assert!(p.title.starts_with("Yenilenmiş iPhone 16 Pro Max"));
     }
 
     #[test]
     fn missing_product_page_is_rejected() {
-        assert!(parse_product("Aradığınız Sayfa Bulunamadı", "u").is_none());
+        assert!(parse_product("Aradığınız Sayfa Bulunamadı", "u", Lang::Tr).is_none());
     }
 }

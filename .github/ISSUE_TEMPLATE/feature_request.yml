@@ -40,7 +40,7 @@ body:
       options:
         - Converter / platform
         - Card appearance
-        - Admin panel
+        - Settings screen (/settings)
         - AI chat
         - Commands
         - Docker / deployment

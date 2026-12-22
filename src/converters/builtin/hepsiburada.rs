@@ -7,6 +7,7 @@
 //! is no card (an error), and an unreadable price or image makes `shop::product_post` log a
 //! warning.
 
+use crate::locale::Lang;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -42,16 +43,21 @@ static PRICE_LINE: LazyLock<Regex> =
 static VARIANT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([^:\[\]!*]+): (\S.*)$").expect("valid variant regex"));
 
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let url = &parsed.original_url;
     let product = super::read_markdown(client, url, |markdown| {
-        parse_product(markdown, url).ok_or_else(|| format!("Hepsiburada product unreadable: {url}"))
+        parse_product(markdown, url, lang)
+            .ok_or_else(|| format!("Hepsiburada product unreadable: {url}"))
     })
     .await?;
     Ok(product_post(Platform::Hepsiburada, "Hepsiburada", &product))
 }
 
-fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
+fn parse_product(markdown: &str, source_url: &str, lang: Lang) -> Option<Product> {
     let lines: Vec<&str> = markdown
         .lines()
         .map(str::trim)
@@ -78,12 +84,13 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         .map(std::string::ToString::to_string);
 
     Some(Product {
+        lang,
         title: truncate_chars(caps[2].trim(), MAX_TITLE_CHARS),
         clean_url: source_url.to_string(),
         store: "Hepsiburada".to_string(),
         brand: Some(truncate_chars(caps[1].trim(), 30)),
         deal: None,
-        savings: savings(price_now.as_deref(), price_was.as_deref()),
+        savings: savings(price_now.as_deref(), price_was.as_deref(), lang),
         price_now,
         price_was,
         rating: after
@@ -109,7 +116,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         }),
         specs: specs(buy, after),
         accent: HEPSIBURADA_ORANGE,
-        button_label: "Hepsiburada'da aç",
+        button_label: lang.pick("Hepsiburada'da aç", "Open on Hepsiburada"),
     })
 }
 
@@ -158,6 +165,7 @@ fn specs(buy: &[&str], after: &[&str]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::converters::builtin::shop::{build_card, description};
 
     /// Sample shortened from datacat's output for a real hepsiburada.com product page.
     const SAMPLE: &str = r#"Markdown Content:
@@ -233,6 +241,7 @@ Satıcı: cemil shop
         parse_product(
             SAMPLE,
             "https://www.hepsiburada.com/apple-macbook-air-m5-pm-HBC0000D5X0MD",
+            Lang::Tr,
         )
         .unwrap()
     }
@@ -270,12 +279,22 @@ Satıcı: cemil shop
     }
 
     #[test]
+    fn english_reader_gets_english_labels() {
+        let p = parse_product(SAMPLE, "u", Lang::En).unwrap();
+        assert_eq!(p.savings.as_deref(), Some("−5%"));
+        assert_eq!(p.button_label, "Open on Hepsiburada");
+        let card = build_card(&p, 0);
+        assert!(description(&card).contains("★ 4.8 · 37 reviews"));
+        assert_eq!(card.embed.unwrap()["footer"]["text"], "sold by CEPCENTER");
+    }
+
+    #[test]
     fn single_price_has_no_old_price_and_estimated_date_is_read() {
         let md = SAMPLE.replace("83.300 TL\n", "Kredi\n").replace(
             "Bugün kargoda",
             "Tahmini **26 Kasım Perşembe** günü kargoda",
         );
-        let p = parse_product(&md, "u").unwrap();
+        let p = parse_product(&md, "u", Lang::Tr).unwrap();
         assert_eq!(p.price_now.as_deref(), Some("79.380,00 TL"));
         assert_eq!((p.price_was, p.savings), (None, None));
         assert_eq!(
@@ -286,6 +305,6 @@ Satıcı: cemil shop
 
     #[test]
     fn missing_product_page_is_rejected() {
-        assert!(parse_product("Markdown Content:\n# Sayfa bulunamadı\n", "u").is_none());
+        assert!(parse_product("Markdown Content:\n# Sayfa bulunamadı\n", "u", Lang::Tr).is_none());
     }
 }

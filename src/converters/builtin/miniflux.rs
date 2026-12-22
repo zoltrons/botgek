@@ -1,9 +1,10 @@
 //! Miniflux public share pages (`{http|https}://{host}[/sub/folder]/share/{code}`).
 //!
 //! The page has no OpenGraph tags (Discord's preview is empty), so the article is read from the
-//! `entry-content` section. A long article is shortened and "Devamını oku" opens pages of 3500
+//! `entry-content` section. A long article is shortened and "Read more" opens pages of 3500
 //! characters; the buttons update the message in place (see [`toggle`]).
 
+use crate::locale::Lang;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -11,8 +12,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::components::{
-    action_button, collapsible, link_button, row, section, separator, split_preview, text,
-    thumbnail,
+    action_button, collapsible, link_button, row, section, separator, show_more, split_preview,
+    text, thumbnail,
 };
 use super::pager::paginate;
 use super::{Author, BuiltinPost, CustomCard, render::escape_markdown, unescape_html};
@@ -27,11 +28,11 @@ const ROW_COMPONENT_ID: u64 = 7402;
 pub const CUSTOM_ID_PREFIX: &str = "miniflux:";
 const CUSTOM_ID_LIMIT: usize = 100;
 
-/// Characters per page opened with "Devamını oku". A V2 message has a total text limit of 4000; 500
+/// Characters per page opened with "Read more". A V2 message has a total text limit of 4000; 500
 /// characters are reserved for title, source line and user note.
 const PAGE_CHARS: usize = 3500;
-/// An article up to this length is shown in full; a longer one is cut to it and gets "Devamını
-/// oku".
+/// An article up to this length is shown in full; a longer one is cut to it and gets "Read
+/// more".
 const PREVIEW_CHARS: usize = 1000;
 /// The page's `datetime` has no timezone; it is in the Miniflux account's timezone.
 /// `MINIFLUX_UTC_OFFSET` (`+03:00`, `-05:30`, `3`) sets the offset; the default is Turkish time
@@ -142,7 +143,7 @@ fn split_share_url(raw: &str) -> Option<(String, String)> {
     valid.then(|| (base, code.to_string()))
 }
 
-/// [`split_share_url`]'in tersi.
+/// Inverse of [`split_share_url`].
 fn share_url(base: &str, code: &str) -> String {
     if base.starts_with("http://") {
         format!("{base}/share/{code}")
@@ -151,7 +152,7 @@ fn share_url(base: &str, code: &str) -> String {
     }
 }
 
-pub async fn fetch(parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(parsed: &ParsedPost, lang: Lang) -> Result<BuiltinPost, String> {
     let (host, code) = split_share_url(&parsed.original_url).ok_or("invalid Miniflux address")?;
     let article = fetch_article(&parsed.original_url).await?;
 
@@ -164,7 +165,7 @@ pub async fn fetch(parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     post.created_at = article.created_at;
     post.text = truncate_chars(&article.text, PREVIEW_CHARS);
     post.extra_label = Some("Miniflux".to_string());
-    post.custom_card = Some(build_card(&article, &host, &code));
+    post.custom_card = Some(build_card(&article, &host, &code, lang));
     Ok(post)
 }
 
@@ -335,7 +336,7 @@ impl Markdown {
         let host = Url::parse(&link)
             .ok()
             .and_then(|url| url.host_str().map(str::to_string))
-            .unwrap_or_else(|| "bağlantı".into());
+            .unwrap_or_else(|| "link".into());
         if self.quotes.is_empty() {
             self.block();
             self.out.push_str(&format!("> [{host}]({link})\n\n"));
@@ -540,8 +541,14 @@ fn nav_button(label: &str, action: &str, code: &str, host: &str, disabled: bool)
 }
 
 /// Body component and button row. An article up to `PREVIEW_CHARS` is shown in full with only the
-/// link button; a longer one is shortened first and "Devamını oku" opens pages of 3500 characters.
-fn body_components(article: &Article, host: &str, code: &str, view: View) -> (Value, Value) {
+/// link button; a longer one is shortened first and "Read more" opens pages of 3500 characters.
+fn body_components(
+    article: &Article,
+    host: &str,
+    code: &str,
+    view: View,
+    lang: Lang,
+) -> (Value, Value) {
     let pages = paginate(&article.text, PAGE_CHARS);
     // With a very long host name the `custom_id` exceeds 100 characters; the first page is shown
     // without a button.
@@ -551,7 +558,13 @@ fn body_components(article: &Article, host: &str, code: &str, view: View) -> (Va
     let body = match view {
         _ if !expandable => pages[0].clone(),
         View::Collapsed => {
-            buttons.push(nav_button("Devamını oku", "p0", code, host, false));
+            buttons.push(nav_button(
+                lang.pick("Devamını oku", "Read more"),
+                "p0",
+                code,
+                host,
+                false,
+            ));
             truncate_chars(&article.text, PREVIEW_CHARS)
         }
         View::Page(page) => {
@@ -582,18 +595,28 @@ fn body_components(article: &Article, host: &str, code: &str, view: View) -> (Va
                     page + 1 >= pages.len(),
                 ));
             }
-            buttons.push(nav_button("Daralt", "less", code, host, false));
+            buttons.push(nav_button(
+                lang.pick("Daralt", "Collapse"),
+                "less",
+                code,
+                host,
+                false,
+            ));
             pages[page].clone()
         }
     };
-    buttons.push(link_button("Makaleyi aç", &share_url(host, code), None));
+    buttons.push(link_button(
+        lang.pick("Makaleyi aç", "Open article"),
+        &share_url(host, code),
+        None,
+    ));
     (
         with_id(text(body), BODY_COMPONENT_ID),
         with_id(row(buttons), ROW_COMPONENT_ID),
     )
 }
 
-fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
+fn build_card(article: &Article, host: &str, code: &str, lang: Lang) -> CustomCard {
     let mut header = format!(
         "### [{}]({})\n-# {}",
         escape_markdown(&article.title),
@@ -616,20 +639,19 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
     // needed.
     if article.text.chars().count() <= PAGE_CHARS {
         let open = row(vec![link_button(
-            "Makaleyi aç",
+            lang.pick("Makaleyi aç", "Open article"),
             &share_url(host, code),
             None,
         )]);
         match split_preview(&article.text, PREVIEW_CHARS) {
-            Some((first, rest)) => components.extend([
-                text(first),
-                collapsible("Devamını göster", vec![text(rest)]),
-            ]),
+            Some((first, rest)) => {
+                components.extend([text(first), collapsible(show_more(lang), vec![text(rest)])]);
+            }
             None => components.push(text(article.text.as_str())),
         }
         components.push(open);
     } else {
-        let (body, row) = body_components(article, host, code, View::Collapsed);
+        let (body, row) = body_components(article, host, code, View::Collapsed, lang);
         components.extend([body, row]);
     }
     CustomCard {
@@ -641,9 +663,9 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
     }
 }
 
-/// Click on "Devamını oku" / a page / "Daralt": `components` are the message's current components;
+/// Click on "Read more" / a page / "Collapse": `components` are the message's current components;
 /// only the body text and button row change. On a spoiler card the text stays a spoiler.
-pub async fn toggle(custom_id: &str, components: &mut Value) -> Result<(), String> {
+pub async fn toggle(custom_id: &str, components: &mut Value, lang: Lang) -> Result<(), String> {
     let mut parts = custom_id
         .strip_prefix(CUSTOM_ID_PREFIX)
         .ok_or("invalid id")?
@@ -669,7 +691,7 @@ pub async fn toggle(custom_id: &str, components: &mut Value) -> Result<(), Strin
         return Err("invalid Miniflux address".into());
     }
     let article = fetch_article(&url).await?;
-    let (body, row) = body_components(&article, host, code, view);
+    let (body, row) = body_components(&article, host, code, view, lang);
     if replace_by_id(components, &body, Some(&row)) {
         Ok(())
     } else {
@@ -768,7 +790,7 @@ mod tests {
         let long = "words ".repeat(1300); // 9100 characters
         let article = parse_article(&page(&format!("<p>{long}</p>"))).unwrap();
         let host = "miniflux.turta.us";
-        let card = build_card(&article, host, CODE);
+        let card = build_card(&article, host, CODE, Lang::Tr);
         let mut tree = json!(card.components);
 
         let button = &card.components[3]["components"][0];
@@ -779,7 +801,7 @@ mod tests {
         let collapsed = card.components[2]["content"].as_str().unwrap();
         assert!(collapsed.chars().count() <= PREVIEW_CHARS);
 
-        let (body, row) = body_components(&article, host, CODE, View::Page(1));
+        let (body, row) = body_components(&article, host, CODE, View::Page(1), Lang::Tr);
         assert!(replace_by_id(&mut tree, &body, Some(&row)));
         let pager = &tree[3]["components"];
         assert_eq!(pager[1]["label"], "2/3");
@@ -789,16 +811,34 @@ mod tests {
         let page = tree[2]["content"].as_str().unwrap().chars().count();
         assert!(page > PREVIEW_CHARS && page <= PAGE_CHARS);
         // Anything past the last page is clamped to the last page.
-        let (_, last) = body_components(&article, host, CODE, View::Page(99));
+        let (_, last) = body_components(&article, host, CODE, View::Page(99), Lang::Tr);
         assert_eq!(last["components"][1]["label"], "3/3");
         assert_eq!(last["components"][2]["disabled"], true);
+    }
+
+    #[test]
+    fn english_buttons_replace_the_turkish_ones_of_an_old_card() {
+        let long = "words ".repeat(1300);
+        let article = parse_article(&page(&format!("<p>{long}</p>"))).unwrap();
+        let host = "miniflux.example.com";
+        let mut tree = json!(build_card(&article, host, CODE, Lang::Tr).components);
+        for (view, label) in [(View::Page(0), "Collapse"), (View::Collapsed, "Read more")] {
+            let (body, row) = body_components(&article, host, CODE, view, Lang::En);
+            assert!(replace_by_id(&mut tree, &body, Some(&row)));
+            let buttons = tree[3].to_string();
+            assert!(buttons.contains(label), "{buttons}");
+            assert!(buttons.contains("Open article"), "{buttons}");
+            for turkish in ["Devamını", "Daralt", "Makale"] {
+                assert!(!buttons.contains(turkish), "{turkish}: {buttons}");
+            }
+        }
     }
 
     #[test]
     fn one_page_article_hides_its_rest_in_a_collapsible() {
         let text = "words ".repeat(400); // 2800 characters: fits on one page
         let article = parse_article(&page(&format!("<p>{text}</p>"))).unwrap();
-        let card = build_card(&article, "miniflux.example.com", CODE);
+        let card = build_card(&article, "miniflux.example.com", CODE, Lang::Tr);
         let first = card.components[2]["content"].as_str().unwrap();
         assert!(first.chars().count() <= PREVIEW_CHARS);
         let more = &card.components[3];
@@ -820,7 +860,13 @@ mod tests {
     fn expanded_text_within_one_page_has_no_arrows() {
         let text = "words ".repeat(200); // 1400 characters: more than 1000, fits on one page
         let article = parse_article(&page(&format!("<p>{text}</p>"))).unwrap();
-        let (body, row) = body_components(&article, "miniflux.example.com", CODE, View::Page(0));
+        let (body, row) = body_components(
+            &article,
+            "miniflux.example.com",
+            CODE,
+            View::Page(0),
+            Lang::Tr,
+        );
         assert_eq!(body["content"], article.text);
         let labels: Vec<_> = row["components"]
             .as_array()
@@ -844,7 +890,13 @@ mod tests {
     fn short_text_is_shown_in_full_and_spoiler_is_kept() {
         let text = "bir ".repeat(240); // 960 characters: below the page limit
         let article = parse_article(&page(&format!("<p>{text}</p>"))).unwrap();
-        let (body, row) = body_components(&article, "miniflux.example.com", CODE, View::Collapsed);
+        let (body, row) = body_components(
+            &article,
+            "miniflux.example.com",
+            CODE,
+            View::Collapsed,
+            Lang::Tr,
+        );
         assert_eq!(body["content"], article.text);
         assert_eq!(row["components"].as_array().unwrap().len(), 1);
 

@@ -8,7 +8,7 @@
 //! Contract:
 //! - `SEMVER` → the `Cargo.toml` version (API/notifications; from the tag if there is one).
 //! - `DISPLAY` → `X.Y.Z+5.g8fc2692` (5 commits after the tag), or plain `X.Y.Z` for a release.
-//! - `FULL` → `vX.Y.Z+5.g8fc2692` (shown in the panel).
+//! - `FULL` → `vX.Y.Z+5.g8fc2692` (startup log, MCP).
 //! - `IS_RELEASE` → exact tag match + clean tree.
 //!
 //! Without git information (Docker/tarball context) the `Cargo.toml` version is used with a
@@ -41,7 +41,7 @@ const fn build_flag(value: Option<&str>) -> bool {
 pub const SEMVER: &str = build_or!("BOTGEK_VERSION_SEMVER", env!("CARGO_PKG_VERSION"));
 /// Full version (e.g. `0.2.0+5.g8fc2692.dirty`).
 pub const DISPLAY: &str = build_or!("BOTGEK_VERSION_DISPLAY", env!("CARGO_PKG_VERSION"));
-/// Full version with a `v` prefix (shown in the panel).
+/// Full version with a `v` prefix (startup log, MCP).
 pub const FULL: &str = build_or!(
     "BOTGEK_VERSION_FULL",
     concat!("v", env!("CARGO_PKG_VERSION"))

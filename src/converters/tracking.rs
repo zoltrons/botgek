@@ -10,20 +10,22 @@
 //!   card is deleted and a new link, if any, is converted through the normal flow.
 //! - An edit during the message's conversion waits until the card is recorded.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use serenity::all::{Context, MessageId, MessageType, MessageUpdateEvent};
-use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use super::parser;
 use crate::config::Config;
-use crate::settings::AppSettings;
+use crate::settings::SharedSettings;
 
 /// Edits of messages older than this are ignored: a new card in the middle of the channel after
 /// editing an old message would be unexpected.
 const EDIT_WINDOW: Duration = Duration::from_secs(3600);
+/// An update that arrives this long after the last edit is not that edit: Discord resends the old
+/// `edited_timestamp` when embeds load or when the bot hides a link preview. Taking it for an edit
+/// would make a second card.
+const EDIT_EVENT_DELAY: i64 = 60;
 
 /// Deletes the card made from a deleted message, if any.
 pub async fn source_deleted(ctx: &Context, source_id: MessageId) {
@@ -101,7 +103,7 @@ pub async fn source_edited(
     event: &MessageUpdateEvent,
     client: &reqwest::Client,
     config: &Config,
-    settings: &Arc<RwLock<AppSettings>>,
+    settings: &SharedSettings,
 ) {
     // Updates that do not change the content, such as resolving embeds, have no `edited_timestamp`;
     // only real edits are handled (otherwise the first send would convert twice).
@@ -122,7 +124,7 @@ pub async fn source_edited(
     if let Some(mut done) = super::mark(event.id, super::Change::Edited) {
         let _ = done.changed().await;
     }
-    if too_old(event.id) {
+    if too_old(event.id) || !just_edited(edited_at.unix_timestamp()) {
         return;
     }
 
@@ -169,14 +171,19 @@ pub async fn source_edited(
         message.member = event.member.clone().flatten();
     }
 
-    let parent_id =
-        crate::handler::discord_thread_parent(ctx, message.guild_id, message.channel_id).await;
-    let message_settings =
-        settings
-            .read()
-            .await
-            .get_message_settings(message.guild_id, message.channel_id, parent_id);
+    let message_settings = crate::locale::resolve(
+        ctx,
+        settings,
+        message.guild_id,
+        message.channel_id,
+        Some(message.author.id),
+    )
+    .await;
     super::enqueue_message(ctx, &message, client, config, &message_settings).await;
+}
+
+fn just_edited(edited_at: i64) -> bool {
+    crate::utils::unix_secs() as i64 - edited_at <= EDIT_EVENT_DELAY
 }
 
 /// `true` if the message is older than [`EDIT_WINDOW`].
@@ -197,6 +204,14 @@ mod tests {
         assert_eq!(edit_action(a, None), EditAction::RemoveCard);
         assert_eq!(edit_action(a, b), EditAction::Convert);
         assert_eq!(edit_action(None, b), EditAction::Convert);
+    }
+
+    #[test]
+    fn a_later_update_of_an_edited_message_is_not_an_edit() {
+        let now = crate::utils::unix_secs() as i64;
+        assert!(just_edited(now) && just_edited(now - 30));
+        assert!(just_edited(now + 5), "clock skew");
+        assert!(!just_edited(now - 600));
     }
 
     #[test]

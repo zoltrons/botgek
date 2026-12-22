@@ -2,15 +2,16 @@
 //! (news/announcement links go to [`super::steam_news`]); the `/steam` command uses it too after
 //! searching.
 //!
-//! Data (all in parallel, Turkish store and language):
+//! Data (all in parallel, Turkish store prices, texts in the reader's language):
 //! - `IStoreBrowseService/GetItems`: name, description, developer, release, platform, Steam Deck,
 //!   review summary, images, current price and end of the discount. No key, one request.
-//! - `IStoreService/GetTagList`: tag names (fetched once per process).
+//! - `IStoreService/GetTagList`: tag names (fetched once per process and language).
 //! - `ISteamUserStats/GetNumberOfCurrentPlayers`: players right now.
 //! - SteamDB `GetPriceHistory` (through the datacat proxy; SteamDB answers bots with 403): the
 //!   price history, which gives the last discount, discount frequency and lowest price. The card
 //!   goes out without them if it does not arrive.
 
+use crate::locale::Lang;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -25,7 +26,11 @@ use crate::converters::parser::{ParsedPost, Platform};
 /// Steam's store blue.
 pub(super) const STEAM_BLUE: u32 = 0x66C0F4;
 pub(super) const COUNTRY: &str = "TR";
-pub(super) const LANGUAGE: &str = "turkish";
+/// Language name in Steam's API parameters.
+pub(super) fn api_language(lang: Lang) -> &'static str {
+    lang.pick("turkish", "english")
+}
+
 const ASSET_BASE: &str = "https://shared.akamai.steamstatic.com/store_item_assets/";
 /// Maximum time the card waits for the history; otherwise it goes out without it and the message is
 /// edited when the history arrives ([`enrich`]).
@@ -110,20 +115,24 @@ struct History {
     dollars: bool,
 }
 
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     if let Some(news) = super::steam_news::NewsLink::from_url(&parsed.original_url) {
-        return super::steam_news::fetch(client, parsed, news).await;
+        return super::steam_news::fetch(client, parsed, news, lang).await;
     }
     let appid = app_id(&parsed.original_url).ok_or("Steam app id unreadable")?;
     // A cached history comes immediately; otherwise the request starts only once the game has a
     // price (free or unreleased games must not use the proxy's shared quota).
     let (item, players, tags) = tokio::join!(
-        store_item(client, appid),
+        store_item(client, appid, lang),
         current_players(client, appid),
-        tag_names(client),
+        tag_names(client, lang),
     );
     let item = item?;
-    let mut game = read_item(&item, tags.unwrap_or(&[])).ok_or("Steam game not found")?;
+    let mut game = read_item(&item, tags.unwrap_or(&[]), lang).ok_or("Steam game not found")?;
     game.players = players;
     let history = match &game.price {
         Some(_) if !game.free => price_history(client, appid, HISTORY_FIRST_WAIT).await,
@@ -140,8 +149,11 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     post.title = Some(game.name.clone());
     post.extra_label = Some("Steam".to_string());
     // Does the card have the history? [`needs_enrichment`] tells from the empty text.
-    post.text = history.as_ref().map(history_lines).unwrap_or_default();
-    post.custom_card = Some(build_card(&game, history.as_ref(), now));
+    post.text = history
+        .as_ref()
+        .map(|h| history_lines(h, lang))
+        .unwrap_or_default();
+    post.custom_card = Some(build_card(&game, history.as_ref(), now, lang));
     Ok(post)
 }
 
@@ -154,10 +166,14 @@ pub(super) fn store_url(appid: u64) -> String {
     format!("https://store.steampowered.com/app/{appid}/")
 }
 
-pub(super) async fn store_item(client: &reqwest::Client, appid: u64) -> Result<Value, String> {
+pub(super) async fn store_item(
+    client: &reqwest::Client,
+    appid: u64,
+    lang: Lang,
+) -> Result<Value, String> {
     let input = json!({
         "ids": [{ "appid": appid }],
-        "context": { "language": LANGUAGE, "country_code": COUNTRY },
+        "context": { "language": api_language(lang), "country_code": COUNTRY },
         "data_request": {
             "include_basic_info": true,
             "include_assets": true,
@@ -282,9 +298,13 @@ pub(super) fn needs_enrichment(post: &BuiltinPost) -> bool {
 }
 
 /// Waits for the running history request; if the history arrived, rebuilds the card (from the
-/// cache). Yenile calls this for every card: one that has a history, or a news card, is not fetched
+/// cache). Refresh calls this for every card: one that has a history, or a news card, is not fetched
 /// again.
-pub(super) async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<BuiltinPost> {
+pub(super) async fn enrich(
+    client: &reqwest::Client,
+    post: &BuiltinPost,
+    lang: Lang,
+) -> Option<BuiltinPost> {
     if !needs_enrichment(post) {
         return None;
     }
@@ -305,7 +325,7 @@ pub(super) async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Opti
         user_comment: None,
         original_url: post.url.clone(),
     };
-    let rebuilt = fetch(client, &parsed).await.ok()?;
+    let rebuilt = fetch(client, &parsed, lang).await.ok()?;
     (!rebuilt.text.is_empty()).then_some(rebuilt)
 }
 
@@ -328,30 +348,35 @@ fn with_live_price(points: &mut Vec<PricePoint>, price: &Price, now: i64) {
     points.push(live);
 }
 
-static TAGS: OnceCell<Vec<(u64, String)>> = OnceCell::const_new();
+type Tags = OnceCell<Vec<(u64, String)>>;
+static TURKISH_TAGS: Tags = OnceCell::const_new();
+static ENGLISH_TAGS: Tags = OnceCell::const_new();
 
-/// Turkish tag names. An error is not cached; the next card tries again.
-async fn tag_names(client: &reqwest::Client) -> Option<&'static [(u64, String)]> {
-    TAGS.get_or_try_init(|| async {
-        let url = format!(
-            "https://api.steampowered.com/IStoreService/GetTagList/v1/?language={LANGUAGE}"
-        );
-        let body: Value = super::get_json(client, &url).await?;
-        let tags: Vec<(u64, String)> = body["response"]["tags"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|tag| Some((tag["tagid"].as_u64()?, tag["name"].as_str()?.to_string())))
-            .collect();
-        if tags.is_empty() {
-            Err("Steam tag list is empty".to_string())
-        } else {
-            Ok(tags)
-        }
-    })
-    .await
-    .map(Vec::as_slice)
-    .ok()
+/// Tag names in the reader's language. An error is not cached; the next card tries again.
+async fn tag_names(client: &reqwest::Client, lang: Lang) -> Option<&'static [(u64, String)]> {
+    let cache = lang.pick(&TURKISH_TAGS, &ENGLISH_TAGS);
+    cache
+        .get_or_try_init(|| async {
+            let url = format!(
+                "https://api.steampowered.com/IStoreService/GetTagList/v1/?language={}",
+                api_language(lang)
+            );
+            let body: Value = super::get_json(client, &url).await?;
+            let tags: Vec<(u64, String)> = body["response"]["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|tag| Some((tag["tagid"].as_u64()?, tag["name"].as_str()?.to_string())))
+                .collect();
+            if tags.is_empty() {
+                Err("Steam tag list is empty".to_string())
+            } else {
+                Ok(tags)
+            }
+        })
+        .await
+        .map(Vec::as_slice)
+        .ok()
 }
 
 pub(super) fn capsule_url(assets: &Value) -> Option<String> {
@@ -368,7 +393,7 @@ pub(super) fn capsule_url(assets: &Value) -> Option<String> {
     ))
 }
 
-fn read_item(item: &Value, tag_names: &[(u64, String)]) -> Option<Game> {
+fn read_item(item: &Value, tag_names: &[(u64, String)], lang: Lang) -> Option<Game> {
     if item["success"].as_u64() != Some(1) {
         return None;
     }
@@ -399,8 +424,12 @@ fn read_item(item: &Value, tag_names: &[(u64, String)]) -> Option<Game> {
                 .as_str()
                 .filter(|m| !m.trim().is_empty())
                 .map(str::to_string)
-                .or_else(|| release["steam_release_date"].as_i64().map(date))
-                .unwrap_or_else(|| "Yakında".to_string())
+                .or_else(|| {
+                    release["steam_release_date"]
+                        .as_i64()
+                        .map(|t| date(t, lang))
+                })
+                .unwrap_or_else(|| lang.pick("Yakında", "Coming soon").to_string())
         });
     let released = release["steam_release_date"]
         .as_i64()
@@ -469,9 +498,9 @@ fn read_item(item: &Value, tag_names: &[(u64, String)]) -> Option<Game> {
     .map(|(_, label)| label)
     .collect();
     let deck = match p["steam_deck_compat_category"].as_u64() {
-        Some(3) => Some("doğrulandı"),
-        Some(2) => Some("oynanabilir"),
-        Some(1) => Some("desteklenmiyor"),
+        Some(3) => Some(lang.pick("doğrulandı", "verified")),
+        Some(2) => Some(lang.pick("oynanabilir", "playable")),
+        Some(1) => Some(lang.pick("desteklenmiyor", "unsupported")),
         _ => None,
     };
 
@@ -559,28 +588,31 @@ fn read_history(raw: &str, now: i64, live: Option<&Price>) -> Option<History> {
 
 /// The closed card shows only what helps to decide: name, rating, short description and price.
 /// Discount history, review count, genre and platform are in the collapsible section.
-fn build_card(game: &Game, history: Option<&History>, now: i64) -> CustomCard {
-    let header = header(game);
+fn build_card(game: &Game, history: Option<&History>, now: i64, lang: Lang) -> CustomCard {
+    let header = header(game, lang);
     let mut components = vec![match &game.capsule {
         Some(capsule) => section(
             vec![text(header)],
-            thumbnail(capsule, &format!("{} kapağı", game.name)),
+            thumbnail(capsule, &cover_alt(&game.name, lang)),
         ),
         None => text(header),
     }];
     if let Some(description) = &game.description {
         components.push(text(escape_markdown(&short_description(description))));
     }
-    if let Some(price) = price_block(game, now) {
+    if let Some(price) = price_block(game, now, lang) {
         components.push(text(price));
     }
 
-    let details = details(game, history);
+    let details = details(game, history, lang);
     if !details.is_empty() {
-        components.push(collapsible("Ayrıntılar", vec![text(details)]));
+        components.push(collapsible(
+            lang.pick("Ayrıntılar", "Details"),
+            vec![text(details)],
+        ));
     }
     components.push(row(vec![
-        link_button("Steam'de aç", &store_url(game.appid), None),
+        link_button(open_label(lang), &store_url(game.appid), None),
         link_button(
             "SteamDB",
             &format!("https://steamdb.info/app/{}/", game.appid),
@@ -597,9 +629,18 @@ fn build_card(game: &Game, history: Option<&History>, now: i64) -> CustomCard {
     }
 }
 
-/// Name (plain white: the "Steam'de aç" button carries the link), dimmed details and the rating
+/// Alt text of the cover.
+pub(super) fn cover_alt(name: &str, lang: Lang) -> String {
+    lang.pick(format!("{name} kapağı"), format!("{name} cover"))
+}
+
+pub(super) fn open_label(lang: Lang) -> &'static str {
+    lang.pick("Steam'de aç", "Open on Steam")
+}
+
+/// Name (plain white: the "Open on Steam" button carries the link), dimmed details and the rating
 /// line.
-fn header(game: &Game) -> String {
+fn header(game: &Game, lang: Lang) -> String {
     let mut lines = vec![format!("## {}", escape_markdown(&game.name))];
     let mut facts = Vec::new();
     if !game.developers.is_empty() {
@@ -616,12 +657,16 @@ fn header(game: &Game) -> String {
         facts.push(developers);
     }
     match (&game.coming_soon, game.released) {
-        (Some(when), _) => facts.push(format!("Çıkış: {}", escape_markdown(when))),
-        (None, Some(released)) => facts.push(date(released)),
+        (Some(when), _) => facts.push(format!(
+            "{}: {}",
+            lang.pick("Çıkış", "Release"),
+            escape_markdown(when)
+        )),
+        (None, Some(released)) => facts.push(date(released, lang)),
         _ => {}
     }
     if game.early_access {
-        facts.push("Erken Erişim".to_string());
+        facts.push(lang.pick("Erken Erişim", "Early access").to_string());
     }
     if !facts.is_empty() {
         lines.push(format!("-# {}", facts.join(" · ")));
@@ -629,13 +674,17 @@ fn header(game: &Game) -> String {
     let mut reception = Vec::new();
     if let Some(reviews) = &game.reviews {
         reception.push(format!(
-            "**{}** (%{})",
+            "**{}** ({})",
             escape_markdown(&reviews.label),
-            reviews.percent
+            lang.percent(reviews.percent)
         ));
     }
     if let Some(players) = game.players {
-        reception.push(format!("{} anlık oyuncu", compact(players)));
+        reception.push(format!(
+            "{} {}",
+            compact(players, lang),
+            lang.pick("anlık oyuncu", "playing now")
+        ));
     }
     if !reception.is_empty() {
         lines.push(reception.join(" · "));
@@ -653,14 +702,22 @@ fn short_description(description: &str) -> String {
 }
 
 /// Labelled lines of the collapsible section.
-fn details(game: &Game, history: Option<&History>) -> String {
-    let mut lines: Vec<String> = history.map(history_lines).into_iter().collect();
+fn details(game: &Game, history: Option<&History>, lang: Lang) -> String {
+    let mut lines: Vec<String> = history
+        .map(|h| history_lines(h, lang))
+        .into_iter()
+        .collect();
     if let Some(reviews) = &game.reviews {
-        lines.push(format!("**İnceleme:** {}", thousands(reviews.count)));
+        lines.push(format!(
+            "**{}:** {}",
+            lang.pick("İnceleme", "Reviews"),
+            thousands(reviews.count, lang)
+        ));
     }
     if !game.tags.is_empty() {
         lines.push(format!(
-            "**Tür:** {}",
+            "**{}:** {}",
+            lang.pick("Tür", "Genre"),
             escape_markdown(&game.tags.join(", "))
         ));
     }
@@ -674,49 +731,71 @@ fn details(game: &Game, history: Option<&History>) -> String {
 }
 
 /// Lines of the price history that help a buyer: last discount, frequency, lowest price.
-fn history_lines(h: &History) -> String {
+fn history_lines(h: &History, lang: Lang) -> String {
+    let span = span_text(h.span, lang);
     let Some((at, pct)) = h.last_sale else {
-        return format!("Son {} hiç indirime girmedi", span_text(h.span));
+        return lang.pick(
+            format!("Son {span} hiç indirime girmedi"),
+            format!("No discounts in the past {span}"),
+        );
     };
     let count = match h.sales_last_year {
-        0 => "indirime girmedi".to_string(),
-        n => format!("{n} kez indirime girdi"),
+        0 => lang.pick("indirime girmedi", "no discounts").to_string(),
+        1 => lang.pick("1 kez indirime girdi", "1 discount").to_string(),
+        n => lang.pick(format!("{n} kez indirime girdi"), format!("{n} discounts")),
     };
-    format!(
-        "**Son indirim:** %{pct} ({})\n**Son 1 yılda:** {count}\n**En düşük fiyat:** {} (son {})",
-        date(at),
-        money(h.low_cents, h.dollars),
-        span_text(h.span)
+    let (at, pct) = (date(at, lang), lang.percent(pct));
+    let low = money(h.low_cents, h.dollars);
+    lang.pick(
+        format!(
+            "**Son indirim:** {pct} ({at})\n**Son 1 yılda:** {count}\n**En düşük fiyat:** {low} (son {span})"
+        ),
+        format!(
+            "**Last discount:** {pct} ({at})\n**Past year:** {count}\n**Lowest price:** {low} (past {span})"
+        ),
     )
 }
 
 /// The price is the largest text, with the discount below.
-fn price_block(game: &Game, now: i64) -> Option<String> {
+fn price_block(game: &Game, now: i64, lang: Lang) -> Option<String> {
     if game.free {
-        return Some("# Ücretsiz".to_string());
+        return Some(lang.pick("# Ücretsiz", "# Free").to_string());
     }
     let price = game.price.as_ref()?;
     let mut lines = vec![format!("# {}", price.formatted)];
     if price.discount > 0 {
-        let mut deal = format!("**%{} indirim**", price.discount);
+        let mut deal = format!(
+            "**{} {}**",
+            lang.percent(price.discount),
+            lang.pick("indirim", "off")
+        );
         if let Some(original) = &price.original {
             deal = format!("~~{original}~~ {deal}");
         }
         if let Some(ends) = price.ends_at.filter(|t| *t > now) {
-            deal.push_str(&format!(" · <t:{ends}:R> bitiyor"));
+            deal.push_str(&lang.pick(
+                format!(" · <t:{ends}:R> bitiyor"),
+                format!(" · ends <t:{ends}:R>"),
+            ));
         }
         lines.push(deal);
     }
     Some(lines.join("\n"))
 }
 
-/// Period covered by the history, with its suffix: "2 yılda", "8 ayda".
-fn span_text(span: i64) -> String {
+/// Period covered by the history, ready to follow "son" / "past": "2 yılda", "8 ayda"; "2 years",
+/// "8 months", "year".
+fn span_text(span: i64, lang: Lang) -> String {
     let months = (span as f64 / (YEAR as f64 / 12.0)).round().max(1.0) as i64;
-    if months >= 12 {
-        format!("{} yılda", (months as f64 / 12.0).round())
+    let (count, turkish, english) = if months >= 12 {
+        ((months as f64 / 12.0).round() as i64, "yılda", "year")
     } else {
-        format!("{months} ayda")
+        (months, "ayda", "month")
+    };
+    match (lang, count) {
+        (Lang::Tr, _) => format!("{count} {turkish}"),
+        (Lang::En, 1) => english.to_string(),
+        (Lang::En, _) => format!("{count} {english}s"),
     }
 }
 
@@ -729,42 +808,50 @@ fn money(cents: u64, dollars: bool) -> String {
     }
 }
 
-/// Abbreviated number that fits beside the thumbnail: 3.320, 28,5 B, 288 B, 1,2 Mn.
-fn compact(value: u64) -> String {
+/// Abbreviated number that fits beside the thumbnail: 3.320, 28,5 B, 288 B, 1,2 Mn;
+/// 3,320, 28.5K, 288K, 1.2M in English.
+fn compact(value: u64, lang: Lang) -> String {
     let scaled = |divisor: f64, unit: &str| {
         let v = value as f64 / divisor;
-        if v < 100.0 {
-            let text = format!("{v:.1}").replace('.', ",");
-            format!("{} {unit}", text.trim_end_matches(",0"))
+        let text = if v < 100.0 {
+            let text = format!("{v:.1}");
+            text.trim_end_matches(".0")
+                .replace('.', lang.pick(",", "."))
         } else {
-            format!("{} {unit}", thousands(v.round() as u64))
-        }
+            thousands(v.round() as u64, lang)
+        };
+        format!("{text}{unit}")
     };
     match value {
-        0..10_000 => thousands(value),
-        10_000..999_500 => scaled(1_000.0, "B"),
-        _ => scaled(1_000_000.0, "Mn"),
+        0..10_000 => thousands(value, lang),
+        10_000..999_500 => scaled(1_000.0, lang.pick(" B", "K")),
+        _ => scaled(1_000_000.0, lang.pick(" Mn", "M")),
     }
 }
 
-/// 288890 → "288.890".
-pub(super) fn thousands(value: u64) -> String {
+/// 288890 → "288.890" in Turkish, "288,890" in English.
+pub(super) fn thousands(value: u64, lang: Lang) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push('.');
+            out.push(lang.pick('.', ','));
         }
         out.push(digit);
     }
     out
 }
 
-/// Unix seconds → "24 Kas 2026" (Turkish time).
-pub(super) fn date(unix: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
-    ];
+/// Unix seconds → "24 Kas 2026" / "24 Nov 2026" (Turkish time).
+pub(super) fn date(unix: i64, lang: Lang) -> String {
+    let months = lang.pick(
+        [
+            "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
+        ],
+        [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ],
+    );
     let offset = time::UtcOffset::from_hms(3, 0, 0).unwrap_or(time::UtcOffset::UTC);
     match time::OffsetDateTime::from_unix_timestamp(unix) {
         Ok(at) => {
@@ -772,7 +859,7 @@ pub(super) fn date(unix: i64) -> String {
             format!(
                 "{} {} {}",
                 at.day(),
-                MONTHS[usize::from(u8::from(at.month()) - 1)],
+                months[usize::from(u8::from(at.month()) - 1)],
                 at.year()
             )
         }
@@ -787,7 +874,7 @@ pub(super) fn date(unix: i64) -> String {
 pub struct SearchHit {
     pub appid: u64,
     pub name: String,
-    /// "$8.25", "Ücretsiz", or `None` without a price (unreleased).
+    /// "$8.25", "Free", or `None` without a price (unreleased).
     pub price: Option<String>,
 }
 
@@ -803,16 +890,21 @@ impl SearchHit {
 }
 
 /// Steam store search (games/apps only; packages and bundles are skipped).
-pub async fn search(client: &reqwest::Client, term: &str) -> Result<Vec<SearchHit>, String> {
+pub async fn search(
+    client: &reqwest::Client,
+    term: &str,
+    lang: Lang,
+) -> Result<Vec<SearchHit>, String> {
     let url = format!(
-        "https://store.steampowered.com/api/storesearch/?term={}&l={LANGUAGE}&cc={COUNTRY}",
-        urlencoding::encode(term.trim())
+        "https://store.steampowered.com/api/storesearch/?term={}&l={}&cc={COUNTRY}",
+        urlencoding::encode(term.trim()),
+        api_language(lang)
     );
     let body: Value = super::get_json(client, &url).await?;
-    Ok(read_search(&body))
+    Ok(read_search(&body, lang))
 }
 
-fn read_search(body: &Value) -> Vec<SearchHit> {
+fn read_search(body: &Value, lang: Lang) -> Vec<SearchHit> {
     body["items"]
         .as_array()
         .into_iter()
@@ -821,7 +913,7 @@ fn read_search(body: &Value) -> Vec<SearchHit> {
         .filter_map(|item| {
             let price = &item["price"];
             let price = match price["final"].as_u64() {
-                Some(0) => Some("Ücretsiz".to_string()),
+                Some(0) => Some(lang.pick("Ücretsiz", "Free").to_string()),
                 Some(cents) => Some(money(cents, price["currency"].as_str() == Some("USD"))),
                 None => None,
             };
@@ -901,7 +993,7 @@ mod tests {
     #[test]
     fn store_item_is_read_with_turkish_labels_and_discount() {
         let item: Value = serde_json::from_str(DISCOUNTED_ITEM).unwrap();
-        let game = read_item(&item, &tags()).unwrap();
+        let game = read_item(&item, &tags(), Lang::Tr).unwrap();
         assert_eq!(game.appid, 1091500);
         assert_eq!(game.developers, vec!["CD PROJEKT RED"]);
         assert_eq!(
@@ -929,7 +1021,7 @@ mod tests {
 
     #[test]
     fn failed_store_item_is_not_a_game() {
-        assert!(read_item(&json!({"success": 2, "appid": 5}), &[]).is_none());
+        assert!(read_item(&json!({"success": 2, "appid": 5}), &[], Lang::Tr).is_none());
     }
 
     #[test]
@@ -940,7 +1032,7 @@ mod tests {
         assert_eq!(h.sales_last_year, 1);
         assert_eq!(h.last_sale, Some((1_795_741_503, 75)));
         assert!(h.dollars);
-        assert_eq!(span_text(h.span), "2 yılda");
+        assert_eq!(span_text(h.span, Lang::Tr), "2 yılda");
     }
 
     #[test]
@@ -986,11 +1078,11 @@ mod tests {
     #[test]
     fn card_puts_price_first_and_tells_when_it_is_the_lowest() {
         let item: Value = serde_json::from_str(DISCOUNTED_ITEM).unwrap();
-        let mut game = read_item(&item, &tags()).unwrap();
+        let mut game = read_item(&item, &tags(), Lang::Tr).unwrap();
         game.players = Some(23_456);
         // The history is Hades's: lowest $2.06; Cyberpunk's $13.49 is not the lowest.
         let h = read_history(HISTORY, NOW, None).unwrap();
-        let card = build_card(&game, Some(&h), NOW);
+        let card = build_card(&game, Some(&h), NOW, Lang::Tr);
         let all = texts(&card);
         assert!(all.starts_with("## Cyberpunk 2077\n-# CD PROJEKT RED · 10 Ara 2020\n**Çok Olumlu** (%86) · 23,5 B anlık oyuncu\nCyberpunk 2077, Night"), "{all}");
         assert!(all.contains("# $13.49\n~~$44.99~~ **%70 indirim** · <t:1796950800:R> bitiyor\n**Son indirim:** %75 (27 Kas 2026)\n**Son 1 yılda:** 1 kez indirime girdi\n**En düşük fiyat:** $2.06 (son 2 yılda)\n**İnceleme:** 812.345\n**Tür:** Tek Oyunculu, Hikâye Odaklı, Bilimkurgu\n**Platform:** Windows\n**Steam Deck:** doğrulandı"), "{all}");
@@ -999,15 +1091,39 @@ mod tests {
             last_sale: None,
             ..h
         };
-        assert_eq!(history_lines(&never), "Son 2 yılda hiç indirime girmedi");
+        assert_eq!(
+            history_lines(&never, Lang::Tr),
+            "Son 2 yılda hiç indirime girmedi"
+        );
+    }
+
+    #[test]
+    fn english_card_has_english_labels() {
+        let raw = DISCOUNTED_ITEM
+            .replace("Çok Olumlu", "Very Positive")
+            .replace("Night City&#39;de geçen bir aksiyon RYO.", "an action RPG.");
+        let item: Value = serde_json::from_str(&raw).unwrap();
+        let mut game = read_item(&item, &[(19, "Action".into())], Lang::En).unwrap();
+        game.players = Some(23_456);
+        let h = read_history(HISTORY, NOW, None).unwrap();
+        let card = build_card(&game, Some(&h), NOW, Lang::En);
+        let all = texts(&card);
+        assert!(all.starts_with("## Cyberpunk 2077\n-# CD PROJEKT RED · 10 Dec 2020\n**Very Positive** (86%) · 23.5K playing now\n"), "{all}");
+        assert!(all.contains("# $13.49\n~~$44.99~~ **70% off** · ends <t:1796950800:R>\n**Last discount:** 75% (27 Nov 2026)\n**Past year:** 1 discount\n**Lowest price:** $2.06 (past 2 years)\n**Reviews:** 812,345\n**Genre:** Action\n**Platform:** Windows\n**Steam Deck:** verified"), "{all}");
+        let json = Value::Array(card.components).to_string();
+        assert!(!json.contains(|c| "çğıöşüÇĞİÖŞÜ".contains(c)), "{json}");
+        assert_eq!(span_text(YEAR, Lang::En), "year");
+        assert_eq!(span_text(200 * 86_400, Lang::En), "7 months");
+        assert_eq!(compact(288_890, Lang::En), "289K");
+        assert_eq!(compact(10_022_580, Lang::En), "10M");
     }
 
     #[test]
     fn sale_history_sits_in_the_details() {
         let item: Value = serde_json::from_str(DISCOUNTED_ITEM).unwrap();
-        let game = read_item(&item, &tags()).unwrap();
+        let game = read_item(&item, &tags(), Lang::Tr).unwrap();
         let h = read_history(HISTORY, NOW, None).unwrap();
-        let card = build_card(&game, Some(&h), NOW);
+        let card = build_card(&game, Some(&h), NOW, Lang::Tr);
         let details = &card.components[card.components.len() - 2];
         assert_eq!(details["type"], super::super::components::COLLAPSIBLE);
         let inside = details["items"][0]["components"][0]["content"].as_str();
@@ -1022,7 +1138,7 @@ mod tests {
             free: true,
             ..Game::default()
         };
-        let card = build_card(&game, None, NOW);
+        let card = build_card(&game, None, NOW, Lang::Tr);
         assert!(texts(&card).contains("# Ücretsiz"));
 
         let upcoming = Game {
@@ -1031,7 +1147,7 @@ mod tests {
             coming_soon: Some("2027".into()),
             ..Game::default()
         };
-        let all = texts(&build_card(&upcoming, None, NOW));
+        let all = texts(&build_card(&upcoming, None, NOW, Lang::Tr));
         assert!(all.contains("-# Çıkış: 2027"));
         assert!(!all.contains("# $"));
     }
@@ -1055,7 +1171,7 @@ mod tests {
             {"type": "sub", "id": 9, "name": "Paket"},
             {"type": "app", "id": 2, "name": "Yakında Çıkacak"}
         ]});
-        let hits = read_search(&body);
+        let hits = read_search(&body, Lang::Tr);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].label(), "Hades · $8.25");
         assert_eq!(hits[1].label(), "Yakında Çıkacak");
@@ -1063,18 +1179,18 @@ mod tests {
 
     #[test]
     fn numbers_and_dates_read_turkish() {
-        assert_eq!(thousands(288_890), "288.890");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(compact(3_320), "3.320");
-        assert_eq!(compact(28_456), "28,5 B");
-        assert_eq!(compact(30_000), "30 B");
-        assert_eq!(compact(288_890), "289 B");
-        assert_eq!(compact(10_022_580), "10 Mn");
-        assert_eq!(compact(1_234_567), "1,2 Mn");
-        assert_eq!(thousands(1_000_000), "1.000.000");
-        assert_eq!(date(1_600_353_507), "17 Eyl 2020");
-        assert_eq!(span_text(200 * 86_400), "7 ayda");
-        assert_eq!(span_text(800 * 86_400), "2 yılda");
+        assert_eq!(thousands(288_890, Lang::Tr), "288.890");
+        assert_eq!(thousands(999, Lang::Tr), "999");
+        assert_eq!(compact(3_320, Lang::Tr), "3.320");
+        assert_eq!(compact(28_456, Lang::Tr), "28,5 B");
+        assert_eq!(compact(30_000, Lang::Tr), "30 B");
+        assert_eq!(compact(288_890, Lang::Tr), "289 B");
+        assert_eq!(compact(10_022_580, Lang::Tr), "10 Mn");
+        assert_eq!(compact(1_234_567, Lang::Tr), "1,2 Mn");
+        assert_eq!(thousands(1_000_000, Lang::Tr), "1.000.000");
+        assert_eq!(date(1_600_353_507, Lang::Tr), "17 Eyl 2020");
+        assert_eq!(span_text(200 * 86_400, Lang::Tr), "7 ayda");
+        assert_eq!(span_text(800 * 86_400, Lang::Tr), "2 yılda");
         assert_eq!(app_id("https://store.steampowered.com/app/730/"), Some(730));
     }
 
@@ -1090,10 +1206,10 @@ mod tests {
                 user_comment: None,
                 original_url: store_url(appid),
             };
-            let mut post = fetch(&client, &parsed).await.expect("Steam card");
+            let mut post = fetch(&client, &parsed, Lang::Tr).await.expect("Steam card");
             if needs_enrichment(&post) {
                 println!("{appid}: history pending, the card will be updated later");
-                if let Some(enriched) = enrich(&client, &post).await {
+                if let Some(enriched) = enrich(&client, &post, Lang::Tr).await {
                     post = enriched;
                 }
             }
@@ -1107,6 +1223,6 @@ mod tests {
                 .unwrap();
             }
         }
-        assert!(!search(&client, "hades").await.unwrap().is_empty());
+        assert!(!search(&client, "hades", Lang::Tr).await.unwrap().is_empty());
     }
 }

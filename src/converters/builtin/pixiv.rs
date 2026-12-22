@@ -11,6 +11,7 @@
 //! Our own proxy replaces third-party mirrors (`i.pixiv.re` takes 15–25 s when cold, phixiv): a
 //! cold image takes ~2 s, a cached one ~0.4 s (measured 2026-12).
 
+use crate::locale::Lang;
 use serde::Deserialize;
 use tracing::debug;
 
@@ -98,7 +99,11 @@ struct Page {
 }
 
 /// Fetches a Pixiv artwork and turns it into a card.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let Some(id) = artwork_id(&parsed.original_url) else {
         return preview::fetch(parsed, Platform::Pixiv).await;
     };
@@ -117,7 +122,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     };
     // The page list is only for the extra pages; if it is unreadable the first page is enough.
     let pages = pages.and_then(|e| unwrap(e, &id)).unwrap_or_default();
-    illust_post(&illust, &pages)
+    illust_post(&illust, &pages, lang)
 }
 
 fn unwrap<T>(envelope: Envelope<T>, id: &str) -> Result<T, String> {
@@ -218,7 +223,7 @@ fn image(url: &Urls, width: Option<u32>, height: Option<u32>) -> Option<Media> {
     })
 }
 
-fn illust_post(illust: &Illust, pages: &[Page]) -> Result<BuiltinPost, String> {
+fn illust_post(illust: &Illust, pages: &[Page], lang: Lang) -> Result<BuiltinPost, String> {
     let title = illust.illust_title.trim();
     if title.is_empty() && illust.user_name.trim().is_empty() {
         return Err(format!("Pixiv artwork is empty: {}", illust.illust_id));
@@ -258,18 +263,22 @@ fn illust_post(illust: &Illust, pages: &[Page]) -> Result<BuiltinPost, String> {
         match illust.illust_type {
             1 => "Manga",
             2 => "Ugoira",
-            _ => "İllüstrasyon",
+            _ => lang.pick("İllüstrasyon", "Illustration"),
         }
         .to_string(),
     ];
     if illust.page_count > 1 {
-        label.push(format!("{} sayfa", illust.page_count));
+        label.push(format!(
+            "{} {}",
+            illust.page_count,
+            lang.pick("sayfa", "pages")
+        ));
     }
     if illust.bookmark_count > 0 {
         label.push(format!("🔖 {}", format_count(illust.bookmark_count)));
     }
     if illust.ai_type == 2 {
-        label.push("Yapay zekâ".into());
+        label.push(lang.pick("Yapay zekâ", "AI-generated").into());
     }
     match illust.x_restrict {
         1 => label.push("R-18".into()),
@@ -357,7 +366,7 @@ mod tests {
     #[test]
     fn artwork_becomes_a_full_card() {
         let (illust, pages) = sample();
-        let post = illust_post(&illust, &pages).unwrap();
+        let post = illust_post(&illust, &pages, Lang::Tr).unwrap();
         assert_eq!(post.url, "https://www.pixiv.net/artworks/151194171");
         assert_eq!(post.author.name, "浅月のりと");
         assert_eq!(post.author.handle, "norito_a");
@@ -401,13 +410,19 @@ mod tests {
         let (mut illust, _) = sample();
         illust.x_restrict = 1;
         illust.ai_type = 2;
-        let post = illust_post(&illust, &[]).unwrap();
+        let post = illust_post(&illust, &[], Lang::Tr).unwrap();
         assert!(post.sensitive);
         assert!(
             post.extra_label
                 .as_deref()
                 .unwrap()
                 .ends_with("Yapay zekâ · R-18")
+        );
+        illust.illust_type = 0;
+        let english = illust_post(&illust, &[], Lang::En).unwrap();
+        assert_eq!(
+            english.extra_label.as_deref(),
+            Some("Illustration · 2 pages · 🔖 2.1K · AI-generated · R-18")
         );
         assert_eq!(post.media.len(), 1);
     }
@@ -423,7 +438,7 @@ mod tests {
             user_comment: None,
             original_url: url,
         };
-        let post = fetch(&client, &parsed)
+        let post = fetch(&client, &parsed, Lang::Tr)
             .await
             .expect("the artwork must be read");
         println!("{post:#?}");

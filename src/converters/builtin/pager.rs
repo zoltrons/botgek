@@ -12,6 +12,7 @@ use super::components::{ACTION_ROW, action_button};
 use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown, steam_news};
 use crate::config::Config;
 use crate::converters::parser::parse_message;
+use crate::locale::Lang;
 use crate::settings::EngineSettings;
 use crate::utils::truncate_chars;
 
@@ -151,13 +152,13 @@ fn text_url(path: &str) -> Option<String> {
 }
 
 /// "Devamını oku" row below a shortened body; `None` if no post path can be derived.
-pub fn read_more_row(post: &BuiltinPost, hidden: bool) -> Option<Value> {
+pub fn read_more_row(post: &BuiltinPost, hidden: bool, lang: Lang) -> Option<Value> {
     let path = text_path(&post.url)?;
     let flag = if hidden { 's' } else { 'a' };
     Some(json!({
         "type": ACTION_ROW,
         "components": [action_button(
-            "Devamını oku",
+            lang.pick("Devamını oku", "Read more"),
             format!("{TEXT_CUSTOM_ID_PREFIX}0:{flag}:{path}"),
             false,
         )],

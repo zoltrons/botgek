@@ -1,5 +1,5 @@
-//! `/letterboxd takip|bırak|liste`: manages the Letterboxd accounts a channel follows. `/kimizledi
-//! film`: asks, account by account and without a cache, who among the server's followed accounts
+//! `/letterboxd follow|unfollow|list` (Turkish `takip|bırak|liste`): manages the Letterboxd accounts
+//! a channel follows. `/whowatched film` (Turkish `/kimizledi`): asks, account by account and without a cache, who among the server's followed accounts
 //! watched a film and how they rated it; anyone can use it. The polling that posts new diary
 //! entries is in [`crate::letterboxd_feed`].
 //!
@@ -18,18 +18,19 @@ use tracing::{debug, error, warn};
 use super::{bot_is_in_channel, reply_ephemeral};
 use crate::converters::builtin::letterboxd::{self, DiaryError};
 use crate::converters::parser::letterboxd_profile_user;
+use crate::locale::Lang;
 use crate::store::{self, FollowOutcome};
 
 pub const LETTERBOXD_COMMAND: &str = "letterboxd";
-pub const WHO_WATCHED_COMMAND: &str = "kimizledi";
+pub const WHO_WATCHED_COMMAND: &str = "whowatched";
 const FILM_OPTION: &str = "film";
 /// One query at a time for the whole bot: this public command must not flood Letterboxd and get the
 /// shared IP blocked (including previews and the follow feed).
 static WHO_WATCHED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-const FOLLOW: &str = "takip";
-const UNFOLLOW: &str = "bırak";
-const LIST: &str = "liste";
-const USER_OPTION: &str = "kullanıcı";
+const FOLLOW: &str = "follow";
+const UNFOLLOW: &str = "unfollow";
+const LIST: &str = "list";
+const USER_OPTION: &str = "user";
 /// Maximum accounts per command, separated by commas: following fetches each account's feed.
 const MAX_USERS_PER_COMMAND: usize = 10;
 /// Follow limit per server: bounds the length of a polling round.
@@ -40,6 +41,11 @@ pub fn definitions() -> Vec<CreateCommand> {
         CreateCommandOption::new(
             CommandOptionType::String,
             USER_OPTION,
+            "Letterboxd username or profile link; separate several with commas",
+        )
+        .name_localized("tr", "kullanıcı")
+        .description_localized(
+            "tr",
             "Letterboxd kullanıcı adı ya da profil bağlantısı; birden çoksa virgülle ayır",
         )
         .required(true)
@@ -47,7 +53,11 @@ pub fn definitions() -> Vec<CreateCommand> {
     };
     vec![
         CreateCommand::new(LETTERBOXD_COMMAND)
-            .description("Letterboxd hesaplarının izlediklerini bu kanala gönderir.")
+            .description("Posts what Letterboxd accounts watch in this channel.")
+            .description_localized(
+                "tr",
+                "Letterboxd hesaplarının izlediklerini bu kanala gönderir.",
+            )
             .default_member_permissions(Permissions::MANAGE_GUILD)
             .add_integration_type(InstallationContext::Guild)
             .add_context(InteractionContext::Guild)
@@ -55,33 +65,52 @@ pub fn definitions() -> Vec<CreateCommand> {
                 CreateCommandOption::new(
                     CommandOptionType::SubCommand,
                     FOLLOW,
-                    "Hesabın yeni izlediklerini bu kanala gönderir",
+                    "Posts an account's new diary entries in this channel",
                 )
+                .name_localized("tr", "takip")
+                .description_localized("tr", "Hesabın yeni izlediklerini bu kanala gönderir")
                 .add_sub_option(user()),
             )
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::SubCommand,
                     UNFOLLOW,
-                    "Hesabın bu kanaldaki takibini bırakır",
+                    "Stops following an account in this channel",
                 )
+                .name_localized("tr", "bırak")
+                .description_localized("tr", "Hesabın bu kanaldaki takibini bırakır")
                 .add_sub_option(user()),
             )
-            .add_option(CreateCommandOption::new(
-                CommandOptionType::SubCommand,
-                LIST,
-                "Sunucuda takip edilen hesapları kanallara göre listeler",
-            )),
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    LIST,
+                    "Lists the accounts followed in this server by channel",
+                )
+                .name_localized("tr", "liste")
+                .description_localized(
+                    "tr",
+                    "Sunucuda takip edilen hesapları kanallara göre listeler",
+                ),
+            ),
         CreateCommand::new(WHO_WATCHED_COMMAND)
-            .description("Sunucuda takip edilen Letterboxd hesaplarından filmi kimler izledi?")
+            .name_localized("tr", "kimizledi")
+            .description(
+                "Who among the Letterboxd accounts followed in this server watched a film?",
+            )
+            .description_localized(
+                "tr",
+                "Sunucuda takip edilen Letterboxd hesaplarından filmi kimler izledi?",
+            )
             .add_integration_type(InstallationContext::Guild)
             .add_context(InteractionContext::Guild)
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     FILM_OPTION,
-                    "Film adı ya da Letterboxd bağlantısı",
+                    "Film name or Letterboxd link",
                 )
+                .description_localized("tr", "Film adı ya da Letterboxd bağlantısı")
                 .required(true)
                 .max_length(200),
             ),
@@ -97,11 +126,15 @@ pub fn is_letterboxd_command(command: &CommandInteraction) -> bool {
 }
 
 pub async fn handle(ctx: &Context, command: &CommandInteraction, http_client: &reqwest::Client) {
+    let lang = Lang::from_locale(&command.locale);
     let Some(guild_id) = command.guild_id.filter(|_| bot_is_in_channel(command)) else {
         reply_ephemeral(
             ctx,
             command,
-            "Letterboxd takibi yalnızca botun ekli olduğu sunucu kanallarında çalışır.",
+            lang.pick(
+                "Letterboxd takibi yalnızca botun ekli olduğu sunucu kanallarında çalışır.",
+                "Letterboxd commands only work in server channels the bot has been added to.",
+            ),
         )
         .await;
         return;
@@ -129,23 +162,33 @@ pub async fn handle(ctx: &Context, command: &CommandInteraction, http_client: &r
     let content = match (sub.name.as_str(), raw_user) {
         (LIST, _) => {
             let follows = store::blocking(move || store::letterboxd_follows(Some(guild_id))).await;
-            guild_list(&follows)
+            guild_list(&follows, lang)
         }
         (FOLLOW | UNFOLLOW, Some(raw)) => {
             let users = usernames(raw);
             if users.is_empty() {
-                "Geçerli bir Letterboxd kullanıcı adı ya da profil bağlantısı ver.".to_string()
+                lang.pick(
+                    "Geçerli bir Letterboxd kullanıcı adı ya da profil bağlantısı ver.",
+                    "Enter a valid Letterboxd username or profile link.",
+                )
+                .to_string()
             } else if users.len() > MAX_USERS_PER_COMMAND {
-                format!("Tek seferde en fazla {MAX_USERS_PER_COMMAND} hesap verebilirsin.")
+                lang.pick(
+                    format!("Tek seferde en fazla {MAX_USERS_PER_COMMAND} hesap verebilirsin."),
+                    format!("You can enter at most {MAX_USERS_PER_COMMAND} accounts at a time."),
+                )
             } else {
                 let mut lines = Vec::with_capacity(users.len());
                 for user in users {
                     lines.push(match user {
-                        Err(raw) => format!("`{raw}` geçerli bir Letterboxd hesabı değil."),
+                        Err(raw) => lang.pick(
+                            format!("`{raw}` geçerli bir Letterboxd hesabı değil."),
+                            format!("`{raw}` is not a valid Letterboxd account."),
+                        ),
                         Ok(user) if sub.name == FOLLOW => {
-                            follow(http_client, guild_id, channel_id, user).await
+                            follow(http_client, guild_id, channel_id, user, lang).await
                         }
-                        Ok(user) => unfollow(channel_id, user).await,
+                        Ok(user) => unfollow(channel_id, user, lang).await,
                     });
                 }
                 lines.join("\n")
@@ -183,13 +226,17 @@ async fn who_watched(
         warn!(interaction = %command.id, "Interaction could not be deferred: {err:?}");
         return;
     }
+    let lang = Lang::from_locale(&command.locale);
     let users = store::blocking(move || store::letterboxd_guild_users(guild_id)).await;
     let notice =
         |content: String| json!({ "content": content, "allowed_mentions": { "parse": [] } });
     let body = if users.is_empty() {
         notice(
-            "Bu sunucu henüz bir Letterboxd hesabı takip etmiyor. Önce `/letterboxd takip` ile ekle."
-                .to_string(),
+            lang.pick(
+                "Bu sunucu henüz bir Letterboxd hesabı takip etmiyor. Önce `/letterboxd takip` ile ekle.",
+                "This server does not follow any Letterboxd accounts yet. Add one with `/letterboxd follow` first.",
+            )
+            .to_string(),
         )
     } else {
         match letterboxd::find_film(http_client, &query).await {
@@ -203,7 +250,7 @@ async fn who_watched(
                         Ok(None) => {}
                         // When rate limited the rest are not requested; they count as unreadable.
                         Err(DiaryError::Throttled) => {
-                            warn!("Letterboxd rate limit: /kimizledi was cut short");
+                            warn!("Letterboxd rate limit: /whowatched was cut short");
                             failed += users.len() - index;
                             break;
                         }
@@ -216,19 +263,28 @@ async fn who_watched(
                         }
                     }
                 }
-                letterboxd::who_watched_card(&film, watched, users.len(), failed)
+                letterboxd::who_watched_card(&film, watched, users.len(), failed, lang)
             }
-            Ok(None) => notice(format!(
-                "`{}` için Letterboxd'da film bulunamadı.",
-                query.replace('`', "")
-            )),
+            Ok(None) => {
+                let query = query.replace('`', "");
+                notice(lang.pick(
+                    format!("`{query}` için Letterboxd'da film bulunamadı."),
+                    format!("No film found on Letterboxd for `{query}`."),
+                ))
+            }
             Err(err) => {
                 debug!("Letterboxd film search failed ({query}): {err}");
-                notice("Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene.".to_string())
+                notice(
+                    lang.pick(
+                        "Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene.",
+                        "Letterboxd is not responding right now. Try again in a moment.",
+                    )
+                    .to_string(),
+                )
             }
         }
     };
-    // A deferred response can be edited into a V2 card (as `/dönüştür` does in private channels).
+    // A deferred response can be edited into a V2 card (as `/convert` does in private channels).
     if let Err(err) = ctx
         .http
         .edit_original_interaction_response(&command.token, &body, Vec::new())
@@ -243,6 +299,7 @@ async fn follow(
     guild_id: GuildId,
     channel_id: ChannelId,
     user: String,
+    lang: Lang,
 ) -> String {
     match letterboxd::diary(http_client, &user).await {
         Ok(entries) => {
@@ -254,42 +311,63 @@ async fn follow(
             })
             .await;
             match outcome {
-                FollowOutcome::Added => {
-                    format!("✅ `{user}` takip ediliyor. Yeni izledikleri bu kanala gelecek.")
-                }
-                FollowOutcome::Exists => format!("Bu kanal `{user}` hesabını zaten takip ediyor."),
-                FollowOutcome::Full => format!(
-                    "`{user}` eklenemedi: bu sunucu en fazla {MAX_FOLLOWS_PER_GUILD} Letterboxd hesabı takip edebilir."
+                FollowOutcome::Added => lang.pick(
+                    format!("✅ `{user}` takip ediliyor. Yeni izledikleri bu kanala gelecek."),
+                    format!("✅ Following `{user}`. New diary entries will be posted in this channel."),
                 ),
-                FollowOutcome::Failed => {
-                    format!("`{user}` takibi kaydedilemedi, biraz sonra yeniden dene.")
-                }
+                FollowOutcome::Exists => lang.pick(
+                    format!("Bu kanal `{user}` hesabını zaten takip ediyor."),
+                    format!("This channel already follows `{user}`."),
+                ),
+                FollowOutcome::Full => lang.pick(
+                    format!("`{user}` eklenemedi: bu sunucu en fazla {MAX_FOLLOWS_PER_GUILD} Letterboxd hesabı takip edebilir."),
+                    format!("Could not add `{user}`: a server can follow at most {MAX_FOLLOWS_PER_GUILD} Letterboxd accounts."),
+                ),
+                FollowOutcome::Failed => lang.pick(
+                    format!("`{user}` takibi kaydedilemedi, biraz sonra yeniden dene."),
+                    format!("Could not save the follow for `{user}`. Try again in a moment."),
+                ),
             }
         }
-        Err(DiaryError::NotFound) => format!("`{user}` adlı bir Letterboxd hesabı bulunamadı."),
+        Err(DiaryError::NotFound) => lang.pick(
+            format!("`{user}` adlı bir Letterboxd hesabı bulunamadı."),
+            format!("No Letterboxd account named `{user}` was found."),
+        ),
         Err(err) => {
             debug!("Letterboxd feed could not be verified ({user}): {err:?}");
-            format!(
-                "`{user}` doğrulanamadı: Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene."
+            lang.pick(
+                format!("`{user}` doğrulanamadı: Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene."),
+                format!("Could not check `{user}`: Letterboxd is not responding right now. Try again in a moment."),
             )
         }
     }
 }
 
-async fn unfollow(channel_id: ChannelId, user: String) -> String {
+async fn unfollow(channel_id: ChannelId, user: String, lang: Lang) -> String {
     let name = user.clone();
     if store::blocking(move || store::unfollow_letterboxd(channel_id, &name)).await {
-        format!("`{user}` artık bu kanalda takip edilmiyor.")
+        lang.pick(
+            format!("`{user}` artık bu kanalda takip edilmiyor."),
+            format!("`{user}` is no longer followed in this channel."),
+        )
     } else {
-        format!("Bu kanal `{user}` hesabını takip etmiyor.")
+        lang.pick(
+            format!("Bu kanal `{user}` hesabını takip etmiyor."),
+            format!("This channel does not follow `{user}`."),
+        )
     }
 }
 
 /// Comma-separated input → usernames in order, without duplicates; an invalid part is returned as
 /// `Err` (trimmed). Empty parts are skipped.
-fn guild_list(follows: &[store::LetterboxdFollow]) -> String {
+fn guild_list(follows: &[store::LetterboxdFollow], lang: Lang) -> String {
     if follows.is_empty() {
-        return "Bu sunucuda henüz takip edilen Letterboxd hesabı yok.".to_string();
+        return lang
+            .pick(
+                "Bu sunucuda henüz takip edilen Letterboxd hesabı yok.",
+                "No Letterboxd accounts are followed in this server yet.",
+            )
+            .to_string();
     }
     let mut by_channel: std::collections::BTreeMap<ChannelId, Vec<&str>> =
         std::collections::BTreeMap::default();
@@ -299,7 +377,11 @@ fn guild_list(follows: &[store::LetterboxdFollow]) -> String {
             .or_default()
             .push(&follow.username);
     }
-    let mut text = format!("Sunucuda {}/{MAX_FOLLOWS_PER_GUILD} takip:", follows.len());
+    let count = follows.len();
+    let mut text = lang.pick(
+        format!("Sunucuda {count}/{MAX_FOLLOWS_PER_GUILD} takip:"),
+        format!("Followed in this server ({count}/{MAX_FOLLOWS_PER_GUILD}):"),
+    );
     for (channel, names) in by_channel {
         let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
         let line = format!("\n<#{channel}>: {}", names.join(", "));
@@ -347,19 +429,27 @@ mod tests {
     #[test]
     fn guild_list_groups_by_channel_and_stays_under_discord_limit() {
         let follow = |channel: u64, name: &str| store::LetterboxdFollow {
+            guild_id: GuildId::new(1),
             channel_id: ChannelId::new(channel),
             username: name.to_string(),
             last_entry: 0,
         };
         assert_eq!(
-            guild_list(&[follow(2, "bob"), follow(1, "ana"), follow(2, "cem")]),
+            guild_list(
+                &[follow(2, "bob"), follow(1, "ana"), follow(2, "cem")],
+                Lang::Tr
+            ),
             "Sunucuda 3/50 takip:\n<#1>: `ana`\n<#2>: `bob`, `cem`"
         );
-        assert!(guild_list(&[]).contains("henüz"));
+        assert_eq!(
+            guild_list(&[follow(1, "ana")], Lang::En),
+            "Followed in this server (1/50):\n<#1>: `ana`"
+        );
+        assert!(guild_list(&[], Lang::Tr).contains("henüz"));
         let many: Vec<_> = (1..=50)
             .map(|i| follow(10_000_000_000_000_000_000 + i, "uzun_bir_kullanici_adi"))
             .collect();
-        let text = guild_list(&many);
+        let text = guild_list(&many, Lang::Tr);
         assert!(text.len() <= 2_000 && text.ends_with('…'), "{}", text.len());
     }
 
@@ -400,11 +490,16 @@ mod tests {
         assert_eq!(json["integration_types"], serde_json::json!([0]));
         assert_eq!(json["options"].as_array().map(Vec::len), Some(3));
         assert_eq!(json["options"][0]["options"][0]["name"], USER_OPTION);
+        // Turkish clients keep today's names.
+        for (index, name) in ["takip", "bırak", "liste"].iter().enumerate() {
+            assert_eq!(json["options"][index]["name_localizations"]["tr"], *name);
+        }
 
         // The query command is public: it needs no admin permission.
         let who =
             serde_json::to_value(&definitions()[1]).expect("the command must serialize to JSON");
         assert_eq!(who["name"], WHO_WATCHED_COMMAND);
+        assert_eq!(who["name_localizations"]["tr"], "kimizledi");
         assert!(who["default_member_permissions"].is_null());
         assert_eq!(who["contexts"], serde_json::json!([0]));
     }

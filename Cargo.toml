@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 authors = ["Eray"]
 license = "MIT"
-description = "Social media link converter for Discord: Components V2 cards, admin panel and AI chat"
+description = "Social media link converter for Discord: Components V2 cards, per-server settings and AI chat"
 repository = "https://github.com/zoltrons/botgek"
 homepage = "https://github.com/zoltrons/botgek"
 readme = "README.md"
@@ -105,7 +105,7 @@ opt-level = 3
 # Thin LTO: a balance between runtime speed and CI build time.
 lto = "thin"
 codegen-units = 16
-# Panics unwind (default): a panic in one task must not kill the process (gateway + panel).
+# Panics unwind (default): a panic in one task must not kill the process (gateway + HTTP server).
 strip = true
 
 # Simplicity and AI-slop guards: keep functions small, forbid silencing lints without a reason.

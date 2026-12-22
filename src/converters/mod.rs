@@ -3,7 +3,8 @@ pub mod parser;
 pub mod tracking;
 
 use serenity::all::{
-    CommandInteraction, Context, Message, MessageId, MessageReference, MessageReferenceKind,
+    CommandInteraction, Context, GuildId, Message, MessageId, MessageReference,
+    MessageReferenceKind,
 };
 use std::sync::LazyLock;
 use std::sync::OnceLock;
@@ -12,6 +13,7 @@ use tokio::sync::mpsc::{self, Sender, error::TrySendError};
 use tracing::{error, warn};
 
 use crate::config::Config;
+use crate::locale::Lang;
 use crate::settings::GuildSettings;
 
 /// The single-consumer conversion queue prevents unbounded tasks per Discord event. When it is full
@@ -22,6 +24,10 @@ pub const CONVERSION_QUEUE_CAPACITY: usize = 32;
 /// video, 30 s timeout) does not delay the cards of other servers; the limit stays below the native
 /// flow's own capacity (`builtin::handle`, 16).
 const CONVERSION_WORKERS: usize = 8;
+
+/// Jobs (running + queued) one server may hold at once, so a link flood in one server leaves room
+/// for the others.
+const GUILD_JOBS: usize = 16;
 
 struct ConversionJob {
     ctx: Context,
@@ -48,6 +54,7 @@ enum Change {
 
 #[derive(Default)]
 struct Active {
+    guild: Option<GuildId>,
     change: Change,
     // Dropping the job drops the sender and wakes the waiting events.
     done: tokio::sync::watch::Sender<()>,
@@ -60,14 +67,31 @@ struct Jobs {
 }
 
 impl Jobs {
-    fn reserve(&mut self, id: MessageId) -> bool {
+    fn reserve(&mut self, id: MessageId, guild: Option<GuildId>) -> bool {
         if self.closing {
+            return false;
+        }
+        if guild.is_some()
+            && self
+                .active
+                .values()
+                .filter(|job| job.guild == guild)
+                .count()
+                >= GUILD_JOBS
+        {
+            warn!(
+                ?guild,
+                "Conversion share of the server is used up; original message preserved"
+            );
             return false;
         }
         let std::collections::hash_map::Entry::Vacant(slot) = self.active.entry(id) else {
             return false;
         };
-        slot.insert(Active::default());
+        slot.insert(Active {
+            guild,
+            ..Default::default()
+        });
         true
     }
 
@@ -93,8 +117,8 @@ static IN_FLIGHT: LazyLock<std::sync::Mutex<Jobs>> = LazyLock::new(Default::defa
 struct InFlight(MessageId);
 
 impl InFlight {
-    fn new(id: MessageId) -> Option<Self> {
-        if !in_flight().reserve(id) {
+    fn new(id: MessageId, guild: Option<GuildId>) -> Option<Self> {
+        if !in_flight().reserve(id, guild) {
             return None;
         }
         Some(Self(id))
@@ -247,30 +271,39 @@ pub enum ConvertError {
 
 impl ConvertError {
     /// Short explanation without secrets for Discord.
-    pub fn message(self) -> &'static str {
+    pub fn message(self, lang: Lang) -> &'static str {
         match self {
-            Self::Unsupported => {
-                "Desteklenen bir bağlantı bulunamadı. Örnek: `/dönüştür link:https://x.com/kullanici/status/123`"
-            }
-            Self::RoleDenied => "Sunucunun rol filtresi bu dönüştürmeye izin vermiyor.",
-            Self::Busy => "Dönüşüm kapasitesi şu an dolu; birkaç saniye sonra tekrar dene.",
-            Self::Failed => {
-                "Bağlantı dönüştürülemedi (gönderi silinmiş veya kaynağa erişilemiyor olabilir)."
-            }
+            Self::Unsupported => lang.pick(
+                "Desteklenen bir bağlantı bulunamadı. Örnek: `/dönüştür link:https://x.com/kullanici/status/123`",
+                "No supported link was found. Example: `/convert link:https://x.com/user/status/123`",
+            ),
+            Self::RoleDenied => lang.pick(
+                "Sunucunun rol filtresi bu dönüştürmeye izin vermiyor.",
+                "The role filter of this server does not allow this conversion.",
+            ),
+            Self::Busy => lang.pick(
+                "Dönüşüm kapasitesi şu an dolu; birkaç saniye sonra tekrar dene.",
+                "The bot is at capacity right now. Try again in a few seconds.",
+            ),
+            Self::Failed => lang.pick(
+                "Bağlantı dönüştürülemedi (gönderi silinmiş veya kaynağa erişilemiyor olabilir).",
+                "The link could not be converted (the post may be deleted or its site unreachable).",
+            ),
         }
     }
 }
 
 /// Settings copy for an interaction conversion.
 ///
-/// - No source message/impersonation: `impersonate_user` is turned off.
-/// - X translation is **on by default** for the command: even with `auto_translate` off in the
-///   WebUI, `/dönüştür` translates tweets that are not in Turkish/English. The target language
-///   setting stays (default `tr`).
+/// X translation is **on by default** for the command: even with `auto_translate` off for the
+/// server, the command translates. The target and the excluded languages stay.
+///
+/// Impersonation follows the server's choice alone: the reply reference of a message command is
+/// made by the bot, so the "reply as the bot" exception does not apply.
 fn interaction_settings(settings: &GuildSettings) -> GuildSettings {
     let mut settings = settings.clone();
-    settings.engine.impersonate_user = false;
     settings.engine.auto_translate = true;
+    settings.engine.impersonate_skip_replies = false;
     settings
 }
 
@@ -287,12 +320,13 @@ pub(crate) struct CommandSource {
 ///
 /// Differences from the automatic message flow:
 /// - **Ignores the platform module switch:** the user called the command explicitly, so it converts
-///   even if the platform is off in the WebUI. The role filter and channel/thread engine settings
+///   even if the platform is off for the server. The role filter and channel/thread engine settings
 ///   still apply.
-/// - **X translation is on by default**, even with `auto_translate` off in the WebUI; the target
+/// - **X translation is on by default**, even with `auto_translate` off for the server; the target
 ///   language (`translation_target`) stays.
-/// - There is no user message to delete or sender to impersonate, so `delete_original` and
-///   `impersonate_user` are off for this job.
+/// - There is no user message to delete, so `delete_original` is off for this job. The target
+///   message of a message command stays, but its link preview is hidden.
+/// - Impersonation follows the server setting; the identity is the user of the command.
 /// - The result goes back to the caller, which updates the command response with it.
 ///
 /// `actor` is the user **of the command**: they pass the role filter, appear in the card's
@@ -317,7 +351,7 @@ pub async fn convert_now(
         return Err(ConvertError::Unsupported);
     };
 
-    // The command was called explicitly, so a platform switched off in the WebUI is no obstacle.
+    // The command was called explicitly, so a platform switched off for the server is no obstacle.
     // The role filter still applies: the module key determines the platform of card and role
     // filter.
     let role_filter = settings.role_filter(parsed.platform.into());
@@ -342,6 +376,7 @@ pub async fn convert_now(
     msg.channel_id = channel_id;
     msg.guild_id = guild_id;
     msg.author = actor.clone();
+    msg.member = actor_member.cloned().map(|member| Box::new(member.into()));
     msg.content = content.to_string();
     if let Some(target_id) = reply_to {
         let mut reference = MessageReference::new(MessageReferenceKind::default(), channel_id)
@@ -353,8 +388,8 @@ pub async fn convert_now(
         msg.message_reference = Some(reference);
     }
 
-    // There is no source message, so no user message to delete and no sender to impersonate. X
-    // translation is on by default for interactions (see `interaction_settings`).
+    // There is no source message, so no user message to delete. X translation is on by default for
+    // interactions (see `interaction_settings`).
     let mut job_config = config.clone();
     job_config.delete_original = false;
     let job_settings = interaction_settings(settings);
@@ -369,6 +404,13 @@ pub async fn convert_now(
         delivery,
     )
     .await;
+    if delivered == Some(false)
+        && let Some(target) = reply_to
+    {
+        let resolved = command.data.resolved.messages.get(&target);
+        let flags = resolved.and_then(|message| message.flags);
+        builtin::hide_link_preview(ctx, guild_id, channel_id, target, flags).await;
+    }
     // `bool`: the card is the interaction response itself (must not be overwritten with a
     // confirmation).
     delivered
@@ -403,7 +445,7 @@ async fn prepare_job(
 
     // 2. Role allowlist/blacklist of the module
     let role_filter = settings.role_filter(parsed.platform.into());
-    let guard = InFlight::new(msg.id)?;
+    let guard = InFlight::new(msg.id, msg.guild_id)?;
     if !crate::policy::allows(
         ctx,
         msg.guild_id,
@@ -461,20 +503,32 @@ mod tests {
     async fn shutdown_rejects_new_jobs_and_waits_for_existing_ones() {
         let mut jobs = Jobs::default();
         let id = MessageId::new(1);
-        assert!(jobs.reserve(id));
+        assert!(jobs.reserve(id, None));
         let mut pending = jobs.close();
-        assert!(!jobs.reserve(MessageId::new(2)));
+        assert!(!jobs.reserve(MessageId::new(2), None));
         assert_eq!(pending.len(), 1);
         assert!(!pending[0].has_changed().unwrap());
         jobs.active.remove(&id);
         assert!(pending[0].changed().await.is_err());
     }
 
+    #[test]
+    fn one_server_cannot_take_the_whole_queue() {
+        let mut jobs = Jobs::default();
+        let guild = |id| Some(GuildId::new(id));
+        for id in 1..=GUILD_JOBS as u64 {
+            assert!(jobs.reserve(MessageId::new(id), guild(1)));
+        }
+        assert!(!jobs.reserve(MessageId::new(100), guild(1)));
+        assert!(jobs.reserve(MessageId::new(100), guild(2)));
+        assert!(jobs.reserve(MessageId::new(101), None));
+    }
+
     #[tokio::test]
     async fn edits_wait_for_release_and_deletion_wins() {
         let id = MessageId::new(424_242);
-        let guard = InFlight::new(id).unwrap();
-        assert!(InFlight::new(id).is_none());
+        let guard = InFlight::new(id, None).unwrap();
+        assert!(InFlight::new(id, None).is_none());
         let mut waiter = mark(id, Change::Edited).unwrap();
         assert_eq!(change(id), Change::Edited);
         mark(id, Change::Deleted);
@@ -483,7 +537,7 @@ mod tests {
         assert!(!waiter.has_changed().unwrap());
         drop(guard);
         assert!(waiter.changed().await.is_err());
-        assert!(InFlight::new(id).is_some());
+        assert!(InFlight::new(id, None).is_some());
     }
 
     #[tokio::test]
@@ -507,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn interaction_settings_force_translation_and_disable_impersonation() {
+    fn interaction_settings_force_translation_and_keep_the_rest() {
         let mut settings = GuildSettings::default();
         settings.engine.auto_translate = false;
         settings.engine.impersonate_user = true;
@@ -520,8 +574,12 @@ mod tests {
             "an interaction conversion must turn X translation on by default"
         );
         assert!(
-            !resolved.engine.impersonate_user,
-            "impersonation must be off in an interaction conversion"
+            resolved.engine.impersonate_user,
+            "impersonation follows the server setting"
+        );
+        assert!(
+            !resolved.engine.impersonate_skip_replies,
+            "a message command is not a reply of the user"
         );
         assert_eq!(
             resolved.engine.translation_target, "de",

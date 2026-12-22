@@ -1,10 +1,10 @@
-//! `/gif-yap` and right-click on a message → **Apps → GIF yap**: the bot itself converts the videos
+//! `/make-gif` and right-click on a message → **Apps → Make GIF**: the bot itself converts the videos
 //! (or GIFs) of an X post to animated WebP and uploads them to Discord as files (`animated_webp`).
 //! No external GIF service (FxEmbed, vxTwitter) is used.
 //!
 //! The target post is found in this order:
-//! - `/gif-yap link:<link>`: the given link.
-//! - `/gif-yap` without a link: the newest X link or bot card in the channel. Discord does not pass
+//! - `/make-gif link:<link>`: the given link.
+//! - `/make-gif` without a link: the newest X link or bot card in the channel. Discord does not pass
 //!   the replied-to message to a slash command, so this stands in for "reply to the card and type
 //!   the command"; if the history is unreadable (the bot is not in the channel) the usage is shown.
 //! - Message command: the target message's text. On a bot card the link is in the Components V2
@@ -19,32 +19,63 @@ use tracing::{error, warn};
 use super::{everywhere, string_option};
 use crate::config::Config;
 use crate::converters::builtin::{animated_webp, media, raw, twitter};
+use crate::locale::Lang;
 
 /// Name of the chat input command.
-pub const GIF_COMMAND: &str = "gif-yap";
+pub const GIF_COMMAND: &str = "make-gif";
 /// Name of the command shown when right-clicking a message.
-pub const GIF_MESSAGE_COMMAND: &str = "GIF yap";
+pub const GIF_MESSAGE_COMMAND: &str = "Make GIF";
 const LINK_OPTION: &str = "link";
 /// Messages searched backwards by the command without a link.
 const HISTORY_LIMIT: u8 = 25;
 
-const USAGE: &str = "Videolu bir X gönderisi bulamadım. Bağlantı ver: \
+/// Error text: (Turkish, English).
+type Notice = (&'static str, &'static str);
+
+const USAGE: Notice = (
+    "Videolu bir X gönderisi bulamadım. Bağlantı ver: \
 `/gif-yap link:https://x.com/kullanici/status/123`\n\
-Ya da karta/mesaja sağ tık → **Apps → GIF yap**.";
-const NO_VIDEO: &str = "Bu gönderide video ya da GIF yok.";
-const TOO_LONG: &str = "Video 10 saniyeden uzun; yalnızca kısa videolar GIF'e çevrilir.";
-const CONVERT_FAILED: &str = "Video GIF'e çevrilemedi; biraz sonra yeniden dene.";
+Ya da karta/mesaja sağ tık → **Apps → GIF yap**.",
+    "I couldn't find an X post with a video. Give me a link: \
+`/make-gif link:https://x.com/username/status/123`\n\
+Or right-click the card/message → **Apps → Make GIF**.",
+);
+const NO_VIDEO: Notice = (
+    "Bu gönderide video ya da GIF yok.",
+    "This post has no video or GIF.",
+);
+const TOO_LONG: Notice = (
+    "Video 10 saniyeden uzun; yalnızca kısa videolar GIF'e çevrilir.",
+    "The video is longer than 10 seconds; only short videos are turned into GIFs.",
+);
+const CONVERT_FAILED: Notice = (
+    "Video GIF'e çevrilemedi; biraz sonra yeniden dene.",
+    "The video could not be turned into a GIF; try again in a bit.",
+);
+const UNREADABLE: Notice = (
+    "Gönderi okunamadı; silinmiş ya da gizli olabilir.",
+    "The post could not be read; it may be deleted or private.",
+);
 
 pub fn definitions() -> Vec<CreateCommand> {
     vec![
         everywhere(CreateCommand::new(GIF_COMMAND))
+            .name_localized("tr", "gif-yap")
             .description(
+                "Turns the video of an X post into a GIF (latest post in the channel if no link).",
+            )
+            .description_localized(
+                "tr",
                 "X gönderisindeki videoyu GIF'e çevirir (link yoksa kanaldaki son gönderi).",
             )
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     LINK_OPTION,
+                    "X post link (if empty, the latest X post/card in the channel is used)",
+                )
+                .description_localized(
+                    "tr",
                     "X gönderi bağlantısı (boşsa kanaldaki son X gönderisi/kartı kullanılır)",
                 )
                 .required(false)
@@ -53,6 +84,7 @@ pub fn definitions() -> Vec<CreateCommand> {
         // Discord expects an empty description for MESSAGE commands.
         everywhere(CreateCommand::new(GIF_MESSAGE_COMMAND))
             .kind(CommandType::Message)
+            .name_localized("tr", "GIF yap")
             .description(""),
     ]
 }
@@ -84,15 +116,15 @@ pub async fn handle(
     let _slot = animated_webp::CONVERT_SLOT.acquire().await;
     let result = match find_tweet(command, http_client, config).await {
         Some(url) => match twitter::gif_sources_for(http_client, &url).await {
-            Ok(sources) if sources.is_empty() => Err(NO_VIDEO.to_string()),
+            Ok(sources) if sources.is_empty() => Err(NO_VIDEO),
             Ok(sources) => convert_all(&url, sources).await,
-            Err(twitter::GifError::TooLong) => Err(TOO_LONG.to_string()),
+            Err(twitter::GifError::TooLong) => Err(TOO_LONG),
             Err(twitter::GifError::Unreadable(err)) => {
                 warn!(%url, "Post for the GIF unreadable: {err}");
-                Err("Gönderi okunamadı; silinmiş ya da gizli olabilir.".to_string())
+                Err(UNREADABLE)
             }
         },
-        None => Err(USAGE.to_string()),
+        None => Err(USAGE),
     };
 
     match result {
@@ -105,10 +137,10 @@ pub async fn handle(
                 error!(interaction = %command.id, "GIF response could not be sent: {err:?}");
             }
         }
-        Err(message) => {
+        Err((tr, en)) => {
             let _ = command.delete_response(&ctx.http).await;
             let followup = CreateInteractionResponseFollowup::new()
-                .content(message)
+                .content(Lang::from_locale(&command.locale).pick(tr, en))
                 .ephemeral(true);
             if let Err(err) = command.create_followup(&ctx.http, followup).await {
                 error!(interaction = %command.id, "GIF error response could not be sent: {err:?}");
@@ -119,7 +151,7 @@ pub async fn handle(
 
 /// Converts the videos to WebP one by one, skipping any that fail or exceed Discord's limit. If
 /// none works, returns an error to show the user.
-async fn convert_all(url: &str, sources: Vec<String>) -> Result<Vec<CreateAttachment>, String> {
+async fn convert_all(url: &str, sources: Vec<String>) -> Result<Vec<CreateAttachment>, Notice> {
     let mut files = Vec::new();
     let mut too_long = false;
     for source in sources {
@@ -136,7 +168,7 @@ async fn convert_all(url: &str, sources: Vec<String>) -> Result<Vec<CreateAttach
         }
     }
     if files.is_empty() {
-        Err(if too_long { TOO_LONG } else { CONVERT_FAILED }.to_string())
+        Err(if too_long { TOO_LONG } else { CONVERT_FAILED })
     } else {
         Ok(files)
     }
@@ -236,14 +268,24 @@ mod tests {
         let definitions = definitions();
         let chat =
             serde_json::to_value(&definitions[0]).expect("the command must serialize to JSON");
-        assert_eq!(chat["name"], GIF_COMMAND);
+        assert_eq!(chat["name"], "make-gif");
+        assert_eq!(chat["name_localizations"]["tr"], "gif-yap");
+        for json in [&chat, &chat["options"][0]] {
+            for text in [
+                &json["description"],
+                &json["description_localizations"]["tr"],
+            ] {
+                assert!((1..=100).contains(&text.as_str().unwrap().chars().count()));
+            }
+        }
         assert_eq!(chat["options"][0]["name"], LINK_OPTION);
         assert_eq!(chat["contexts"], serde_json::json!([0, 1, 2]));
         assert_eq!(chat["integration_types"], serde_json::json!([0, 1]));
 
         let message =
             serde_json::to_value(&definitions[1]).expect("the command must serialize to JSON");
-        assert_eq!(message["name"], GIF_MESSAGE_COMMAND);
+        assert_eq!(message["name"], "Make GIF");
+        assert_eq!(message["name_localizations"]["tr"], "GIF yap");
         assert_eq!(message["type"], 3);
     }
 }

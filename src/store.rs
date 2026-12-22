@@ -193,6 +193,7 @@ pub struct SourceCard {
 /// A Letterboxd account followed by a channel and the last diary entry sent there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetterboxdFollow {
+    pub guild_id: GuildId,
     pub channel_id: ChannelId,
     pub username: String,
     pub last_entry: u64,
@@ -258,6 +259,14 @@ impl Db {
                  emoji     TEXT    NOT NULL,
                  shares    INTEGER NOT NULL,
                  shared_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS guild_settings (
+                 guild_id INTEGER PRIMARY KEY,
+                 settings TEXT    NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS user_locales (
+                 user_id INTEGER PRIMARY KEY,
+                 locale  TEXT    NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_letterboxd_follows_guild
                  ON letterboxd_follows(guild_id);",
@@ -579,11 +588,12 @@ impl Db {
         self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
             connection
                 .prepare(
-                    "SELECT channel_id, username, last_entry FROM letterboxd_follows
+                    "SELECT channel_id, username, last_entry, guild_id FROM letterboxd_follows
                      WHERE ?1 IS NULL OR guild_id = ?1 ORDER BY username, channel_id",
                 )?
                 .query_map(params![guild], |row| {
                     Ok(LetterboxdFollow {
+                        guild_id: GuildId::new(row.get::<_, i64>(3)? as u64),
                         channel_id: ChannelId::new(row.get::<_, i64>(0)? as u64),
                         username: row.get(1)?,
                         last_entry: row.get::<_, i64>(2)? as u64,
@@ -675,6 +685,77 @@ impl Db {
         .unwrap_or_else(|err| {
             warn!("Permanent avatars could not be read: {err}");
             Vec::new()
+        })
+    }
+
+    /// Settings of all servers as `(server id, JSON)`.
+    fn guild_settings(&self) -> Result<Vec<(String, String)>, String> {
+        self.with_connection(crate::telemetry::DbOp::Settings, |connection| {
+            connection
+                .prepare("SELECT guild_id, settings FROM guild_settings")?
+                .query_map([], |row| {
+                    Ok((
+                        (row.get::<_, i64>(0)? as u64).to_string(),
+                        row.get::<_, String>(1)?,
+                    ))
+                })?
+                .collect()
+        })
+    }
+
+    /// Writes (`Some`) or deletes (`None`) server settings; all rows or none.
+    fn save_guild_settings(&self, rows: &[(GuildId, Option<String>)]) -> Result<(), String> {
+        self.with_connection(crate::telemetry::DbOp::Settings, |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            for (guild, settings) in rows {
+                let guild = guild.get() as i64;
+                match settings {
+                    Some(settings) => transaction.execute(
+                        "INSERT INTO guild_settings (guild_id, settings) VALUES (?1, ?2)
+                         ON CONFLICT(guild_id) DO UPDATE SET settings = excluded.settings",
+                        params![guild, settings],
+                    )?,
+                    None => transaction.execute(
+                        "DELETE FROM guild_settings WHERE guild_id = ?1",
+                        params![guild],
+                    )?,
+                };
+            }
+            transaction.commit()
+        })
+    }
+
+    /// Deletes everything kept for a server the bot has left, except its settings (those go
+    /// through `settings::update_guild`).
+    fn forget_guild(&self, guild_id: GuildId) -> Result<usize, String> {
+        self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
+            connection.execute(
+                "DELETE FROM letterboxd_follows WHERE guild_id = ?1",
+                params![guild_id.get() as i64],
+            )
+        })
+    }
+
+    fn remember_user_locale(&self, user: UserId, locale: &str) -> Result<usize, String> {
+        self.with_connection(crate::telemetry::DbOp::Locale, |connection| {
+            connection.execute(
+                "INSERT INTO user_locales (user_id, locale) VALUES (?1, ?2)
+                 ON CONFLICT(user_id) DO UPDATE SET locale = excluded.locale
+                     WHERE locale <> excluded.locale",
+                params![user.get() as i64, locale],
+            )
+        })
+    }
+
+    fn user_locale(&self, user: UserId) -> Result<Option<String>, String> {
+        self.with_connection(crate::telemetry::DbOp::Locale, |connection| {
+            connection
+                .query_row(
+                    "SELECT locale FROM user_locales WHERE user_id = ?1",
+                    params![user.get() as i64],
+                    |row| row.get(0),
+                )
+                .optional()
         })
     }
 
@@ -825,6 +906,39 @@ pub fn set_letterboxd_last_entry(channel_id: ChannelId, username: &str, entry: u
     database().is_some_and(|db| db.set_letterboxd_last_entry(channel_id, username, entry))
 }
 
+const NOT_OPEN: &str = "the record database is not open";
+
+pub fn guild_settings() -> Result<Vec<(String, String)>, String> {
+    let db = database().ok_or(NOT_OPEN)?;
+    db.guild_settings()
+}
+
+pub fn save_guild_settings(rows: &[(GuildId, Option<String>)]) -> Result<(), String> {
+    let db = database().ok_or(NOT_OPEN)?;
+    db.save_guild_settings(rows)
+}
+
+pub fn forget_guild(guild_id: GuildId) {
+    if let Some(Err(err)) = database().map(|db| db.forget_guild(guild_id)) {
+        warn!("Records of the left server could not be deleted ({guild_id}): {err}");
+    }
+}
+
+pub fn remember_user_locale(user: UserId, locale: &str) {
+    if let Some(Err(err)) = database().map(|db| db.remember_user_locale(user, locale)) {
+        warn!("User language could not be written: {err}");
+    }
+}
+
+/// Discord client language the user last used the bot with.
+pub fn user_locale(user: UserId) -> Option<String> {
+    database()?
+        .user_locale(user)
+        .inspect_err(|err| warn!("User language could not be read: {err}"))
+        .ok()
+        .flatten()
+}
+
 /// User who shared the card.
 pub fn card_author(message_id: MessageId) -> Option<UserId> {
     database().and_then(|db| db.author(message_id))
@@ -946,6 +1060,38 @@ mod tests {
     }
 
     #[test]
+    fn guild_settings_and_user_locales_round_trip() {
+        let db = open_test(":memory:");
+        let (a, b) = (GuildId::new(1), GuildId::new(u64::MAX));
+        db.save_guild_settings(&[(a, Some("{}".into())), (b, Some("old".into()))])
+            .unwrap();
+        db.save_guild_settings(&[(a, None), (b, Some("new".into()))])
+            .unwrap();
+        assert_eq!(
+            db.guild_settings().unwrap(),
+            [(u64::MAX.to_string(), "new".to_string())]
+        );
+
+        let user = UserId::new(5);
+        assert_eq!(db.user_locale(user).unwrap(), None);
+        db.remember_user_locale(user, "tr").unwrap();
+        db.remember_user_locale(user, "en-US").unwrap();
+        assert_eq!(db.user_locale(user).unwrap().as_deref(), Some("en-US"));
+    }
+
+    #[test]
+    fn leaving_a_server_removes_only_its_follows() {
+        let db = open_test(":memory:");
+        for guild in [1, 2] {
+            db.follow_letterboxd(GuildId::new(guild), ChannelId::new(guild), "user", 0, 5);
+        }
+        db.forget_guild(GuildId::new(1)).unwrap();
+        let left = db.letterboxd_follows(None);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].channel_id, ChannelId::new(2));
+    }
+
+    #[test]
     fn most_shared_accounts_keep_their_current_avatar_emoji() {
         let db = open_test(":memory:");
         for _ in 0..3 {
@@ -1002,7 +1148,7 @@ mod tests {
         let follows = db.letterboxd_follows(Some(guild));
         assert_eq!(follows.len(), 2);
         let first = follows.iter().find(|f| f.channel_id == channel).unwrap();
-        assert_eq!(first.last_entry, 7);
+        assert_eq!((first.guild_id, first.last_entry), (guild, 7));
         assert_eq!(db.letterboxd_follows(None).len(), 2);
         assert!(db.letterboxd_follows(Some(GuildId::new(2))).is_empty());
         assert_eq!(db.letterboxd_guild_users(guild), vec!["ana".to_string()]);

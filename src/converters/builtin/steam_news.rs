@@ -2,26 +2,29 @@
 //! and community announcements
 //! (`steamcommunity.com/games/{id}/announcements/detail/{announcement}`).
 //!
-//! Data comes from `store.steampowered.com/events/ajaxgetpartnerevent` (no key); `lang_list=21_0`
-//! returns the Turkish translation if there is one, otherwise English. The body is Steam BBCode
+//! Data comes from `store.steampowered.com/events/ajaxgetpartnerevent` (no key); `lang_list` asks for
+//! the reader's language first and the other one as a fallback. The body is Steam BBCode
 //! converted to Discord markdown:
 //! the start is on the card, the rest in the collapsible section, and text that does not fit there
-//! either is read page by page with "Devamını oku" ([`super::pager`]). The game's name comes from
+//! either is read page by page with "Read more" ([`super::pager`]). The game's name comes from
 //! `GetItems` in parallel; without it the details show only the type.
 
 use serde_json::{Value, json};
 
-use super::components::{MEDIA_GALLERY, collapsible, link_button, row, split_preview, text};
+use super::components::{
+    MEDIA_GALLERY, collapsible, link_button, row, show_more, split_preview, text,
+};
 use super::pager;
 use super::render::escape_markdown;
-use super::steam::{STEAM_BLUE, date, store_item, store_url};
+use super::steam::{STEAM_BLUE, date, open_label, store_item, store_url};
 use super::{Author, BuiltinPost, CustomCard};
 use crate::converters::parser::{ParsedPost, Platform};
+use crate::locale::Lang;
 
 const EVENT_API: &str = "https://store.steampowered.com/events/ajaxgetpartnerevent/";
-/// Steam language order: Turkish (21), otherwise English (0).
-const LANGUAGES: &str = "21_0";
+/// Steam's language numbers.
 const TURKISH: usize = 21;
+const ENGLISH: usize = 0;
 const CLAN_IMAGES: &str = "https://clan.akamai.steamstatic.com/images";
 /// Start of the body visible on the card.
 const PREVIEW_CHARS: usize = 400;
@@ -54,7 +57,7 @@ impl NewsLink {
     }
 }
 
-/// Short path without the domain (carried in the id of the "Devamını oku" button).
+/// Short path without the domain (carried in the id of the "Read more" button).
 pub(super) fn compact_path(url: &str) -> Option<String> {
     let NewsLink {
         appid,
@@ -84,19 +87,21 @@ pub(super) async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
     link: NewsLink,
+    lang: Lang,
 ) -> Result<BuiltinPost, String> {
     let id = if link.announcement {
         "announcement_gid"
     } else {
         "event_gid"
     };
+    let [first, second] = language_order(lang);
     let url = format!(
-        "{EVENT_API}?appid={}&{id}={}&lang_list={LANGUAGES}",
+        "{EVENT_API}?appid={}&{id}={}&lang_list={first}_{second}",
         link.appid, link.gid
     );
     let (event, item) = tokio::join!(
         super::get_json::<Value>(client, &url),
-        store_item(client, link.appid)
+        store_item(client, link.appid, lang)
     );
     let event = event?;
     if event["success"].as_u64() != Some(1) {
@@ -105,7 +110,7 @@ pub(super) async fn fetch(
     let game = item
         .ok()
         .and_then(|item| item["name"].as_str().map(str::to_string));
-    let news = read_event(&event["event"], game).ok_or("Steam news unreadable")?;
+    let news = read_event(&event["event"], game, lang).ok_or("Steam news unreadable")?;
 
     let mut post = BuiltinPost::new(
         Platform::Steam,
@@ -114,18 +119,24 @@ pub(super) async fn fetch(
     );
     post.title = Some(news.title.clone());
     post.extra_label = Some("Steam".to_string());
-    let read_more = pager::read_more_row(&post, false);
+    let read_more = pager::read_more_row(&post, false, lang);
     post.custom_card = Some(build_card(
         &news,
         &parsed.original_url,
         link.appid,
         read_more,
+        lang,
     ));
     post.text = news.body;
     Ok(post)
 }
 
-fn read_event(event: &Value, game: Option<String>) -> Option<News> {
+/// The reader's language first; text that exists only in the other one is better than none.
+fn language_order(lang: Lang) -> [usize; 2] {
+    lang.pick([TURKISH, ENGLISH], [ENGLISH, TURKISH])
+}
+
+fn read_event(event: &Value, game: Option<String>, lang: Lang) -> Option<News> {
     let body = &event["announcement_body"];
     let title = body["headline"]
         .as_str()
@@ -149,7 +160,7 @@ fn read_event(event: &Value, game: Option<String>) -> Option<News> {
         .unwrap_or(Value::Null);
     let image = ["localized_capsule_image", "localized_title_image"]
         .into_iter()
-        .find_map(|key| localized(&meta[key]))
+        .find_map(|key| localized(&meta[key], lang))
         .zip(clan.as_deref())
         .map(|(file, clan)| format!("{CLAN_IMAGES}/{clan}/{file}"))
         .or_else(|| first_image(raw));
@@ -157,7 +168,7 @@ fn read_event(event: &Value, game: Option<String>) -> Option<News> {
     Some(News {
         title,
         game,
-        kind: kind(event["event_type"].as_u64()),
+        kind: kind(event["event_type"].as_u64(), lang),
         posted: body["posttime"]
             .as_i64()
             .or_else(|| event["rtime32_start_time"].as_i64())
@@ -167,10 +178,10 @@ fn read_event(event: &Value, game: Option<String>) -> Option<News> {
     })
 }
 
-/// From a language array: Turkish, otherwise English, otherwise the first non-empty item.
-fn localized(list: &Value) -> Option<String> {
+/// From a language array: [`language_order`], otherwise the first non-empty item.
+fn localized(list: &Value, lang: Lang) -> Option<String> {
     let list = list.as_array()?;
-    [TURKISH, 0]
+    language_order(lang)
         .into_iter()
         .filter_map(|index| list.get(index))
         .chain(list.iter())
@@ -178,13 +189,13 @@ fn localized(list: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn kind(event_type: Option<u64>) -> &'static str {
+fn kind(event_type: Option<u64>, lang: Lang) -> &'static str {
     match event_type {
-        Some(12) => "Yama notları",
-        Some(13) => "Güncelleme",
-        Some(14) => "Büyük güncelleme",
-        Some(28) => "Haber",
-        _ => "Duyuru",
+        Some(12) => lang.pick("Yama notları", "Patch notes"),
+        Some(13) => lang.pick("Güncelleme", "Update"),
+        Some(14) => lang.pick("Büyük güncelleme", "Major update"),
+        Some(28) => lang.pick("Haber", "News"),
+        _ => lang.pick("Duyuru", "Announcement"),
     }
 }
 
@@ -419,9 +430,9 @@ fn is_heading(paragraph: &str) -> bool {
         && paragraph.ends_with("**")
 }
 
-/// The start of the body is visible, the rest is under "Devamını göster". If the body does not fit
+/// The start of the body is visible, the rest is under "Show more". If the body does not fit
 /// the card, the section ends with the `read_more` button.
-fn body_components(body: &str, read_more: Option<Value>) -> Vec<Value> {
+fn body_components(body: &str, read_more: Option<Value>, lang: Lang) -> Vec<Value> {
     if body.is_empty() {
         return Vec::new();
     }
@@ -438,11 +449,17 @@ fn body_components(body: &str, read_more: Option<Value>) -> Vec<Value> {
     };
     let mut inside = vec![text(tail)];
     inside.extend(read_more);
-    vec![text(head), collapsible("Devamını göster", inside)]
+    vec![text(head), collapsible(show_more(lang), inside)]
 }
 
-fn build_card(news: &News, url: &str, appid: u64, read_more: Option<Value>) -> CustomCard {
-    // The title is plain white; the "Steam'de aç" button carries the link.
+fn build_card(
+    news: &News,
+    url: &str,
+    appid: u64,
+    read_more: Option<Value>,
+    lang: Lang,
+) -> CustomCard {
+    // The title is plain white; the "Open on Steam" button carries the link.
     let mut header = format!("## {}", escape_markdown(&news.title));
     let mut facts: Vec<String> = Vec::new();
     if let Some(game) = &news.game {
@@ -450,7 +467,7 @@ fn build_card(news: &News, url: &str, appid: u64, read_more: Option<Value>) -> C
     }
     facts.push(news.kind.to_string());
     if let Some(posted) = news.posted {
-        facts.push(date(posted));
+        facts.push(date(posted, lang));
     }
     header.push_str(&format!("\n-# {}", facts.join(" · ")));
 
@@ -461,10 +478,14 @@ fn build_card(news: &News, url: &str, appid: u64, read_more: Option<Value>) -> C
             "items": [{ "media": { "url": image }, "description": news.title }],
         }));
     }
-    components.extend(body_components(&news.body, read_more));
+    components.extend(body_components(&news.body, read_more, lang));
     components.push(row(vec![
-        link_button("Steam'de aç", url, None),
-        link_button("Oyun sayfası", &store_url(appid), None),
+        link_button(open_label(lang), url, None),
+        link_button(
+            lang.pick("Oyun sayfası", "Game page"),
+            &store_url(appid),
+            None,
+        ),
     ]));
 
     CustomCard {
@@ -526,7 +547,7 @@ mod tests {
     #[test]
     fn event_reads_turkish_headline_and_capsule() {
         let event: Value = serde_json::from_str(EVENT).unwrap();
-        let news = read_event(&event, Some("SCP: Secret Laboratory".into())).unwrap();
+        let news = read_event(&event, Some("SCP: Secret Laboratory".into()), Lang::Tr).unwrap();
         assert_eq!(news.kind, "Haber");
         assert_eq!(
             news.image.as_deref(),
@@ -539,6 +560,7 @@ mod tests {
             "https://store.steampowered.com/news/app/700330/view/685271070563894457",
             700330,
             None,
+            Lang::Tr,
         );
         let header = card.components[0]["content"].as_str().unwrap();
         assert_eq!(
@@ -546,6 +568,27 @@ mod tests {
             "## Özel Beta Fiyatı $10'a Düşürüldü // Betaya Nasıl Erişilir\n-# SCP: Secret Laboratory · Haber · 1 Ara 2026"
         );
         assert_eq!(card.components[1]["type"], MEDIA_GALLERY);
+    }
+
+    #[test]
+    fn english_card_has_english_labels() {
+        assert_eq!(language_order(Lang::En), [ENGLISH, TURKISH]);
+        let news = News {
+            title: "Patch 1.2".into(),
+            kind: kind(Some(12), Lang::En),
+            posted: Some(1_796_149_247),
+            body: "A long paragraph. ".repeat(60),
+            ..News::default()
+        };
+        let card = build_card(&news, "https://x", 1, None, Lang::En);
+        assert_eq!(
+            card.components[0]["content"],
+            "## Patch 1.2\n-# Patch notes · 1 Dec 2026"
+        );
+        let json = Value::Array(card.components).to_string();
+        for label in ["Show more", "Open on Steam", "Game page"] {
+            assert!(json.contains(label), "{label}");
+        }
     }
 
     #[test]
@@ -576,11 +619,11 @@ mod tests {
     fn long_body_folds_and_only_an_oversized_one_gets_read_more() {
         let button = || Some(json!({ "type": 1 }));
         let paragraph = "A long paragraph. ".repeat(10);
-        let short = body_components("Short.", button());
+        let short = body_components("Short.", button(), Lang::Tr);
         assert_eq!(short, vec![text("Short.")]);
 
         let heading = format!("{paragraph}\n\n**Title**\n\n{}", paragraph.repeat(4));
-        let parts = body_components(&heading, button());
+        let parts = body_components(&heading, button(), Lang::Tr);
         assert!(!parts[0]["content"].as_str().unwrap().contains("Title"));
         let inside = parts[1]["items"][0]["components"].as_array().unwrap();
         assert!(
@@ -592,7 +635,7 @@ mod tests {
         assert_eq!(inside.len(), 1, "a body that fits has no button");
 
         let long = vec![paragraph.as_str(); 30].join("\n\n");
-        let parts = body_components(&long, button());
+        let parts = body_components(&long, button(), Lang::Tr);
         assert_eq!(parts[1]["items"][0]["components"][1]["type"], 1);
     }
 
@@ -625,7 +668,7 @@ mod tests {
         for url in [
             "https://store.steampowered.com/news/app/700330/view/685271070563894457",
             "https://steamcommunity.com/games/700330/announcements/detail/685271070563894458",
-            // Long patch notes: the "Devamını oku" pages.
+            // Long patch notes: the "Read more" pages.
             "https://steamcommunity.com/games/1091500/announcements/detail/671761540138929448",
         ] {
             let parsed = ParsedPost {
@@ -634,7 +677,7 @@ mod tests {
                 user_comment: None,
                 original_url: url.into(),
             };
-            let post = super::super::steam::fetch(&client, &parsed)
+            let post = super::super::steam::fetch(&client, &parsed, Lang::Tr)
                 .await
                 .expect("haber");
             let card = post.custom_card.unwrap();

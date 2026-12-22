@@ -12,6 +12,7 @@ use tracing::debug;
 
 use super::media::{self, DISCORD_FILE_LIMIT};
 use super::{BuiltinPost, Media, MediaKind};
+use crate::locale::Lang;
 use crate::settings::{EngineSettings, SensitiveMode};
 
 /// Per-send source/channel inputs used to derive spoiler presentation.
@@ -103,7 +104,7 @@ pub fn keeps_video(platform: crate::converters::parser::Platform) -> bool {
 /// Size limit of a video attached in the background: even in a boosted server it must not use up
 /// the shared memory budget ([`MEDIA_BUDGET_MIB`]) and block the videos users are waiting for.
 const KEPT_VIDEO_MAX_BYTES: u64 = 25 * 1024 * 1024;
-/// Maximum wait for the video in the background or in Apps → Yenile.
+/// Maximum wait for the video in the background or in Apps → Refresh.
 const KEPT_VIDEO_BUDGET: Duration = Duration::from_secs(15);
 
 /// Render behavior derived from the settings (**single mode: direct**).
@@ -126,6 +127,8 @@ pub struct RenderOptions {
     pub show_timestamp: bool,
     pub show_community_note: bool,
     pub show_quote: bool,
+    /// Language of the card texts.
+    pub lang: Lang,
 }
 
 impl RenderOptions {
@@ -146,6 +149,7 @@ impl RenderOptions {
             show_timestamp: engine.show_timestamp,
             show_community_note: engine.show_community_note,
             show_quote: engine.show_quote,
+            lang: engine.lang,
         }
     }
 

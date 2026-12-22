@@ -7,6 +7,7 @@
 //! survive the expiry (see `keep_video`). The endpoint is undocumented: if the query fails the
 //! page's generic preview is used.
 
+use crate::locale::Lang;
 use serde::Deserialize;
 use serde_json::json;
 use tracing::debug;
@@ -110,12 +111,16 @@ struct AccessToken {
 }
 
 /// Fetches a Twitch clip and turns it into a card.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let Some(slug) = clip_slug(&parsed.original_url) else {
         return preview::fetch(parsed, Platform::Twitch).await;
     };
     match fetch_clip(client, &slug).await {
-        Ok(clip) => clip_post(&clip),
+        Ok(clip) => clip_post(&clip, lang),
         Err(reason) => {
             debug!("Twitch GQL clip unreadable, falling back to the generic preview: {reason}");
             preview::fetch(parsed, Platform::Twitch).await
@@ -203,11 +208,12 @@ fn channel_url(login: &str) -> Option<String> {
     valid.then(|| format!("{TWITCH}/{login}"))
 }
 
-fn duration_label(seconds: u64) -> String {
+fn duration_label(seconds: u64, lang: Lang) -> String {
+    let (minute, second) = lang.pick(("dk", "sn"), ("min", "s"));
     match (seconds / 60, seconds % 60) {
-        (0, s) => format!("{s} sn"),
-        (m, 0) => format!("{m} dk"),
-        (m, s) => format!("{m} dk {s} sn"),
+        (0, s) => format!("{s} {second}"),
+        (m, 0) => format!("{m} {minute}"),
+        (m, s) => format!("{m} {minute} {s} {second}"),
     }
 }
 
@@ -216,7 +222,7 @@ pub(super) fn https(url: Option<&String>) -> Option<&str> {
         .filter(|url| url.starts_with("https://"))
 }
 
-fn clip_post(clip: &Clip) -> Result<BuiltinPost, String> {
+fn clip_post(clip: &Clip, lang: Lang) -> Result<BuiltinPost, String> {
     let title = clip.title.trim();
     if title.is_empty() {
         return Err(format!("Twitch clip title unreadable: {}", clip.slug));
@@ -256,6 +262,7 @@ fn clip_post(clip: &Clip) -> Result<BuiltinPost, String> {
         clipper,
         vod.as_deref(),
         TWITCH_PURPLE,
+        lang,
     ));
     Ok(post)
 }
@@ -268,6 +275,7 @@ pub(super) fn clip_card(
     clipper: Option<&str>,
     vod: Option<&str>,
     accent: u32,
+    lang: Lang,
 ) -> CustomCard {
     let url = post.url.as_str();
     let title = post.title.as_deref().unwrap_or_default();
@@ -289,16 +297,18 @@ pub(super) fn clip_card(
 
     let mut details = Vec::new();
     if let Some(views) = post.stats.views {
-        details.push(format!("{} izlenme", format_count(views)));
+        let label = lang.pick("izlenme", if views == 1 { "view" } else { "views" });
+        details.push(format!("{} {label}", format_count(views)));
     }
     if let Some(seconds) = duration.filter(|s| *s > 0) {
-        details.push(duration_label(seconds));
+        details.push(duration_label(seconds, lang));
     }
     if let Some(ts) = post.created_at {
         details.push(format!("<t:{ts}:D>"));
     }
     if let Some(clipper) = clipper {
-        details.push(format!("Klipleyen: {}", escape_markdown(clipper)));
+        let label = lang.pick("Klipleyen:", "Clipped by");
+        details.push(format!("{label} {}", escape_markdown(clipper)));
     }
 
     let mut children = vec![text(header)];
@@ -307,16 +317,20 @@ pub(super) fn clip_card(
     }
     // A Section needs an accessory: without an avatar it is the clip link.
     let accessory = match post.author.avatar.as_deref() {
-        Some(avatar) => small_thumbnail(avatar, "Yayıncı avatarı"),
+        Some(avatar) => small_thumbnail(avatar, lang.pick("Yayıncı avatarı", "Streamer avatar")),
         None => link_button(post.platform.display_name(), url, None),
     };
 
-    let mut buttons = vec![link_button("Klibi aç", url, None)];
+    let mut buttons = vec![link_button(lang.pick("Klibi aç", "Open clip"), url, None)];
     if let Some(channel) = &post.author.profile_url {
-        buttons.push(link_button("Kanal", channel, None));
+        buttons.push(link_button(lang.pick("Kanal", "Channel"), channel, None));
     }
     if let Some(vod) = vod {
-        buttons.push(link_button("Yayında izle", vod, None));
+        buttons.push(link_button(
+            lang.pick("Yayında izle", "Watch in stream"),
+            vod,
+            None,
+        ));
     }
 
     CustomCard {
@@ -398,7 +412,7 @@ mod tests {
 
     #[test]
     fn clip_becomes_a_playable_card() {
-        let post = clip_post(&sample()).unwrap();
+        let post = clip_post(&sample(), Lang::Tr).unwrap();
         assert_eq!(post.platform, Platform::Twitch);
         assert_eq!(
             post.url,
@@ -443,10 +457,28 @@ mod tests {
     }
 
     #[test]
+    fn english_card_has_no_turkish_labels() {
+        let text = contents(&clip_post(&sample(), Lang::En).unwrap().custom_card.unwrap());
+        for label in [
+            "563.4K views · 28 s · <t:1685706110:D> · Clipped by Pato_Bolado",
+            "Streamer avatar",
+            "Open clip",
+            "Channel",
+            "Watch in stream",
+        ] {
+            assert!(text.contains(label), "{label}: {text}");
+        }
+        for turkish in ["izlenme", " sn", "Klip", "Kanal", "Yayın"] {
+            assert!(!text.contains(turkish), "{turkish}: {text}");
+        }
+        assert_eq!(duration_label(75, Lang::En), "1 min 15 s");
+    }
+
+    #[test]
     fn empty_title_is_an_error() {
         let mut clip = sample();
         clip.title = "  ".into();
-        assert!(clip_post(&clip).is_err());
+        assert!(clip_post(&clip, Lang::Tr).is_err());
     }
 
     #[tokio::test]
@@ -461,7 +493,7 @@ mod tests {
         assert!(url.contains("?sig="), "{url}");
 
         // After the card is sent: the video is downloaded and attached to the card as a file.
-        let post = clip_post(&clip).unwrap();
+        let post = clip_post(&clip, Lang::Tr).unwrap();
         let engine = crate::settings::EngineSettings::default();
         let options = render::RenderOptions::from_engine(&engine, "twitch");
         let plan = render::plan_media(&post, &options);

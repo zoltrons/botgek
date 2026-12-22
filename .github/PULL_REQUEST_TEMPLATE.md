@@ -24,7 +24,7 @@
 - [ ] `cargo fmt --all --check` passes.
 - [ ] `cargo clippy --all-targets --locked -- -D warnings` passes.
 - [ ] `cargo test --locked` passes.
-- [ ] If the panel changed, `node --check src/web/ui/app.js` and `node --test tests/web-ui.test.cjs` pass.
+- [ ] New texts shown in Discord exist in Turkish and English (`Lang::pick`).
 - [ ] New behavior has a test, or the reason for not adding one is explained.
 - [ ] User-visible changes are reflected in README/docs.
 - [ ] No tokens, cookies, webhook URLs or personal data were added.

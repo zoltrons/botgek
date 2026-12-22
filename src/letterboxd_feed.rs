@@ -9,13 +9,16 @@
 //! sent is stored per channel.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use serenity::all::ChannelId;
+use serenity::all::{Cache, ChannelId};
 use tracing::{debug, info, warn};
 
 use crate::converters::builtin::letterboxd::{self, DiaryEntry, DiaryError};
 use crate::converters::builtin::raw::{self, DiscordError};
+use crate::locale::{self, Lang};
+use crate::settings::SharedSettings;
 use crate::store::{self, LetterboxdFollow};
 
 /// Minimum time between two RSS requests (less than half of the measured safe rate).
@@ -32,11 +35,13 @@ const MAX_POSTS_PER_ROUND: usize = 5;
 type Unsaved = HashMap<(ChannelId, String), u64>;
 
 /// Starts the polling loop in the background (once per process).
-pub fn spawn(client: reqwest::Client, token: String) {
+pub fn spawn(client: reqwest::Client, token: String, settings: SharedSettings, cache: Arc<Cache>) {
     tokio::spawn(async move {
         info!("Letterboxd follow feed started");
         let mut gap = REQUEST_GAP;
         let mut unsaved = Unsaved::new();
+        // The gateway fills the cache first: without the server's locale a card would be English.
+        tokio::time::sleep(MIN_ROUND).await;
         loop {
             let started = tokio::time::Instant::now();
             let follows = store::blocking(|| store::letterboxd_follows(None)).await;
@@ -47,7 +52,8 @@ pub fn spawn(client: reqwest::Client, token: String) {
                     Ok(entries) => {
                         gap = (gap / 2).max(REQUEST_GAP);
                         for sub in subs {
-                            deliver(&client, &token, sub, &entries, &mut unsaved).await;
+                            let lang = locale::of_server(&settings, &cache, sub.guild_id).await;
+                            deliver(&client, &token, sub, &entries, &mut unsaved, lang).await;
                         }
                     }
                     Err(DiaryError::Throttled) => {
@@ -90,6 +96,7 @@ async fn deliver(
     sub: &LetterboxdFollow,
     entries: &[DiaryEntry],
     unsaved: &mut Unsaved,
+    lang: Lang,
 ) {
     let mut seen = last_sent(sub, unsaved);
     let new = unseen(entries, seen);
@@ -102,7 +109,7 @@ async fn deliver(
             client,
             token,
             sub.channel_id,
-            &entry.message(client).await,
+            &entry.message(client, lang).await,
             &[],
         )
         .await;
@@ -134,7 +141,7 @@ async fn deliver(
         }
     }
     // The channel was deleted (404): a leftover follow would be polled every round, fill the server
-    // limit and could no longer be removed with `/letterboxd bırak` in that channel.
+    // limit and could no longer be removed with `/letterboxd unfollow` in that channel.
     if gone {
         let (channel, user) = (sub.channel_id, sub.username.clone());
         store::blocking(move || store::unfollow_letterboxd(channel, &user)).await;
@@ -183,6 +190,7 @@ mod tests {
     #[test]
     fn unsaved_progress_is_not_sent_again() {
         let sub = LetterboxdFollow {
+            guild_id: serenity::all::GuildId::new(1),
             channel_id: ChannelId::new(1),
             username: "ana".to_string(),
             last_entry: 5,

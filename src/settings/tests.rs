@@ -37,7 +37,7 @@ fn hand_written_ids_are_canonicalized() {
 }
 
 #[test]
-fn shared_browser_fixtures_match_rust_resolution() {
+fn fixtures_resolve_as_expected() {
     let fixtures: serde_json::Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/settings-resolution.json"
     ))
@@ -136,8 +136,9 @@ fn unsupported_seed_is_not_written_and_valid_seed_is_imported() {
 }
 
 #[test]
-fn schema_two_loads_upgrades_and_keeps_pinned_blocks() {
+fn server_records_move_from_the_file_to_the_database() {
     let path = temp_path("schema2");
+    let backup = path.with_extension("json.schema3.bak");
     let pinned = GuildOverride {
         sections: Overrides {
             modules: Some(PlatformModules::default()),
@@ -145,22 +146,107 @@ fn schema_two_loads_upgrades_and_keeps_pinned_blocks() {
         },
         ..Default::default()
     };
-    let mut old = AppSettings {
-        schema_version: 2,
-        ..Default::default()
+    // Unique ids: the in-memory test database is shared by all tests.
+    fs::write(
+        &path,
+        serde_json::json!({
+            "schema_version": 2,
+            "guilds": { "7001": pinned, "bad": {} }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let load = || {
+        let mut settings = AppSettings::load_from(&path, None).unwrap();
+        settings.attach_guilds(&path).unwrap();
+        settings
     };
-    old.guilds.insert("7".into(), pinned.clone());
-    old.save_to(&path).unwrap();
-    let loaded = AppSettings::load_from(&path, None).unwrap();
+    let loaded = load();
     assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
     assert_eq!(
-        loaded.guilds["7"], pinned,
+        loaded.guilds["7001"], pinned,
         "a block equal to global stays pinned"
     );
     let reread: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(reread["schema_version"], SETTINGS_SCHEMA_VERSION);
+    assert!(reread.get("guilds").is_none(), "{reread}");
+    assert!(fs::read_to_string(&backup).unwrap().contains("7001"));
+    assert_eq!(load().guilds["7001"], pinned, "read back from the database");
+    // A restored file of the current schema is emptied as well.
+    let restored = serde_json::json!({
+        "schema_version": SETTINGS_SCHEMA_VERSION, "guilds": { "7001": { "language": "tr" } }
+    });
+    fs::write(&path, restored.to_string()).unwrap();
+    assert_eq!(load().guilds["7001"], pinned, "the database wins");
+    assert!(!fs::read_to_string(&path).unwrap().contains("7001"));
     fs::remove_file(path).unwrap();
+    fs::remove_file(backup).unwrap();
+}
+
+#[tokio::test]
+async fn commit_writes_server_records_to_the_database_and_checks_the_revision() {
+    let path = temp_path("commit");
+    let settings: SharedSettings = Arc::new(RwLock::new(AppSettings::default()));
+    let stored = || {
+        crate::store::guild_settings()
+            .unwrap()
+            .into_iter()
+            .find(|(id, _)| id == "7002")
+    };
+    let set = |language| {
+        move |current: &AppSettings| {
+            let mut next = current.clone();
+            next.guilds.insert(
+                "7002".into(),
+                GuildOverride {
+                    language,
+                    ..Default::default()
+                },
+            );
+            Ok(next)
+        }
+    };
+    let before = revision(&*settings.read().await);
+    commit(settings.clone(), path.clone(), None, set(Some(Lang::Tr)))
+        .await
+        .unwrap();
+    assert_eq!(stored().unwrap().1, r#"{"language":"tr"}"#);
+    assert!(!path.exists(), "the bot-wide file did not change");
+    assert_eq!(
+        settings
+            .read()
+            .await
+            .guild_language(Some(GuildId::new(7002))),
+        Some(Lang::Tr)
+    );
+    assert!(matches!(
+        commit(settings.clone(), path.clone(), Some(before), set(None)).await,
+        Err(SaveFailure::Conflict)
+    ));
+    commit(settings.clone(), path, None, set(None))
+        .await
+        .unwrap();
+    assert!(stored().is_none(), "an empty record is removed");
+}
+
+#[test]
+fn ai_needs_the_operators_permission_and_emoji_stay_global() {
+    let mut settings = AppSettings {
+        ai_guilds: vec!["042".into(), "bad".into()],
+        ..Default::default()
+    };
+    settings.sanitize();
+    assert!(settings.ai_allowed(Some(GuildId::new(42))));
+    assert!(!settings.ai_allowed(Some(GuildId::new(43))));
+    assert!(!settings.ai_allowed(None));
+
+    let mut over = GuildOverride::default();
+    over.sections.engine = Some(EngineSettings::default());
+    settings.guilds.insert("42".into(), over);
+    settings.engine.emojis.likes = "👍".into();
+    let resolved = settings.get_guild_settings(Some(GuildId::new(42)));
+    assert_eq!(resolved.engine.emojis.likes, "👍");
 }
 
 #[test]
@@ -287,8 +373,8 @@ fn engine_sanitize_clamps() {
     for (mb, target, want_mb, want_target) in [
         (0, " EN ", 1, "en"),
         (200, "pt-br", 100, "pt-br"),
-        (8, "1x", 8, "tr"),
-        (8, "<script>", 8, "tr"),
+        (8, "1x", 8, "auto"),
+        (8, "<script>", 8, "auto"),
     ] {
         let mut engine = EngineSettings {
             max_video_mb: mb,

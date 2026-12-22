@@ -5,10 +5,10 @@
 //! `provider: "grok"`). This module only decides which posts are translated; the request is made in
 //! the `twitter` module.
 //!
-//! By default Turkish (`tr`) and English (`en`) posts are left as they are; `/dönüştür` follows the
-//! same rule.
-//!
-//! The language names and notes are Turkish on purpose: they appear on the card.
+//! Posts in the target language and in the languages a server excluded (`translation_skip`) are left
+//! as they are; the convert command follows the same rule.
+
+use crate::locale::Lang;
 
 /// Codes without a definite or translatable language (including X's pseudo languages).
 const UNKNOWN_LANGUAGE_CODES: [&str; 7] = ["und", "zxx", "mul", "qme", "qam", "qht", "art"];
@@ -43,126 +43,119 @@ pub fn normalize_language(language: Option<&str>) -> Option<String> {
 
 /// Should the post be translated into the target language?
 ///
-/// Any language other than the target is translated. With the default target `tr`, English posts
-/// are **skipped on purpose** (latency policy). Posts in an undetermined language are not
-/// translated.
-pub fn needs_translation(language: Option<&str>, target: &str) -> bool {
+/// Any language other than the target and the languages in `skip` is translated. Posts in an
+/// undetermined language are not translated.
+pub fn needs_translation(language: Option<&str>, target: &str, skip: &[String]) -> bool {
     let target = normalize_language(Some(target));
-    match normalize_language(language) {
-        Some(lang) => {
-            target.as_deref() != Some(lang.as_str())
-                && !(target.as_deref() == Some("tr") && lang == "en")
-        }
-        None => false,
-    }
+    normalize_language(language)
+        .is_some_and(|lang| target.as_deref() != Some(lang.as_str()) && !skip.contains(&lang))
 }
 
-/// Common language codes → Turkish language name (for the "…'dan çevrildi" note in the card
+/// Common language codes → Turkish and English language name (for the "…'dan çevrildi" note in the card
 /// footer).
 ///
 /// X's `source_lang` gives the BCP-47 primary code (`ja`, `de`, `zh-Hans` → `zh`). No name is
 /// **made up** for a code outside the table: the caller shows the raw code.
-const TURKISH_LANGUAGE_NAMES: &[(&str, &str)] = &[
-    ("ar", "Arapça"),
-    ("az", "Azerice"),
-    ("be", "Belarusça"),
-    ("bg", "Bulgarca"),
-    ("bn", "Bengalce"),
-    ("bs", "Boşnakça"),
-    ("ca", "Katalanca"),
-    ("cs", "Çekçe"),
-    ("da", "Danca"),
-    ("de", "Almanca"),
-    ("el", "Yunanca"),
-    ("en", "İngilizce"),
-    ("es", "İspanyolca"),
-    ("et", "Estonca"),
-    ("eu", "Baskça"),
-    ("fa", "Farsça"),
-    ("fi", "Fince"),
-    ("fr", "Fransızca"),
-    ("ga", "İrlandaca"),
-    ("gl", "Galiçyaca"),
-    ("he", "İbranice"),
-    ("hi", "Hintçe"),
-    ("hr", "Hırvatça"),
-    ("hu", "Macarca"),
-    ("hy", "Ermenice"),
-    ("id", "Endonezce"),
-    ("is", "İzlandaca"),
-    ("it", "İtalyanca"),
-    ("ja", "Japonca"),
-    ("ka", "Gürcüce"),
-    ("kk", "Kazakça"),
-    ("km", "Kmerce"),
-    ("ko", "Korece"),
-    ("ku", "Kürtçe"),
-    ("ky", "Kırgızca"),
-    ("lo", "Laoca"),
-    ("lt", "Litvanca"),
-    ("lv", "Letonca"),
-    ("mk", "Makedonca"),
-    ("ml", "Malayalamca"),
-    ("mn", "Moğolca"),
-    ("mr", "Marathice"),
-    ("ms", "Malayca"),
-    ("mt", "Maltaca"),
-    ("my", "Birmanca"),
-    ("ne", "Nepalce"),
-    ("nl", "Felemenkçe"),
-    ("no", "Norveççe"),
-    ("pa", "Pencapça"),
-    ("pl", "Lehçe"),
-    ("ps", "Peştuca"),
-    ("pt", "Portekizce"),
-    ("ro", "Rumence"),
-    ("ru", "Rusça"),
-    ("si", "Seylanca"),
-    ("sk", "Slovakça"),
-    ("sl", "Slovence"),
-    ("so", "Somalice"),
-    ("sq", "Arnavutça"),
-    ("sr", "Sırpça"),
-    ("sv", "İsveççe"),
-    ("sw", "Svahili"),
-    ("ta", "Tamilce"),
-    ("te", "Teluguca"),
-    ("tg", "Tacikçe"),
-    ("th", "Tayca"),
-    ("tl", "Tagalogca"),
-    ("tk", "Türkmence"),
-    ("tr", "Türkçe"),
-    ("uk", "Ukraynaca"),
-    ("ur", "Urduca"),
-    ("uz", "Özbekçe"),
-    ("vi", "Vietnamca"),
-    ("yi", "Yidiş"),
-    ("zh", "Çince"),
+const LANGUAGE_NAMES: &[(&str, &str, &str)] = &[
+    ("ar", "Arapça", "Arabic"),
+    ("az", "Azerice", "Azerbaijani"),
+    ("be", "Belarusça", "Belarusian"),
+    ("bg", "Bulgarca", "Bulgarian"),
+    ("bn", "Bengalce", "Bengali"),
+    ("bs", "Boşnakça", "Bosnian"),
+    ("ca", "Katalanca", "Catalan"),
+    ("cs", "Çekçe", "Czech"),
+    ("da", "Danca", "Danish"),
+    ("de", "Almanca", "German"),
+    ("el", "Yunanca", "Greek"),
+    ("en", "İngilizce", "English"),
+    ("es", "İspanyolca", "Spanish"),
+    ("et", "Estonca", "Estonian"),
+    ("eu", "Baskça", "Basque"),
+    ("fa", "Farsça", "Persian"),
+    ("fi", "Fince", "Finnish"),
+    ("fr", "Fransızca", "French"),
+    ("ga", "İrlandaca", "Irish"),
+    ("gl", "Galiçyaca", "Galician"),
+    ("he", "İbranice", "Hebrew"),
+    ("hi", "Hintçe", "Hindi"),
+    ("hr", "Hırvatça", "Croatian"),
+    ("hu", "Macarca", "Hungarian"),
+    ("hy", "Ermenice", "Armenian"),
+    ("id", "Endonezce", "Indonesian"),
+    ("is", "İzlandaca", "Icelandic"),
+    ("it", "İtalyanca", "Italian"),
+    ("ja", "Japonca", "Japanese"),
+    ("ka", "Gürcüce", "Georgian"),
+    ("kk", "Kazakça", "Kazakh"),
+    ("km", "Kmerce", "Khmer"),
+    ("ko", "Korece", "Korean"),
+    ("ku", "Kürtçe", "Kurdish"),
+    ("ky", "Kırgızca", "Kyrgyz"),
+    ("lo", "Laoca", "Lao"),
+    ("lt", "Litvanca", "Lithuanian"),
+    ("lv", "Letonca", "Latvian"),
+    ("mk", "Makedonca", "Macedonian"),
+    ("ml", "Malayalamca", "Malayalam"),
+    ("mn", "Moğolca", "Mongolian"),
+    ("mr", "Marathice", "Marathi"),
+    ("ms", "Malayca", "Malay"),
+    ("mt", "Maltaca", "Maltese"),
+    ("my", "Birmanca", "Burmese"),
+    ("ne", "Nepalce", "Nepali"),
+    ("nl", "Felemenkçe", "Dutch"),
+    ("no", "Norveççe", "Norwegian"),
+    ("pa", "Pencapça", "Punjabi"),
+    ("pl", "Lehçe", "Polish"),
+    ("ps", "Peştuca", "Pashto"),
+    ("pt", "Portekizce", "Portuguese"),
+    ("ro", "Rumence", "Romanian"),
+    ("ru", "Rusça", "Russian"),
+    ("si", "Seylanca", "Sinhala"),
+    ("sk", "Slovakça", "Slovak"),
+    ("sl", "Slovence", "Slovenian"),
+    ("so", "Somalice", "Somali"),
+    ("sq", "Arnavutça", "Albanian"),
+    ("sr", "Sırpça", "Serbian"),
+    ("sv", "İsveççe", "Swedish"),
+    ("sw", "Svahili", "Swahili"),
+    ("ta", "Tamilce", "Tamil"),
+    ("te", "Teluguca", "Telugu"),
+    ("tg", "Tacikçe", "Tajik"),
+    ("th", "Tayca", "Thai"),
+    ("tl", "Tagalogca", "Tagalog"),
+    ("tk", "Türkmence", "Turkmen"),
+    ("tr", "Türkçe", "Turkish"),
+    ("uk", "Ukraynaca", "Ukrainian"),
+    ("ur", "Urduca", "Urdu"),
+    ("uz", "Özbekçe", "Uzbek"),
+    ("vi", "Vietnamca", "Vietnamese"),
+    ("yi", "Yidiş", "Yiddish"),
+    ("zh", "Çince", "Chinese"),
 ];
 
-/// Turns a language code into its Turkish name (`ja` → `Japonca`); `None` for an unknown code.
-pub fn turkish_language_name(language: &str) -> Option<&'static str> {
+/// Name of a language code (`ja` → `Japonca` / `Japanese`); `None` for an unknown code.
+fn language_name(language: &str, lang: Lang) -> Option<&'static str> {
     let code = normalize_language(Some(language))?;
-    TURKISH_LANGUAGE_NAMES
+    LANGUAGE_NAMES
         .iter()
-        .find(|(candidate, _)| *candidate == code)
-        .map(|(_, name)| *name)
+        .find(|(candidate, ..)| *candidate == code)
+        .map(|(_, tr, en)| lang.pick(*tr, *en))
 }
 
-/// Turkish translation note of the card footer: `Japonca'dan çevrildi`.
+/// Translation note of the card footer: `Japonca'dan çevrildi` / `Translated from Japanese`.
 ///
-/// Without a source language it is just `Çevrildi`; an unknown code is shown raw, with a suffix
-/// that still follows vowel harmony.
-pub fn translated_from_note(language: Option<&str>) -> String {
-    let Some(raw) = language.map(str::trim).filter(|value| !value.is_empty()) else {
-        return "Çevrildi".to_string();
+/// Without a determined source language (`und`, `zxx`, `12`) it is just `Çevrildi`; an unknown code
+/// is shown raw, in Turkish with a suffix that still follows vowel harmony.
+pub fn translated_from_note(language: Option<&str>, lang: Lang) -> String {
+    let Some(normalized) = normalize_language(language) else {
+        return lang.pick("Çevrildi", "Translated").to_string();
     };
-    // No name is made up for an undetermined/invalid code (`und`, `zxx`, `12`): just "Çevrildi".
-    let Some(normalized) = normalize_language(Some(raw)) else {
-        return "Çevrildi".to_string();
-    };
-    let label = turkish_language_name(&normalized).unwrap_or(normalized.as_str());
-    format!("{label}{} çevrildi", ablative_suffix(label))
+    let label = language_name(&normalized, lang).unwrap_or(normalized.as_str());
+    match lang {
+        Lang::Tr => format!("{label}{} çevrildi", ablative_suffix(label)),
+        Lang::En => format!("Translated from {label}"),
+    }
 }
 
 /// Ablative suffix by Turkish vowel harmony (`-dan/-den`, with an apostrophe): `'dan` if the last
@@ -202,7 +195,10 @@ mod tests {
         assert_eq!(normalize_language(Some("de-DE")).as_deref(), Some("de"));
         assert_eq!(normalize_language(Some("en_US")).as_deref(), Some("en"));
         assert_eq!(normalize_language(Some("in")).as_deref(), Some("id"));
-        assert_eq!(translated_from_note(Some("in")), "Endonezce'den çevrildi");
+        assert_eq!(
+            translated_from_note(Some("in"), Lang::Tr),
+            "Endonezce'den çevrildi"
+        );
         assert_eq!(normalize_language(Some("  fr  ")).as_deref(), Some("fr"));
         assert_eq!(normalize_language(Some("ja")).as_deref(), Some("ja"));
     }
@@ -217,51 +213,77 @@ mod tests {
     }
 
     #[test]
-    fn only_foreign_languages_need_translation() {
-        // Turkish and English posts are left as they are
-        assert!(!needs_translation(Some("tr"), "tr"));
-        assert!(!needs_translation(Some("en-US"), "en"));
-        assert!(!needs_translation(Some("TR"), "tr"));
-        assert!(!needs_translation(Some("und"), "tr"));
-        assert!(!needs_translation(None, "tr"));
-        // Other languages are translated
-        assert!(needs_translation(Some("de"), "tr"));
-        assert!(needs_translation(Some("ja"), "tr"));
-        assert!(needs_translation(Some("ru"), "tr"));
-        assert!(needs_translation(Some("ar-SA"), "tr"));
-        // With Turkish as the target, English is skipped on purpose.
-        assert!(!needs_translation(Some("en"), "tr"));
+    fn target_and_excluded_languages_are_not_translated() {
+        let skip = ["en".to_string(), "de".to_string()];
+        let needs = |language, target| needs_translation(language, target, &skip);
+        assert!(!needs(Some("TR"), "tr"));
+        assert!(!needs(Some("en-US"), "tr"));
+        assert!(!needs(Some("de"), "tr"));
+        assert!(!needs(Some("und"), "tr"));
+        assert!(!needs(None, "tr"));
+        assert!(needs(Some("ja"), "tr"));
+        assert!(needs(Some("ar-SA"), "tr"));
+        assert!(needs_translation(Some("en"), "tr", &[]));
+        assert!(!needs_translation(Some("pt"), "pt-BR", &[]));
     }
 
     #[test]
-    fn common_language_codes_have_turkish_names() {
-        assert_eq!(turkish_language_name("ja"), Some("Japonca"));
-        assert_eq!(turkish_language_name("de-DE"), Some("Almanca"));
-        assert_eq!(turkish_language_name("PT"), Some("Portekizce"));
-        assert_eq!(turkish_language_name("zh-Hans"), Some("Çince"));
+    fn common_language_codes_have_names() {
+        assert_eq!(language_name("ja", Lang::Tr), Some("Japonca"));
+        assert_eq!(language_name("de-DE", Lang::Tr), Some("Almanca"));
+        assert_eq!(language_name("PT", Lang::Tr), Some("Portekizce"));
+        assert_eq!(language_name("zh-Hans", Lang::Tr), Some("Çince"));
         // No name is made up for an unknown/undetermined code.
-        assert_eq!(turkish_language_name("xx"), None);
-        assert_eq!(turkish_language_name("und"), None);
+        assert_eq!(language_name("xx", Lang::Tr), None);
+        assert_eq!(language_name("und", Lang::Tr), None);
     }
 
     #[test]
     fn translation_note_is_turkish_with_vowel_harmony() {
-        assert_eq!(translated_from_note(Some("ja")), "Japonca'dan çevrildi");
-        assert_eq!(translated_from_note(Some("de")), "Almanca'dan çevrildi");
-        assert_eq!(translated_from_note(Some("pt")), "Portekizce'den çevrildi");
-        assert_eq!(translated_from_note(Some("en")), "İngilizce'den çevrildi");
-        assert_eq!(translated_from_note(Some("ru")), "Rusça'dan çevrildi");
-        assert_eq!(translated_from_note(Some("zh")), "Çince'den çevrildi");
-        assert_eq!(translated_from_note(Some("sw")), "Svahili'den çevrildi");
+        assert_eq!(
+            translated_from_note(Some("ja"), Lang::Tr),
+            "Japonca'dan çevrildi"
+        );
+        assert_eq!(
+            translated_from_note(Some("de"), Lang::Tr),
+            "Almanca'dan çevrildi"
+        );
+        assert_eq!(
+            translated_from_note(Some("pt"), Lang::Tr),
+            "Portekizce'den çevrildi"
+        );
+        assert_eq!(
+            translated_from_note(Some("en"), Lang::Tr),
+            "İngilizce'den çevrildi"
+        );
+        assert_eq!(
+            translated_from_note(Some("ru"), Lang::Tr),
+            "Rusça'dan çevrildi"
+        );
+        assert_eq!(
+            translated_from_note(Some("zh"), Lang::Tr),
+            "Çince'den çevrildi"
+        );
+        assert_eq!(
+            translated_from_note(Some("sw"), Lang::Tr),
+            "Svahili'den çevrildi"
+        );
         // Unknown but valid code: shown raw, with a suffix that follows vowel harmony.
-        assert_eq!(translated_from_note(Some("xyz")), "xyz'den çevrildi");
+        assert_eq!(
+            translated_from_note(Some("xyz"), Lang::Tr),
+            "xyz'den çevrildi"
+        );
         assert_eq!(ablative_suffix("Urdu"), "'dan");
         assert_eq!(ablative_suffix("Kongo"), "'dan");
         assert_eq!(ablative_suffix("Türkü"), "'den");
         assert_eq!(ablative_suffix("Börö"), "'den");
+        assert_eq!(
+            translated_from_note(Some("ja"), Lang::En),
+            "Translated from Japanese"
+        );
         // Undetermined/empty source: just "Çevrildi".
-        assert_eq!(translated_from_note(Some("und")), "Çevrildi");
-        assert_eq!(translated_from_note(Some("   ")), "Çevrildi");
-        assert_eq!(translated_from_note(None), "Çevrildi");
+        assert_eq!(translated_from_note(Some("und"), Lang::Tr), "Çevrildi");
+        assert_eq!(translated_from_note(Some("   "), Lang::Tr), "Çevrildi");
+        assert_eq!(translated_from_note(None, Lang::Tr), "Çevrildi");
     }
 }

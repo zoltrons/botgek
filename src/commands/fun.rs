@@ -1,18 +1,18 @@
 //! Fun commands: mini games between users.
 //!
-//! - `/uyum` and right-click on a user → **Apps → Uyumumuz**: how well two people match. The score
+//! - `/match` and right-click on a user → **Apps → Our match**: how well two people match. The score
 //!   is derived deterministically from the user ids (same result every time, in either order). The
 //!   user select below the card lets anyone try their own match.
-//! - `/düello`: Rock · Paper · Scissors with hidden picks; first to win two rounds. If the bot is
+//! - `/duel`: Rock · Paper · Scissors with hidden picks; first to win two rounds. If the bot is
 //!   challenged it plays as the opponent.
-//! - `/sayı-tahmini`: the bot picks a number; everyone guesses through a **modal** opened by a
+//! - `/guess-number`: the bot picks a number; everyone guesses through a **modal** opened by a
 //!   button, and the card shows the narrowing range and hot/cold hints.
-//! - `/8top`: magic 8 ball.
-//! - `/bomba`: players take turns cutting wires; every safe wire tells the distance to the bomb and
+//! - `/8ball`: magic 8 ball.
+//! - `/bomb`: players take turns cutting wires; every safe wire tells the distance to the bomb and
 //!   whoever cuts the bomb loses. If the bot is challenged it plays by reading the hints.
-//! - `/refleks`: the light turns green at a random moment; the first to press wins, pressing early
+//! - `/reflex`: the light turns green at a random moment; the first to press wins, pressing early
 //!   eliminates.
-//! - `/fal`: coffee fortune, fixed per person and day.
+//! - `/fortune`: coffee fortune, fixed per person and day.
 //!
 //! Cards are Components V2 (Container, Media Gallery, Separator) built as raw JSON, because
 //! serenity 0.12 has no builders for them. Interactions are answered directly with
@@ -22,6 +22,10 @@
 //! Game state lives in memory and expires after [`GAME_TTL`]; after a restart the buttons of open
 //! games answer that they expired. Mentions on the cards do not ping (`allowed_mentions.parse =
 //! []`); only a duel invitation notifies the opponent.
+//!
+//! A game message keeps the language of the user who started it: open games store it, and the
+//! rematch/new game buttons carry it in their `custom_id` (see [`split_lang`]). Notices only one
+//! user sees use that user's language.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -39,33 +43,36 @@ use super::{everywhere, string_option};
 use crate::converters::builtin::components::{self, container, row, text};
 use crate::converters::builtin::render::escape_markdown;
 use crate::converters::builtin::v2::COMPONENTS_V2_FLAG;
+use crate::locale::Lang;
 use crate::utils::{truncate_chars, unix_millis, unix_secs};
 
 /// Match chat command.
-pub const COMPAT_COMMAND: &str = "uyum";
+pub const COMPAT_COMMAND: &str = "match";
 /// Match command in the Apps menu of a user.
-pub const COMPAT_USER_COMMAND: &str = "Uyumumuz";
+pub const COMPAT_USER_COMMAND: &str = "Our match";
 /// Rock · Paper · Scissors duel.
-pub const DUEL_COMMAND: &str = "düello";
+pub const DUEL_COMMAND: &str = "duel";
 /// Number guessing game.
-pub const GUESS_COMMAND: &str = "sayı-tahmini";
+pub const GUESS_COMMAND: &str = "guess-number";
 /// Magic 8 ball.
-pub const EIGHT_BALL_COMMAND: &str = "8top";
+pub const EIGHT_BALL_COMMAND: &str = "8ball";
 /// Bomb defusal (wire cutting) game.
-pub const BOMB_COMMAND: &str = "bomba";
+pub const BOMB_COMMAND: &str = "bomb";
 /// Reflex race.
-pub const REFLEX_COMMAND: &str = "refleks";
+pub const REFLEX_COMMAND: &str = "reflex";
 /// Daily coffee fortune.
-pub const FORTUNE_COMMAND: &str = "fal";
+pub const FORTUNE_COMMAND: &str = "fortune";
 
 /// `custom_id` prefix of this module's buttons/selects/modals.
 pub const CUSTOM_ID_PREFIX: &str = "fun:";
+/// `custom_id` ending of the buttons that start another game in English.
+const ENGLISH_SUFFIX: &str = ":en";
 
-const PERSON_OPTION: &str = "kişi";
-const SECOND_OPTION: &str = "ikinci";
-const RIVAL_OPTION: &str = "rakip";
-const QUESTION_OPTION: &str = "soru";
-const DIFFICULTY_OPTION: &str = "zorluk";
+const PERSON_OPTION: &str = "person";
+const SECOND_OPTION: &str = "second";
+const RIVAL_OPTION: &str = "rival";
+const QUESTION_OPTION: &str = "question";
+const DIFFICULTY_OPTION: &str = "difficulty";
 const GUESS_INPUT: &str = "tahmin";
 
 /// How long an open game stays in memory.
@@ -96,84 +103,113 @@ const STYLE_DANGER: u8 = 4;
 pub fn definitions() -> Vec<CreateCommand> {
     vec![
         everywhere(CreateCommand::new(COMPAT_COMMAND))
-            .description("İki kişinin kaderde yazan uyumunu ölçer 💞")
+            .name_localized("tr", "uyum")
+            .description("Measures how well two people are matched by fate 💞")
+            .description_localized("tr", "İki kişinin kaderde yazan uyumunu ölçer 💞")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::User,
                     PERSON_OPTION,
-                    "Kiminle uyumuna bakılsın?",
+                    "Who should be matched with you?",
                 )
+                .name_localized("tr", "kişi")
+                .description_localized("tr", "Kiminle uyumuna bakılsın?")
                 .required(true),
             )
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::User,
                     SECOND_OPTION,
+                    "Second person, to match two other people (you if empty)",
+                )
+                .name_localized("tr", "ikinci")
+                .description_localized(
+                    "tr",
                     "Başka iki kişiyi eşleştirmek için ikinci kişi (boşsa sen)",
                 )
                 .required(false),
             ),
         everywhere(CreateCommand::new(COMPAT_USER_COMMAND))
             .kind(CommandType::User)
+            .name_localized("tr", "Uyumumuz")
             // Discord expects an empty description for USER/MESSAGE commands.
             .description(""),
         everywhere(CreateCommand::new(DUEL_COMMAND))
-            .description("Birine Taş · Kağıt · Makas düellosu teklif et ⚔️")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::User,
-                    RIVAL_OPTION,
-                    "Meydan okuduğun kişi",
-                )
-                .required(true),
-            ),
+            .name_localized("tr", "düello")
+            .description("Challenge someone to Rock · Paper · Scissors ⚔️")
+            .description_localized("tr", "Birine Taş · Kağıt · Makas düellosu teklif et ⚔️")
+            .add_option(rival_option()),
         everywhere(CreateCommand::new(GUESS_COMMAND))
-            .description("Tuttuğum sayıyı ilk bilen kazanır 🎯")
+            .name_localized("tr", "sayı-tahmini")
+            .description("The first to guess my number wins 🎯")
+            .description_localized("tr", "Tuttuğum sayıyı ilk bilen kazanır 🎯")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::Integer,
                     DIFFICULTY_OPTION,
-                    "Sayı aralığı",
+                    "Number range",
                 )
+                .name_localized("tr", "zorluk")
+                .description_localized("tr", "Sayı aralığı")
                 .required(false)
-                .add_int_choice("Kolay (1–100)", 100)
-                .add_int_choice("Orta (1–500)", 500)
-                .add_int_choice("Zor (1–1000)", 1000),
+                .add_int_choice_localized("Easy (1–100)", 100, [("tr", "Kolay (1–100)")])
+                .add_int_choice_localized("Medium (1–500)", 500, [("tr", "Orta (1–500)")])
+                .add_int_choice_localized(
+                    "Hard (1–1000)",
+                    1000,
+                    [("tr", "Zor (1–1000)")],
+                ),
             ),
         everywhere(CreateCommand::new(EIGHT_BALL_COMMAND))
-            .description("Sihirli 8 topa bir soru sor 🎱")
+            .name_localized("tr", "8top")
+            .description("Ask the magic 8 ball a question 🎱")
+            .description_localized("tr", "Sihirli 8 topa bir soru sor 🎱")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     QUESTION_OPTION,
-                    "Evet/hayır sorusu",
+                    "A yes/no question",
                 )
+                .name_localized("tr", "soru")
+                .description_localized("tr", "Evet/hayır sorusu")
                 .required(true)
                 .max_length(200),
             ),
         everywhere(CreateCommand::new(BOMB_COMMAND))
-            .description("Sırayla kablo kesin; bombayı patlatan kaybeder 💣")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::User,
-                    RIVAL_OPTION,
-                    "Meydan okuduğun kişi",
-                )
-                .required(true),
-            ),
+            .name_localized("tr", "bomba")
+            .description("Take turns cutting wires; whoever sets off the bomb loses 💣")
+            .description_localized("tr", "Sırayla kablo kesin; bombayı patlatan kaybeder 💣")
+            .add_option(rival_option()),
         everywhere(CreateCommand::new(REFLEX_COMMAND))
-            .description("Işık yeşile dönünce ilk basan kazanır ⚡"),
+            .name_localized("tr", "refleks")
+            .description("The first to press when the light turns green wins ⚡")
+            .description_localized("tr", "Işık yeşile dönünce ilk basan kazanır ⚡"),
         everywhere(CreateCommand::new(FORTUNE_COMMAND))
-            .description("Günlük kahve falına bak ☕")
+            .name_localized("tr", "fal")
+            .description("Get your daily coffee cup reading ☕")
+            .description_localized("tr", "Günlük kahve falına bak ☕")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::User,
                     PERSON_OPTION,
-                    "Kimin fincanına bakılsın? (boşsa sen)",
+                    "Whose cup should be read? (yours if empty)",
                 )
+                .name_localized("tr", "kişi")
+                .description_localized("tr", "Kimin fincanına bakılsın? (boşsa sen)")
                 .required(false),
             ),
     ]
+}
+
+fn rival_option() -> CreateCommandOption {
+    CreateCommandOption::new(
+        CommandOptionType::User,
+        RIVAL_OPTION,
+        "The person you challenge",
+    )
+    .name_localized("tr", "rakip")
+    .description_localized("tr", "Meydan okuduğun kişi")
+    .required(true)
 }
 
 /// Does this command interaction belong to the fun module?
@@ -201,6 +237,7 @@ pub async fn handle_command(ctx: &Context, command: &CommandInteraction) {
         command.member.as_ref().and_then(|m| m.nick.as_deref()),
     );
     let resolved = &command.data.resolved;
+    let lang = Lang::from_locale(&command.locale);
 
     let response = match (command.data.kind, command.data.name.as_str()) {
         (CommandType::User, _) => {
@@ -209,8 +246,10 @@ pub async fn handle_command(ctx: &Context, command: &CommandInteraction) {
                 .target_id
                 .and_then(|id| resolved_profile(resolved, UserId::new(id.get())));
             match target {
-                Some(target) => compat_response(&invoker, &target),
-                None => notice("Bu kişiyi bulamadım 🤷"),
+                Some(target) => compat_response(&invoker, &target, lang),
+                None => {
+                    notice(lang.pick("Bu kişiyi bulamadım 🤷", "I couldn't find that person 🤷"))
+                }
             }
         }
         (_, COMPAT_COMMAND) => {
@@ -219,16 +258,22 @@ pub async fn handle_command(ctx: &Context, command: &CommandInteraction) {
             let second =
                 user_option(command, SECOND_OPTION).and_then(|id| resolved_profile(resolved, id));
             match (first, second) {
-                (Some(first), Some(second)) => compat_response(&first, &second),
-                (Some(first), None) => compat_response(&invoker, &first),
-                _ => notice("Kiminle uyumuna bakayım? `/uyum kişi:@biri`"),
+                (Some(first), Some(second)) => compat_response(&first, &second, lang),
+                (Some(first), None) => compat_response(&invoker, &first, lang),
+                _ => notice(lang.pick(
+                    "Kiminle uyumuna bakayım? `/uyum kişi:@biri`",
+                    "Who should I match you with? `/match person:@someone`",
+                )),
             }
         }
         (_, DUEL_COMMAND) => {
             let bot_id = ctx.cache.current_user().id;
             match user_option(command, RIVAL_OPTION) {
-                Some(rival) => start_duel(command.id, invoker.id, rival, resolved, bot_id),
-                None => notice("Kime meydan okuyorsun? `/düello rakip:@biri`"),
+                Some(rival) => start_duel(command.id, invoker.id, rival, resolved, bot_id, lang),
+                None => notice(lang.pick(
+                    "Kime meydan okuyorsun? `/düello rakip:@biri`",
+                    "Who are you challenging? `/duel rival:@someone`",
+                )),
             }
         }
         (_, GUESS_COMMAND) => {
@@ -236,25 +281,28 @@ pub async fn handle_command(ctx: &Context, command: &CommandInteraction) {
                 .and_then(|value| u32::try_from(value).ok())
                 .filter(|value| matches!(value, 100 | 500 | 1000))
                 .unwrap_or(100);
-            start_guessing(command.id.get(), invoker.id, max)
+            start_guessing(command.id.get(), invoker.id, max, lang)
         }
         (_, EIGHT_BALL_COMMAND) => {
             let question = string_option(&command.data, QUESTION_OPTION).unwrap_or_default();
-            eight_ball_response(invoker.id, question)
+            eight_ball_response(invoker.id, question, lang)
         }
         (_, BOMB_COMMAND) => {
             let bot_id = ctx.cache.current_user().id;
             match user_option(command, RIVAL_OPTION) {
-                Some(rival) => start_bomb(command.id, invoker.id, rival, resolved, bot_id),
-                None => notice("Kime meydan okuyorsun? `/bomba rakip:@biri`"),
+                Some(rival) => start_bomb(command.id, invoker.id, rival, resolved, bot_id, lang),
+                None => notice(lang.pick(
+                    "Kime meydan okuyorsun? `/bomba rakip:@biri`",
+                    "Who are you challenging? `/bomb rival:@someone`",
+                )),
             }
         }
         (_, REFLEX_COMMAND) => {
-            return start_reflex(ctx, command.id, &command.token, invoker.id).await;
+            return start_reflex(ctx, command.id, &command.token, invoker.id, lang).await;
         }
         (_, FORTUNE_COMMAND) => {
             let target = user_option(command, PERSON_OPTION).unwrap_or(invoker.id);
-            fortune_response(target, invoker.id, fortune_day(unix_secs()))
+            fortune_response(target, invoker.id, fortune_day(unix_secs()), lang)
         }
         _ => return,
     };
@@ -262,13 +310,24 @@ pub async fn handle_command(ctx: &Context, command: &CommandInteraction) {
     respond(ctx, command.id, &command.token, &response).await;
 }
 
+/// Splits the language of the next game off a `custom_id`. Without an ending it is Turkish: buttons
+/// posted before the bot spoke English have none.
+fn split_lang(custom_id: &str) -> (&str, Lang) {
+    match custom_id.strip_suffix(ENGLISH_SUFFIX) {
+        Some(id) => (id, Lang::En),
+        None => (custom_id, Lang::Tr),
+    }
+}
+
 /// Answers button and select interactions with the `fun:` prefix.
 pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
-    let parts: Vec<&str> = component.data.custom_id.split(':').collect();
+    let (custom_id, game_lang) = split_lang(&component.data.custom_id);
+    let parts: Vec<&str> = custom_id.split(':').collect();
     let clicker = component.user.id;
+    let lang = Lang::from_locale(&component.locale);
 
     let (response, followup) = match parts.as_slice() {
-        ["fun", "uyum", "pick"] => (compat_pick(component), None),
+        ["fun", "uyum", "pick"] => (compat_pick(component, lang), None),
         ["fun", "tkm", "rematch", a, b] => {
             let players = [a, b].map(|id| id.parse().ok().map(UserId::new));
             match players {
@@ -276,27 +335,33 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
                     let rival = if clicker == a { b } else { a };
                     let bot_rival = rival == ctx.cache.current_user().id;
                     (
-                        new_duel(component.id.get(), clicker, rival, bot_rival),
+                        new_duel(component.id.get(), clicker, rival, bot_rival, game_lang),
                         None,
                     )
                 }
                 _ => (
-                    notice("Rövanşı yalnızca düellodaki iki kişi isteyebilir 👀"),
+                    notice(lang.pick(
+                        "Rövanşı yalnızca düellodaki iki kişi isteyebilir 👀",
+                        "Only the two duelists can ask for a rematch 👀",
+                    )),
                     None,
                 ),
             }
         }
-        ["fun", "tkm", id, code] => duel_click(id, code, clicker),
+        ["fun", "tkm", id, code] => duel_click(id, code, clicker, lang),
         ["fun", "tahmin", "new", max] => {
             let max = max
                 .parse()
                 .ok()
                 .filter(|max| matches!(max, 100 | 500 | 1000))
                 .unwrap_or(100);
-            (start_guessing(component.id.get(), clicker, max), None)
+            (
+                start_guessing(component.id.get(), clicker, max, game_lang),
+                None,
+            )
         }
-        ["fun", "tahmin", id, "g"] => (guess_modal(id), None),
-        ["fun", "tahmin", id, "x"] => (guess_give_up(id, clicker), None),
+        ["fun", "tahmin", id, "g"] => (guess_modal(id, lang), None),
+        ["fun", "tahmin", id, "x"] => (guess_give_up(id, clicker, lang), None),
         ["fun", "bomba", "rematch", a, b] => {
             let players = [a, b].map(|id| id.parse().ok().map(UserId::new));
             match players {
@@ -304,21 +369,24 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
                     let rival = if clicker == a { b } else { a };
                     let bot_rival = rival == ctx.cache.current_user().id;
                     (
-                        new_bomb(component.id.get(), clicker, rival, bot_rival),
+                        new_bomb(component.id.get(), clicker, rival, bot_rival, game_lang),
                         None,
                     )
                 }
                 _ => (
-                    notice("Rövanşı yalnızca oyundaki iki kişi isteyebilir 👀"),
+                    notice(lang.pick(
+                        "Rövanşı yalnızca oyundaki iki kişi isteyebilir 👀",
+                        "Only the two players can ask for a rematch 👀",
+                    )),
                     None,
                 ),
             }
         }
-        ["fun", "bomba", id, code] => (bomb_click(id, code, clicker), None),
+        ["fun", "bomba", id, code] => (bomb_click(id, code, clicker, lang), None),
         ["fun", "refleks", "new"] => {
-            return start_reflex(ctx, component.id, &component.token, clicker).await;
+            return start_reflex(ctx, component.id, &component.token, clicker, game_lang).await;
         }
-        ["fun", "refleks", id] => (reflex_click(id, clicker), None),
+        ["fun", "refleks", id] => (reflex_click(id, clicker, lang), None),
         _ => return,
     };
 
@@ -353,7 +421,7 @@ pub async fn handle_modal(ctx: &Context, modal: &ModalInteraction) {
             _ => None,
         })
         .unwrap_or_default();
-    let response = guess_submit(id, modal.user.id, value);
+    let response = guess_submit(id, modal.user.id, value, Lang::from_locale(&modal.locale));
     respond(ctx, modal.id, &modal.token, &response).await;
 }
 
@@ -394,13 +462,13 @@ fn resolved_profile(resolved: &CommandDataResolved, id: UserId) -> Option<Profil
     Some(Profile::of(user, nick))
 }
 
-/// Subcategories of the match; each fluctuates around the overall score.
-const TRAITS: [&str; 5] = [
-    "💬 Sohbet",
-    "😂 Mizah",
-    "🧭 Macera",
-    "🤝 Güven",
-    "🔥 Kıvılcım",
+/// Subcategories of the match (Turkish, English); each fluctuates around the overall score.
+const TRAITS: [(&str, &str); 5] = [
+    ("💬 Sohbet", "💬 Chat"),
+    ("😂 Mizah", "😂 Humor"),
+    ("🧭 Macera", "🧭 Adventure"),
+    ("🤝 Güven", "🤝 Trust"),
+    ("🔥 Kıvılcım", "🔥 Spark"),
 ];
 
 struct Compatibility {
@@ -432,88 +500,134 @@ fn compatibility(a: UserId, b: UserId) -> Compatibility {
 }
 
 /// Verdict and card color for a score.
-fn verdict(score: u8) -> (&'static str, u32) {
+fn verdict(score: u8, lang: Lang) -> (&'static str, u32) {
     match score {
-        100 => ("💍 Ruh ikizi! Nikah memuru kapıda bekliyor.", 0xFF2E88),
+        100 => (
+            lang.pick(
+                "💍 Ruh ikizi! Nikah memuru kapıda bekliyor.",
+                "💍 Soulmates! The officiant is already at the door.",
+            ),
+            0xFF2E88,
+        ),
         90..=99 => (
-            "💖 Yıldızlar aynı anda yanıp sönüyor. Bu iş olur!",
+            lang.pick(
+                "💖 Yıldızlar aynı anda yanıp sönüyor. Bu iş olur!",
+                "💖 The stars are blinking in sync. This is happening!",
+            ),
             0xFF4FA3,
         ),
-        75..=89 => ("💗 Harika uyum; kıvılcımlar uçuşuyor.", 0xFF6B9A),
+        75..=89 => (
+            lang.pick(
+                "💗 Harika uyum; kıvılcımlar uçuşuyor.",
+                "💗 A great match; sparks are flying.",
+            ),
+            0xFF6B9A,
+        ),
         55..=74 => (
-            "😊 Güzel bir potansiyel var, bir kahve içmeye değer.",
+            lang.pick(
+                "😊 Güzel bir potansiyel var, bir kahve içmeye değer.",
+                "😊 There's real potential here, at least worth a coffee.",
+            ),
             0xFFB347,
         ),
-        35..=54 => ("🤔 Biraz emek ister ama imkânsız değil.", 0xF4D35E),
-        15..=34 => ("🧊 Buzlar erimeden bahar gelir mi bilinmez…", 0x6EC6FF),
+        35..=54 => (
+            lang.pick(
+                "🤔 Biraz emek ister ama imkânsız değil.",
+                "🤔 It needs some work, but stranger things have happened.",
+            ),
+            0xF4D35E,
+        ),
+        15..=34 => (
+            lang.pick(
+                "🧊 Buzlar erimeden bahar gelir mi bilinmez…",
+                "🧊 Bring a coat, this ice may take a while to melt…",
+            ),
+            0x6EC6FF,
+        ),
         _ => (
-            "💀 Evren net bir şekilde \"hayır\" diyor. Arkadaş kalalım.",
+            lang.pick(
+                "💀 Evren net bir şekilde \"hayır\" diyor. Arkadaş kalalım.",
+                "💀 The universe says a very clear \"no\". Let's stay friends.",
+            ),
             0x8B8B9E,
         ),
     }
 }
 
 /// Builds a "ship name" from the halves of two names: `Ayşe` + `Mehmet` → `Aymet`.
-fn ship_name(a: &str, b: &str) -> String {
+fn ship_name(a: &str, b: &str, lang: Lang) -> String {
     let a: Vec<char> = a.chars().filter(|c| c.is_alphanumeric()).collect();
     let b: Vec<char> = b.chars().filter(|c| c.is_alphanumeric()).collect();
     if a.is_empty() || b.is_empty() {
-        return "Bilinmeyen Ship".to_string();
+        return lang.pick("Bilinmeyen Ship", "Mystery ship").to_string();
     }
     let head: String = a[..a.len().div_ceil(2)].iter().collect();
     let tail: String = b[b.len() / 2..].iter().collect::<String>().to_lowercase();
     truncate_chars(&format!("{head}{tail}"), 32)
 }
 
-fn compat_response(a: &Profile, b: &Profile) -> Value {
-    message(RESPONSE_MESSAGE, compat_card(a, b))
+fn compat_response(a: &Profile, b: &Profile, lang: Lang) -> Value {
+    message(RESPONSE_MESSAGE, compat_card(a, b, lang))
 }
 
-fn compat_card(a: &Profile, b: &Profile) -> Value {
+fn compat_card(a: &Profile, b: &Profile, lang: Lang) -> Value {
     let result = compatibility(a.id, b.id);
-    let (line, accent) = verdict(result.score);
+    let (line, accent) = verdict(result.score, lang);
     let name_a = escape_markdown(&a.name);
     let name_b = escape_markdown(&b.name);
 
     let mut children = Vec::new();
     if a.id == b.id {
         children.push(text(format!(
-            "## 🪞 {name_a} × {name_a}\n-# Kendini sevmek her şeyin başı."
+            "## 🪞 {name_a} × {name_a}\n-# {}",
+            lang.pick(
+                "Kendini sevmek her şeyin başı.",
+                "It all starts with loving yourself."
+            )
         )));
         children.push(gallery(&[a.avatar.as_str()]));
     } else {
         children.push(text(format!(
-            "## 💞 {name_a} × {name_b}\n-# Ship adı: **{}**",
-            escape_markdown(&ship_name(&a.name, &b.name))
+            "## 💞 {name_a} × {name_b}\n-# {}: **{}**",
+            lang.pick("Ship adı", "Ship name"),
+            escape_markdown(&ship_name(&a.name, &b.name, lang))
         )));
         children.push(gallery(&[a.avatar.as_str(), b.avatar.as_str()]));
     }
     children.push(text(format!(
-        "### {} **%{}**\n{line}",
+        "### {} **{}**\n{line}",
         bar(result.score, 12),
-        result.score
+        lang.percent(result.score)
     )));
     children.push(separator(true));
     let traits = TRAITS
         .iter()
         .zip(result.traits)
-        .map(|(name, value)| format!("{name} `{}` %{value}", bar(value, 8)))
+        .map(|((tr, en), value)| {
+            let name = lang.pick(tr, en);
+            format!("{name} `{}` {}", bar(value, 8), lang.percent(value))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     children.push(text(traits));
     if a.bot || b.bot {
-        children.push(text("-# 🤖 Not: Botlar sevgiyi ikili sistemde ifade eder: 01101100 01101111 01110110 01100101"));
+        children.push(text(lang.pick("-# 🤖 Not: Botlar sevgiyi ikili sistemde ifade eder: 01101100 01101111 01110110 01100101", "-# 🤖 Note: bots express love in binary: 01101100 01101111 01110110 01100101")));
     }
     children.push(text(format!(
-        "-# 🔮 <@{}> & <@{}> • Bu skor yıldızlarla mühürlendi; kaç kez sorsan da değişmez.",
-        a.id, b.id
+        "-# 🔮 <@{}> & <@{}> • {}",
+        a.id,
+        b.id,
+        lang.pick(
+            "Bu skor yıldızlarla mühürlendi; kaç kez sorsan da değişmez.",
+            "The stars sealed this score; it won't change however often you ask.",
+        )
     )));
 
     // 5 = user select.
     let picker = row(vec![json!({
         "type": 5,
         "custom_id": "fun:uyum:pick",
-        "placeholder": "💘 Sen de birini dene…",
+        "placeholder": lang.pick("💘 Sen de birini dene…", "💘 Try someone yourself…"),
         "min_values": 1,
         "max_values": 1
     })]);
@@ -521,21 +635,24 @@ fn compat_card(a: &Profile, b: &Profile) -> Value {
 }
 
 /// Match request from the user select: the clicking user × the selected user, as a new message.
-fn compat_pick(component: &ComponentInteraction) -> Value {
+fn compat_pick(component: &ComponentInteraction, lang: Lang) -> Value {
     let ComponentInteractionDataKind::UserSelect { values } = &component.data.kind else {
-        return notice("Bir kişi seçmelisin 💘");
+        return notice(lang.pick("Bir kişi seçmelisin 💘", "You need to pick someone 💘"));
     };
     let Some(target) = values
         .first()
         .and_then(|id| resolved_profile(&component.data.resolved, *id))
     else {
-        return notice("Seçtiğin kişiyi bulamadım 🤷");
+        return notice(lang.pick(
+            "Seçtiğin kişiyi bulamadım 🤷",
+            "I couldn't find the person you picked 🤷",
+        ));
     };
     let clicker = Profile::of(
         &component.user,
         component.member.as_ref().and_then(|m| m.nick.as_deref()),
     );
-    compat_response(&clicker, &target)
+    compat_response(&clicker, &target, lang)
 }
 
 // Duel (Rock · Paper · Scissors)
@@ -570,11 +687,11 @@ impl Move {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, lang: Lang) -> &'static str {
         match self {
-            Move::Rock => "Taş",
-            Move::Paper => "Kağıt",
-            Move::Scissors => "Makas",
+            Move::Rock => lang.pick("Taş", "Rock"),
+            Move::Paper => lang.pick("Kağıt", "Paper"),
+            Move::Scissors => lang.pick("Makas", "Scissors"),
         }
     }
 
@@ -588,11 +705,11 @@ impl Move {
     }
 
     /// Description of the winning move ("Taş makası ezdi!").
-    fn flavor(self) -> &'static str {
+    fn flavor(self, lang: Lang) -> &'static str {
         match self {
-            Move::Rock => "🪨 Taş, makası ezdi!",
-            Move::Paper => "📄 Kağıt, taşı sardı!",
-            Move::Scissors => "✂️ Makas, kağıdı kesti!",
+            Move::Rock => lang.pick("🪨 Taş, makası ezdi!", "🪨 Rock crushed scissors!"),
+            Move::Paper => lang.pick("📄 Kağıt, taşı sardı!", "📄 Paper wrapped rock!"),
+            Move::Scissors => lang.pick("✂️ Makas, kağıdı kesti!", "✂️ Scissors shredded paper!"),
         }
     }
 
@@ -616,6 +733,7 @@ struct Duel {
     rounds: Vec<(Move, Move)>,
     result: Option<DuelResult>,
     expires_at: u64,
+    lang: Lang,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -626,7 +744,7 @@ enum PlayOutcome {
 }
 
 impl Duel {
-    fn new(challenger: UserId, rival: UserId, bot_rival: bool) -> Self {
+    fn new(challenger: UserId, rival: UserId, bot_rival: bool, lang: Lang) -> Self {
         let mut duel = Self {
             players: [challenger, rival],
             bot_rival,
@@ -635,6 +753,7 @@ impl Duel {
             rounds: Vec::new(),
             result: None,
             expires_at: unix_secs() + GAME_TTL.as_secs(),
+            lang,
         };
         duel.bot_pick();
         duel
@@ -705,19 +824,26 @@ fn start_duel(
     rival: UserId,
     resolved: &CommandDataResolved,
     bot_id: UserId,
+    lang: Lang,
 ) -> Value {
     if rival == challenger {
-        return notice("Kendinle düello mu? Aynayla oynanan her oyun berabere biter 🪞");
+        return notice(lang.pick(
+            "Kendinle düello mu? Aynayla oynanan her oyun berabere biter 🪞",
+            "A duel with yourself? Every game against a mirror ends in a tie 🪞",
+        ));
     }
     let rival_is_bot = resolved.users.get(&rival).is_some_and(|user| user.bot);
     if rival_is_bot && rival != bot_id {
-        return notice("Bu bot düello davetini kabul etmiyor 🤖 Bana meydan okuyabilirsin ama!");
+        return notice(lang.pick(
+            "Bu bot düello davetini kabul etmiyor 🤖 Bana meydan okuyabilirsin ama!",
+            "That bot doesn't accept duels 🤖 You can challenge me, though!",
+        ));
     }
-    new_duel(id.get(), challenger, rival, rival == bot_id)
+    new_duel(id.get(), challenger, rival, rival == bot_id, lang)
 }
 
-fn new_duel(id: u64, challenger: UserId, rival: UserId, bot_rival: bool) -> Value {
-    let duel = Duel::new(challenger, rival, bot_rival);
+fn new_duel(id: u64, challenger: UserId, rival: UserId, bot_rival: bool, lang: Lang) -> Value {
+    let duel = Duel::new(challenger, rival, bot_rival, lang);
     let mut data = duel_card(id, &duel);
     // Only the invitation notifies the opponent; round updates are silent.
     if !bot_rival {
@@ -727,33 +853,44 @@ fn new_duel(id: u64, challenger: UserId, rival: UserId, bot_rival: bool) -> Valu
     message(RESPONSE_MESSAGE, data)
 }
 
-/// Duel button: (response, hidden follow-up for the clicking user).
-fn duel_click(id: &str, code: &str, clicker: UserId) -> (Value, Option<String>) {
+/// Duel button: (response, hidden follow-up for the clicking user). `lang` is the clicker's.
+fn duel_click(id: &str, code: &str, clicker: UserId, lang: Lang) -> (Value, Option<String>) {
     let Ok(id) = id.parse::<u64>() else {
-        return (notice("Bu düello bulunamadı."), None);
+        return (
+            notice(lang.pick("Bu düello bulunamadı.", "This duel could not be found.")),
+            None,
+        );
     };
     let outcome = DUELS.with(id, |duel| {
         let Some(index) = duel.index_of(clicker) else {
-            return Err("Bu düello senin değil 👀 `/düello` ile kendininkini başlat.");
+            return Err(lang.pick(
+                "Bu düello senin değil 👀 `/düello` ile kendininkini başlat.",
+                "This is not your duel 👀 Start your own with `/duel`.",
+            ));
         };
         if duel.bot_rival && index == 1 {
-            return Err("Bot kendi adına oynar 🤖");
+            return Err(lang.pick("Bot kendi adına oynar 🤖", "The bot plays for itself 🤖"));
         }
         if code == "x" {
             duel.forfeit(index);
             return Ok((duel_card(id, duel), None, true));
         }
         let Some(mv) = Move::from_code(code) else {
-            return Err("Geçersiz hamle.");
+            return Err(lang.pick("Geçersiz hamle.", "Invalid move."));
         };
         match duel.play(index, mv) {
-            PlayOutcome::AlreadyPicked => Err("Bu tur seçimini zaten yaptın 🤫 Rakibini bekle."),
+            PlayOutcome::AlreadyPicked => Err(lang.pick(
+                "Bu tur seçimini zaten yaptın 🤫 Rakibini bekle.",
+                "You already picked this round 🤫 Wait for your rival.",
+            )),
             PlayOutcome::Waiting => Ok((
                 duel_card(id, duel),
                 Some(format!(
-                    "🤫 Seçimin: {} **{}**. Rakibin bekleniyor…",
+                    "🤫 {}: {} **{}**. {}",
+                    lang.pick("Seçimin", "Your pick"),
                     mv.emoji(),
-                    mv.label()
+                    mv.label(lang),
+                    lang.pick("Rakibin bekleniyor…", "Waiting for your rival…")
                 )),
                 false,
             )),
@@ -763,7 +900,10 @@ fn duel_click(id: &str, code: &str, clicker: UserId) -> (Value, Option<String>) 
 
     match outcome {
         None => (
-            notice("Bu düellonun süresi doldu ⌛ `/düello` ile yenisini başlat."),
+            notice(lang.pick(
+                "Bu düellonun süresi doldu ⌛ `/düello` ile yenisini başlat.",
+                "This duel has expired ⌛ Start a new one with `/duel`.",
+            )),
             None,
         ),
         Some(Err(text)) => (notice(text), None),
@@ -778,21 +918,32 @@ fn duel_click(id: &str, code: &str, clicker: UserId) -> (Value, Option<String>) 
 
 fn duel_card(id: u64, duel: &Duel) -> Value {
     let [a, b] = duel.players;
+    let lang = duel.lang;
     let mut children = vec![
         text(format!(
-            "## ⚔️ Taş · Kağıt · Makas\n<@{a}> **vs** <@{b}>\n-# İlk iki turu kazanan düelloyu alır."
+            "## ⚔️ {}\n<@{a}> **vs** <@{b}>\n-# {}",
+            lang.pick("Taş · Kağıt · Makas", "Rock · Paper · Scissors"),
+            lang.pick(
+                "İlk iki turu kazanan düelloyu alır.",
+                "First to win two rounds takes the duel."
+            )
         )),
         separator(true),
     ];
 
     let status = |index: usize| {
         if duel.picks[index].is_some() {
-            "✅ seçti"
+            lang.pick("✅ seçti", "✅ picked")
         } else {
-            "⏳ düşünüyor…"
+            lang.pick("⏳ düşünüyor…", "⏳ thinking…")
         }
     };
-    let mut board = format!("### Skor: {} – {}", duel.wins[0], duel.wins[1]);
+    let mut board = format!(
+        "### {}: {} – {}",
+        lang.pick("Skor", "Score"),
+        duel.wins[0],
+        duel.wins[1]
+    );
     if duel.result.is_none() {
         board.push_str(&format!("\n<@{a}> {}\n<@{b}> {}", status(0), status(1)));
     }
@@ -805,11 +956,11 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
             .enumerate()
             .map(|(offset, (x, y))| {
                 let outcome = if x.beats(*y) {
-                    format!("<@{a}> · {}", x.flavor())
+                    format!("<@{a}> · {}", x.flavor(lang))
                 } else if y.beats(*x) {
-                    format!("<@{b}> · {}", y.flavor())
+                    format!("<@{b}> · {}", y.flavor(lang))
                 } else {
-                    "🤝 Berabere".to_string()
+                    lang.pick("🤝 Berabere", "🤝 Tie").to_string()
                 };
                 format!(
                     "`{}.` {} vs {} → {outcome}",
@@ -820,7 +971,10 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        children.push(text(format!("**Turlar**\n{lines}")));
+        children.push(text(format!(
+            "**{}**\n{lines}",
+            lang.pick("Turlar", "Rounds")
+        )));
     }
 
     let mut accent = 0x5865F2;
@@ -832,7 +986,11 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
                 forfeit: false,
             } => {
                 accent = 0x57F287;
-                format!("## 🏆 <@{}> düelloyu kazandı!", duel.players[index])
+                format!(
+                    "## 🏆 <@{}> {}",
+                    duel.players[index],
+                    lang.pick("düelloyu kazandı!", "won the duel!")
+                )
             }
             DuelResult::Winner {
                 index,
@@ -840,35 +998,47 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
             } => {
                 accent = 0xFEE75C;
                 format!(
-                    "## 🏳️ <@{}> pes etti, <@{}> kazandı!",
+                    "## 🏳️ <@{}> {}, <@{}> {}",
                     duel.players[1 - index],
-                    duel.players[index]
+                    lang.pick("pes etti", "gave up"),
+                    duel.players[index],
+                    lang.pick("kazandı!", "wins!")
                 )
             }
             DuelResult::Draw => {
                 accent = 0x99AAB5;
-                "## 🤝 Berabere! Kimse pes etmedi, kimse kazanmadı.".to_string()
+                lang.pick(
+                    "## 🤝 Berabere! Kimse pes etmedi, kimse kazanmadı.",
+                    "## 🤝 A tie! Nobody gave up, nobody won.",
+                )
+                .to_string()
             }
         };
         children.push(separator(true));
         children.push(text(line));
         rows.push(row(vec![button(
             STYLE_PRIMARY,
-            "Rövanş",
+            lang.pick("Rövanş", "Rematch"),
             "🔁",
-            &format!("fun:tkm:rematch:{a}:{b}"),
+            &format!("fun:tkm:rematch:{a}:{b}{}", lang.pick("", ENGLISH_SUFFIX)),
         )]));
     } else {
-        children.push(text(format!(
-            "-# Seçimler gizlidir; ikiniz de seçince tur açılır • <t:{}:R> sona erer",
-            duel.expires_at
+        children.push(text(lang.pick(
+            format!(
+                "-# Seçimler gizlidir; ikiniz de seçince tur açılır • <t:{}:R> sona erer",
+                duel.expires_at
+            ),
+            format!(
+                "-# Picks are hidden; the round opens once you both choose • ends <t:{}:R>",
+                duel.expires_at
+            ),
         )));
         let mut buttons: Vec<Value> = Move::ALL
             .into_iter()
             .map(|mv| {
                 button(
                     STYLE_SECONDARY,
-                    mv.label(),
+                    mv.label(lang),
                     mv.emoji(),
                     &format!("fun:tkm:{id}:{}", mv.code()),
                 )
@@ -876,7 +1046,7 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
             .collect();
         buttons.push(button(
             STYLE_DANGER,
-            "Pes et",
+            lang.pick("Pes et", "Give up"),
             "🏳️",
             &format!("fun:tkm:{id}:x"),
         ));
@@ -908,6 +1078,7 @@ struct Guessing {
     winner: Option<UserId>,
     gave_up: bool,
     expires_at: u64,
+    lang: Lang,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -918,7 +1089,7 @@ enum GuessOutcome {
 }
 
 impl Guessing {
-    fn new(host: UserId, max: u32, secret: u32) -> Self {
+    fn new(host: UserId, max: u32, secret: u32, lang: Lang) -> Self {
         Self {
             secret,
             max,
@@ -930,6 +1101,7 @@ impl Guessing {
             winner: None,
             gave_up: false,
             expires_at: unix_secs() + GAME_TTL.as_secs(),
+            lang,
         }
     }
 
@@ -963,46 +1135,49 @@ impl Guessing {
     fn heat(&self, value: u32) -> &'static str {
         let distance = value.abs_diff(self.secret) * 100 / self.max;
         match distance {
-            0..=2 => "🔥 kaynıyor",
-            3..=6 => "♨️ sıcak",
-            7..=15 => "🌤️ ılık",
-            16..=30 => "🧊 soğuk",
-            _ => "🥶 buz gibi",
+            0..=2 => self.lang.pick("🔥 kaynıyor", "🔥 boiling"),
+            3..=6 => self.lang.pick("♨️ sıcak", "♨️ hot"),
+            7..=15 => self.lang.pick("🌤️ ılık", "🌤️ warm"),
+            16..=30 => self.lang.pick("🧊 soğuk", "🧊 cold"),
+            _ => self.lang.pick("🥶 buz gibi", "🥶 freezing"),
         }
     }
 }
 
 static GUESSES: LazyLock<GameStore<Guessing>> = LazyLock::new(GameStore::new);
 
-fn start_guessing(id: u64, host: UserId, max: u32) -> Value {
+fn start_guessing(id: u64, host: UserId, max: u32, lang: Lang) -> Value {
     let secret = (random_u64() % u64::from(max)) as u32 + 1;
-    let game = Guessing::new(host, max, secret);
+    let game = Guessing::new(host, max, secret, lang);
     let data = guess_card(id, &game);
     GUESSES.insert(id, game);
     message(RESPONSE_MESSAGE, data)
 }
 
-fn guess_modal(id: &str) -> Value {
+fn guess_modal(id: &str, lang: Lang) -> Value {
     let Some(max) = id
         .parse::<u64>()
         .ok()
         .and_then(|id| GUESSES.with(id, |game| (!game.finished()).then_some(game.max)))
         .flatten()
     else {
-        return notice("Bu oyun bitti ya da süresi doldu ⌛ `/sayı-tahmini` ile yenisini başlat.");
+        return notice(lang.pick(
+            "Bu oyun bitti ya da süresi doldu ⌛ `/sayı-tahmini` ile yenisini başlat.",
+            "This game is over or has expired ⌛ Start a new one with `/guess-number`.",
+        ));
     };
     json!({
         "type": RESPONSE_MODAL,
         "data": {
             "custom_id": format!("fun:tahmin:{id}:m"),
-            "title": "🎯 Tahminin ne?",
+            "title": lang.pick("🎯 Tahminin ne?", "🎯 What's your guess?"),
             // 4 = text input.
             "components": [row(vec![json!({
                 "type": 4,
                 "custom_id": GUESS_INPUT,
                 "style": 1,
-                "label": format!("1 ile {max} arasında bir sayı"),
-                "placeholder": format!("örn. {}", max / 2),
+                "label": lang.pick(format!("1 ile {max} arasında bir sayı"), format!("A number between 1 and {max}")),
+                "placeholder": format!("{} {}", lang.pick("örn.", "e.g."), max / 2),
                 "min_length": 1,
                 "max_length": 4,
                 "required": true
@@ -1011,24 +1186,32 @@ fn guess_modal(id: &str) -> Value {
     })
 }
 
-fn guess_submit(id: &str, user: UserId, value: &str) -> Value {
+fn guess_submit(id: &str, user: UserId, value: &str, lang: Lang) -> Value {
     let Ok(id) = id.parse::<u64>() else {
-        return notice("Bu oyun bulunamadı.");
+        return notice(lang.pick("Bu oyun bulunamadı.", "This game could not be found."));
     };
     let Ok(value) = value.trim().parse::<u32>() else {
-        return notice("Bu bir sayı değil 🙃");
+        return notice(lang.pick("Bu bir sayı değil 🙃", "That's not a number 🙃"));
     };
     let outcome = GUESSES.with(id, |game| {
         if game.finished() {
-            return Err("Bu oyun çoktan bitti 🏁".to_string());
+            return Err(lang
+                .pick("Bu oyun çoktan bitti 🏁", "This game is already over 🏁")
+                .to_string());
         }
         match game.guess(user, value) {
-            GuessOutcome::OutOfRange => Err(format!("Sayı 1 ile {} arasında olmalı.", game.max)),
+            GuessOutcome::OutOfRange => Err(lang.pick(
+                format!("Sayı 1 ile {} arasında olmalı.", game.max),
+                format!("The number must be between 1 and {}.", game.max),
+            )),
             outcome => Ok((guess_card(id, game), outcome == GuessOutcome::Correct)),
         }
     });
     match outcome {
-        None => notice("Bu oyunun süresi doldu ⌛ `/sayı-tahmini` ile yenisini başlat."),
+        None => notice(lang.pick(
+            "Bu oyunun süresi doldu ⌛ `/sayı-tahmini` ile yenisini başlat.",
+            "This game has expired ⌛ Start a new one with `/guess-number`.",
+        )),
         Some(Err(text)) => notice(&text),
         Some(Ok((card, finished))) => {
             if finished {
@@ -1039,19 +1222,22 @@ fn guess_submit(id: &str, user: UserId, value: &str) -> Value {
     }
 }
 
-fn guess_give_up(id: &str, user: UserId) -> Value {
+fn guess_give_up(id: &str, user: UserId, lang: Lang) -> Value {
     let Ok(id) = id.parse::<u64>() else {
-        return notice("Bu oyun bulunamadı.");
+        return notice(lang.pick("Bu oyun bulunamadı.", "This game could not be found."));
     };
     let outcome = GUESSES.with(id, |game| {
         if game.host != user {
-            return Err("Yalnızca oyunu başlatan kişi pes edebilir 🙅");
+            return Err(lang.pick(
+                "Yalnızca oyunu başlatan kişi pes edebilir 🙅",
+                "Only the person who started the game can give up 🙅",
+            ));
         }
         game.gave_up = true;
         Ok(guess_card(id, game))
     });
     match outcome {
-        None => notice("Bu oyunun süresi doldu ⌛"),
+        None => notice(lang.pick("Bu oyunun süresi doldu ⌛", "This game has expired ⌛")),
         Some(Err(text)) => notice(text),
         Some(Ok(card)) => {
             GUESSES.remove(id);
@@ -1061,9 +1247,16 @@ fn guess_give_up(id: &str, user: UserId) -> Value {
 }
 
 fn guess_card(id: u64, game: &Guessing) -> Value {
-    let mut children = vec![text(format!(
-        "## 🎯 Sayı Tahmini\n<@{}> oyunu başlattı: **1–{}** arasında bir sayı tuttum 😏\n-# Herkes tahmin edebilir; ilk bilen kazanır.",
-        game.host, game.max
+    let lang = game.lang;
+    let mut children = vec![text(lang.pick(
+        format!(
+            "## 🎯 Sayı Tahmini\n<@{}> oyunu başlattı: **1–{}** arasında bir sayı tuttum 😏\n-# Herkes tahmin edebilir; ilk bilen kazanır.",
+            game.host, game.max
+        ),
+        format!(
+            "## 🎯 Guess the number\n<@{}> started a game: I picked a number from **1–{}** 😏\n-# Anyone can guess; the first to get it wins.",
+            game.host, game.max
+        ),
     ))];
     children.push(separator(true));
 
@@ -1071,19 +1264,32 @@ fn guess_card(id: u64, game: &Guessing) -> Value {
     let mut rows = Vec::new();
     if let Some(winner) = game.winner {
         accent = 0x57F287;
-        children.push(text(format!(
-            "## 🎉 <@{winner}> bildi!\nSayı **{}** idi • toplam **{}** tahmin",
-            game.secret, game.attempts
+        children.push(text(lang.pick(
+            format!(
+                "## 🎉 <@{winner}> bildi!\nSayı **{}** idi • toplam **{}** tahmin",
+                game.secret, game.attempts
+            ),
+            format!(
+                "## 🎉 <@{winner}> got it!\nThe number was **{}** • total guesses: **{}**",
+                game.secret, game.attempts
+            ),
         )));
     } else if game.gave_up {
         accent = 0x99AAB5;
-        children.push(text(format!(
-            "## 🏳️ Oyun bitti\nSayı **{}** idi. Bir dahaki sefere!",
-            game.secret
+        children.push(text(lang.pick(
+            format!(
+                "## 🏳️ Oyun bitti\nSayı **{}** idi. Bir dahaki sefere!",
+                game.secret
+            ),
+            format!(
+                "## 🏳️ Game over\nThe number was **{}**. Better luck next time!",
+                game.secret
+            ),
         )));
     } else {
         children.push(text(format!(
-            "### Aralık: `{}` – `{}`\n`{}`",
+            "### {}: `{}` – `{}`\n`{}`",
+            lang.pick("Aralık", "Range"),
             game.low,
             game.high,
             range_bar(game.low, game.high, game.max, 20)
@@ -1097,36 +1303,54 @@ fn guess_card(id: u64, game: &Guessing) -> Value {
             .rev()
             .map(|(user, value, hint)| {
                 let arrow = match hint {
-                    Hint::Higher => "⬆️ daha büyük",
-                    Hint::Lower => "⬇️ daha küçük",
+                    Hint::Higher => lang.pick("⬆️ daha büyük", "⬆️ higher"),
+                    Hint::Lower => lang.pick("⬇️ daha küçük", "⬇️ lower"),
                 };
                 format!("<@{user}> `{value}` {arrow} · {}", game.heat(*value))
             })
             .collect::<Vec<_>>()
             .join("\n");
-        children.push(text(format!("**Son tahminler**\n{lines}")));
+        children.push(text(format!(
+            "**{}**\n{lines}",
+            lang.pick("Son tahminler", "Latest guesses")
+        )));
     }
 
     if game.finished() {
         rows.push(row(vec![button(
             STYLE_PRIMARY,
-            "Yeni oyun",
+            lang.pick("Yeni oyun", "New game"),
             "🔁",
-            &format!("fun:tahmin:new:{}", game.max),
+            &format!(
+                "fun:tahmin:new:{}{}",
+                game.max,
+                lang.pick("", ENGLISH_SUFFIX)
+            ),
         )]));
     } else {
-        children.push(text(format!(
-            "-# {} tahmin yapıldı • <t:{}:R> sona erer",
-            game.attempts, game.expires_at
+        children.push(text(lang.pick(
+            format!(
+                "-# {} tahmin yapıldı • <t:{}:R> sona erer",
+                game.attempts, game.expires_at
+            ),
+            format!(
+                "-# Guesses so far: {} • ends <t:{}:R>",
+                game.attempts, game.expires_at
+            ),
         )));
         rows.push(row(vec![
             button(
                 STYLE_SUCCESS,
-                "Tahmin et",
+                lang.pick("Tahmin et", "Guess"),
                 "🎯",
                 &format!("fun:tahmin:{id}:g"),
             ),
-            button(STYLE_DANGER, "Pes et", "🏳️", &format!("fun:tahmin:{id}:x")),
+            button(
+                STYLE_DANGER,
+                lang.pick("Pes et", "Give up"),
+                "🏳️",
+                &format!("fun:tahmin:{id}:x"),
+            ),
         ]));
     }
 
@@ -1152,35 +1376,81 @@ fn range_bar(low: u32, high: u32, max: u32, width: u32) -> String {
 
 // Magic 8 ball
 
-const EIGHT_BALL: [(&str, u32); 16] = [
-    ("Kesinlikle evet. ✨", 0x57F287),
-    ("Hiç şüphen olmasın. 💯", 0x57F287),
-    ("Yıldızlar \"evet\" diyor. 🌟", 0x57F287),
-    ("Büyük ihtimalle. 👍", 0x57F287),
-    ("Görünüşe göre iyi. 😌", 0x57F287),
-    ("İşaretler evet diyor. 🧭", 0x57F287),
-    ("Belirsiz, tekrar sor. 🌫️", 0xFEE75C),
-    ("Şimdi söylemesem daha iyi. 🤐", 0xFEE75C),
-    ("Bir çay demle, sonra konuşalım. 🫖", 0xFEE75C),
-    ("Konsantre ol ve tekrar sor. 🧘", 0xFEE75C),
-    ("Buna güvenme. 🙅", 0xED4245),
-    ("Cevabım hayır. ❌", 0xED4245),
-    ("Kaynaklarım \"hayır\" diyor. 📉", 0xED4245),
-    ("Hiç sanmıyorum. 🤨", 0xED4245),
-    ("Rüyanda görürsün. 😴", 0xED4245),
-    ("Evren güldü ve konuyu değiştirdi. 🌌", 0xED4245),
+/// Answers: (Turkish, English, card color).
+const EIGHT_BALL: [(&str, &str, u32); 16] = [
+    ("Kesinlikle evet. ✨", "Definitely yes. ✨", 0x57F287),
+    ("Hiç şüphen olmasın. 💯", "No doubt about it. 💯", 0x57F287),
+    (
+        "Yıldızlar \"evet\" diyor. 🌟",
+        "The stars say \"yes\". 🌟",
+        0x57F287,
+    ),
+    ("Büyük ihtimalle. 👍", "Very likely. 👍", 0x57F287),
+    (
+        "Görünüşe göre iyi. 😌",
+        "Looking good from here. 😌",
+        0x57F287,
+    ),
+    (
+        "İşaretler evet diyor. 🧭",
+        "All signs point to yes. 🧭",
+        0x57F287,
+    ),
+    (
+        "Belirsiz, tekrar sor. 🌫️",
+        "Too foggy, ask again. 🌫️",
+        0xFEE75C,
+    ),
+    (
+        "Şimdi söylemesem daha iyi. 🤐",
+        "Better not tell you right now. 🤐",
+        0xFEE75C,
+    ),
+    (
+        "Bir çay demle, sonra konuşalım. 🫖",
+        "Put the kettle on, then we'll talk. 🫖",
+        0xFEE75C,
+    ),
+    (
+        "Konsantre ol ve tekrar sor. 🧘",
+        "Concentrate and ask again. 🧘",
+        0xFEE75C,
+    ),
+    ("Buna güvenme. 🙅", "Don't count on it. 🙅", 0xED4245),
+    ("Cevabım hayır. ❌", "My answer is no. ❌", 0xED4245),
+    (
+        "Kaynaklarım \"hayır\" diyor. 📉",
+        "My sources say \"no\". 📉",
+        0xED4245,
+    ),
+    ("Hiç sanmıyorum. 🤨", "I highly doubt it. 🤨", 0xED4245),
+    ("Rüyanda görürsün. 😴", "In your dreams. 😴", 0xED4245),
+    (
+        "Evren güldü ve konuyu değiştirdi. 🌌",
+        "The universe laughed and changed the subject. 🌌",
+        0xED4245,
+    ),
 ];
 
-fn eight_ball_response(asker: UserId, question: &str) -> Value {
-    let (answer, accent) = EIGHT_BALL[(random_u64() % EIGHT_BALL.len() as u64) as usize];
+fn eight_ball_response(asker: UserId, question: &str, lang: Lang) -> Value {
+    let (tr, en, accent) = EIGHT_BALL[(random_u64() % EIGHT_BALL.len() as u64) as usize];
     let question = escape_markdown(&truncate_chars(question, 200)).replace('\n', " ");
     let card = container(
         Some(accent),
         vec![
-            text(format!("## 🎱 Sihirli 8 Top\n> {question}")),
+            text(format!(
+                "## 🎱 {}\n> {question}",
+                lang.pick("Sihirli 8 Top", "Magic 8 ball")
+            )),
             separator(true),
-            text(format!("### {answer}")),
-            text(format!("-# <@{asker}> sordu • top sallandı, kader konuştu")),
+            text(format!("### {}", lang.pick(tr, en))),
+            text(format!(
+                "-# <@{asker}> {}",
+                lang.pick(
+                    "sordu • top sallandı, kader konuştu",
+                    "asked • the ball was shaken, fate has spoken"
+                )
+            )),
         ],
     );
     message(RESPONSE_MESSAGE, v2_message(vec![card]))
@@ -1188,17 +1458,17 @@ fn eight_ball_response(asker: UserId, question: &str) -> Value {
 
 // Bomb defusal
 
-/// Wires of the bomb: (emoji, name). The array order is also the distance order of the hints.
-const WIRES: [(&str, &str); 9] = [
-    ("🔴", "Kırmızı"),
-    ("🟠", "Turuncu"),
-    ("🟡", "Sarı"),
-    ("🟢", "Yeşil"),
-    ("🔵", "Mavi"),
-    ("🟣", "Mor"),
-    ("🟤", "Kahverengi"),
-    ("⚫", "Siyah"),
-    ("⚪", "Beyaz"),
+/// Wires of the bomb: (emoji, Turkish name, English name). The array order is also the distance order of the hints.
+const WIRES: [(&str, &str, &str); 9] = [
+    ("🔴", "Kırmızı", "Red"),
+    ("🟠", "Turuncu", "Orange"),
+    ("🟡", "Sarı", "Yellow"),
+    ("🟢", "Yeşil", "Green"),
+    ("🔵", "Mavi", "Blue"),
+    ("🟣", "Mor", "Purple"),
+    ("🟤", "Kahverengi", "Brown"),
+    ("⚫", "Siyah", "Black"),
+    ("⚪", "Beyaz", "White"),
 ];
 
 /// Distance of a safely cut wire to the bomb.
@@ -1218,11 +1488,14 @@ impl Clue {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, lang: Lang) -> &'static str {
         match self {
-            Clue::Adjacent => "🔥 bomba hemen yanında!",
-            Clue::Near => "♨️ bomba iki kablo ötede",
-            Clue::Far => "❄️ bomba uzakta",
+            Clue::Adjacent => lang.pick(
+                "🔥 bomba hemen yanında!",
+                "🔥 the bomb is right next to it!",
+            ),
+            Clue::Near => lang.pick("♨️ bomba iki kablo ötede", "♨️ the bomb is two wires away"),
+            Clue::Far => lang.pick("❄️ bomba uzakta", "❄️ the bomb is far away"),
         }
     }
 }
@@ -1245,6 +1518,7 @@ struct Bomb {
     cuts: Vec<(usize, usize, Clue)>,
     result: Option<BombResult>,
     expires_at: u64,
+    lang: Lang,
 }
 
 impl Bomb {
@@ -1254,6 +1528,7 @@ impl Bomb {
         bot_rival: bool,
         armed_wire: usize,
         first: usize,
+        lang: Lang,
     ) -> Self {
         let mut game = Self {
             players: [challenger, rival],
@@ -1263,6 +1538,7 @@ impl Bomb {
             cuts: Vec::new(),
             result: None,
             expires_at: unix_secs() + GAME_TTL.as_secs(),
+            lang,
         };
         game.bot_turn();
         game
@@ -1276,15 +1552,22 @@ impl Bomb {
         self.cuts.iter().any(|(_, cut, _)| *cut == wire)
     }
 
-    fn cut(&mut self, player: usize, wire: usize) -> Result<(), &'static str> {
+    /// `lang` is the language of the player, who alone sees the error.
+    fn cut(&mut self, player: usize, wire: usize, lang: Lang) -> Result<(), &'static str> {
         if self.result.is_some() {
-            return Err("Bu bomba çoktan patladı 💥");
+            return Err(lang.pick(
+                "Bu bomba çoktan patladı 💥",
+                "This bomb already went off 💥",
+            ));
         }
         if player != self.turn {
-            return Err("Sıra sende değil ⏳ Rakibinin kesmesini bekle.");
+            return Err(lang.pick(
+                "Sıra sende değil ⏳ Rakibinin kesmesini bekle.",
+                "It's not your turn ⏳ Wait for your rival to cut.",
+            ));
         }
         if wire >= WIRES.len() || self.is_cut(wire) {
-            return Err("Bu kablo zaten kesildi ✂️");
+            return Err(lang.pick("Bu kablo zaten kesildi ✂️", "This wire is already cut ✂️"));
         }
         self.apply(player, wire);
         self.bot_turn();
@@ -1349,21 +1632,28 @@ fn start_bomb(
     rival: UserId,
     resolved: &CommandDataResolved,
     bot_id: UserId,
+    lang: Lang,
 ) -> Value {
     if rival == challenger {
-        return notice("Kendi bombanı kendin mi keseceksin? Bir rakip seç 💣");
+        return notice(lang.pick(
+            "Kendi bombanı kendin mi keseceksin? Bir rakip seç 💣",
+            "Defusing your own bomb? Pick a rival 💣",
+        ));
     }
     let rival_is_bot = resolved.users.get(&rival).is_some_and(|user| user.bot);
     if rival_is_bot && rival != bot_id {
-        return notice("Bu bot kablo kesmeye yanaşmıyor 🤖 Bana meydan okuyabilirsin ama!");
+        return notice(lang.pick(
+            "Bu bot kablo kesmeye yanaşmıyor 🤖 Bana meydan okuyabilirsin ama!",
+            "That bot won't go near the wires 🤖 You can challenge me, though!",
+        ));
     }
-    new_bomb(id.get(), challenger, rival, rival == bot_id)
+    new_bomb(id.get(), challenger, rival, rival == bot_id, lang)
 }
 
-fn new_bomb(id: u64, challenger: UserId, rival: UserId, bot_rival: bool) -> Value {
+fn new_bomb(id: u64, challenger: UserId, rival: UserId, bot_rival: bool, lang: Lang) -> Value {
     let bomb = (random_u64() % WIRES.len() as u64) as usize;
     let first = (random_u64() % 2) as usize;
-    let game = Bomb::new(challenger, rival, bot_rival, bomb, first);
+    let game = Bomb::new(challenger, rival, bot_rival, bomb, first, lang);
     let mut data = bomb_card(id, &game);
     // Only the invitation notifies the opponent; cuts are silent.
     if !bot_rival {
@@ -1373,16 +1663,19 @@ fn new_bomb(id: u64, challenger: UserId, rival: UserId, bot_rival: bool) -> Valu
     message(RESPONSE_MESSAGE, data)
 }
 
-fn bomb_click(id: &str, code: &str, clicker: UserId) -> Value {
+fn bomb_click(id: &str, code: &str, clicker: UserId, lang: Lang) -> Value {
     let Ok(id) = id.parse::<u64>() else {
-        return notice("Bu bomba bulunamadı.");
+        return notice(lang.pick("Bu bomba bulunamadı.", "This bomb could not be found."));
     };
     let outcome = BOMBS.with(id, |game| {
         let Some(index) = game.index_of(clicker) else {
-            return Err("Bu bomba senin değil 👀 `/bomba` ile kendininkini kur.");
+            return Err(lang.pick(
+                "Bu bomba senin değil 👀 `/bomba` ile kendininkini kur.",
+                "This is not your bomb 👀 Set up your own with `/bomb`.",
+            ));
         };
         if game.bot_rival && index == 1 {
-            return Err("Bot kendi adına keser 🤖");
+            return Err(lang.pick("Bot kendi adına keser 🤖", "The bot cuts for itself 🤖"));
         }
         if code == "x" {
             if game.result.is_none() {
@@ -1390,15 +1683,18 @@ fn bomb_click(id: &str, code: &str, clicker: UserId) -> Value {
             }
         } else {
             let Ok(wire) = code.parse::<usize>() else {
-                return Err("Geçersiz kablo.");
+                return Err(lang.pick("Geçersiz kablo.", "Invalid wire."));
             };
-            game.cut(index, wire)?;
+            game.cut(index, wire, lang)?;
         }
         Ok((bomb_card(id, game), game.result.is_some()))
     });
 
     match outcome {
-        None => notice("Bu bombanın süresi doldu ⌛ `/bomba` ile yenisini kur."),
+        None => notice(lang.pick(
+            "Bu bombanın süresi doldu ⌛ `/bomba` ile yenisini kur.",
+            "This bomb has expired ⌛ Set up a new one with `/bomb`.",
+        )),
         Some(Err(text)) => notice(text),
         Some(Ok((card, finished))) => {
             if finished {
@@ -1411,9 +1707,15 @@ fn bomb_click(id: &str, code: &str, clicker: UserId) -> Value {
 
 fn bomb_card(id: u64, game: &Bomb) -> Value {
     let [a, b] = game.players;
+    let lang = game.lang;
     let mut children = vec![
         text(format!(
-            "## 💣 Bomba İmha\n<@{a}> **vs** <@{b}>\n-# Sırayla birer kablo kesin; bombayı kesen kaybeder. Her güvenli kablo, bombanın ne kadar yakında olduğunu fısıldar."
+            "## 💣 {}\n<@{a}> **vs** <@{b}>\n-# {}",
+            lang.pick("Bomba İmha", "Bomb disposal"),
+            lang.pick(
+                "Sırayla birer kablo kesin; bombayı kesen kaybeder. Her güvenli kablo, bombanın ne kadar yakında olduğunu fısıldar.",
+                "Take turns cutting one wire; whoever cuts the bomb loses. Every safe wire whispers how close the bomb is.",
+            )
         )),
         separator(true),
     ];
@@ -1421,7 +1723,7 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
     let strip = WIRES
         .iter()
         .enumerate()
-        .map(|(wire, (emoji, _))| match game.result {
+        .map(|(wire, (emoji, ..))| match game.result {
             Some(BombResult::Exploded { .. }) if wire == game.armed_wire => "💥",
             Some(BombResult::Forfeit { .. }) if wire == game.armed_wire => "💣",
             _ if game.is_cut(wire) => "✂️",
@@ -1437,17 +1739,21 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
             .iter()
             .enumerate()
             .map(|(number, (player, wire, clue))| {
-                let (emoji, name) = WIRES[*wire];
+                let (emoji, tr, en) = WIRES[*wire];
                 format!(
-                    "`{}.` <@{}> {emoji} {name} → {}",
+                    "`{}.` <@{}> {emoji} {} → {}",
                     number + 1,
                     game.players[*player],
-                    clue.label()
+                    lang.pick(tr, en),
+                    clue.label(lang)
                 )
             })
             .collect::<Vec<_>>()
             .join("\n");
-        children.push(text(format!("**Kesilenler**\n{lines}")));
+        children.push(text(format!(
+            "**{}**\n{lines}",
+            lang.pick("Kesilenler", "Cut so far")
+        )));
     }
 
     let mut accent = 0xE67E22;
@@ -1457,19 +1763,20 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
             BombResult::Exploded { loser } => {
                 accent = 0xED4245;
                 format!(
-                    "## 💥 BOOM! <@{}> bombayı patlattı, <@{}> kazandı!",
+                    "## 💥 BOOM! <@{}> {}, <@{}> {}",
                     game.players[loser],
-                    game.players[1 - loser]
+                    lang.pick("bombayı patlattı", "set off the bomb"),
+                    game.players[1 - loser],
+                    lang.pick("kazandı!", "wins!")
                 )
             }
             BombResult::Forfeit { loser } => {
                 accent = 0xFEE75C;
-                format!(
-                    "## 🏳️ <@{}> kaçtı, <@{}> kazandı!\n-# Bomba {} {} kablodaydı.",
-                    game.players[loser],
-                    game.players[1 - loser],
-                    WIRES[game.armed_wire].0,
-                    WIRES[game.armed_wire].1
+                let [loser, winner] = [loser, 1 - loser].map(|index| game.players[index]);
+                let (emoji, tr, en) = WIRES[game.armed_wire];
+                lang.pick(
+                    format!("## 🏳️ <@{loser}> kaçtı, <@{winner}> kazandı!\n-# Bomba {emoji} {tr} kablodaydı."),
+                    format!("## 🏳️ <@{loser}> ran away, <@{winner}> wins!\n-# The bomb was on the {emoji} {en} wire."),
                 )
             }
         };
@@ -1477,24 +1784,30 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
         children.push(text(line));
         rows.push(row(vec![button(
             STYLE_PRIMARY,
-            "Rövanş",
+            lang.pick("Rövanş", "Rematch"),
             "🔁",
-            &format!("fun:bomba:rematch:{a}:{b}"),
+            &format!("fun:bomba:rematch:{a}:{b}{}", lang.pick("", ENGLISH_SUFFIX)),
         )]));
     } else {
         let last = if WIRES.len() - game.cuts.len() == 1 {
-            " • Son kablo kaldı… 😰"
+            lang.pick(" • Son kablo kaldı… 😰", " • One wire left… 😰")
         } else {
             ""
         };
-        children.push(text(format!(
-            "### ✂️ Sıra: <@{}>{last}\n-# <t:{}:R> sona erer",
-            game.players[game.turn], game.expires_at
+        children.push(text(lang.pick(
+            format!(
+                "### ✂️ Sıra: <@{}>{last}\n-# <t:{}:R> sona erer",
+                game.players[game.turn], game.expires_at
+            ),
+            format!(
+                "### ✂️ Turn: <@{}>{last}\n-# Ends <t:{}:R>",
+                game.players[game.turn], game.expires_at
+            ),
         )));
         let mut buttons: Vec<Value> = WIRES
             .iter()
             .enumerate()
-            .map(|(wire, (emoji, _))| {
+            .map(|(wire, (emoji, ..))| {
                 let cut = game.is_cut(wire);
                 json!({
                     "type": components::BUTTON,
@@ -1507,7 +1820,7 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
             .collect();
         buttons.push(button(
             STYLE_DANGER,
-            "Kaç",
+            lang.pick("Kaç", "Run"),
             "🏳️",
             &format!("fun:bomba:{id}:x"),
         ));
@@ -1544,6 +1857,7 @@ struct Reflex {
     /// Winner and reaction time (ms).
     winner: Option<(UserId, u64)>,
     expires_at: u64,
+    lang: Lang,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1555,13 +1869,14 @@ enum ReflexClick {
 }
 
 impl Reflex {
-    fn new(host: UserId) -> Self {
+    fn new(host: UserId, lang: Lang) -> Self {
         Self {
             host,
             phase: ReflexPhase::Waiting,
             false_starts: Vec::new(),
             winner: None,
             expires_at: unix_secs() + GAME_TTL.as_secs(),
+            lang,
         }
     }
 
@@ -1590,9 +1905,9 @@ static REFLEXES: LazyLock<GameStore<Reflex>> = LazyLock::new(GameStore::new);
 ///
 /// The waiting card is never updated (early pressers get only a hidden warning), so the timer's
 /// "green" edit cannot be undone by a late click response.
-async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserId) {
+async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserId, lang: Lang) {
     let key = id.get();
-    let game = Reflex::new(host);
+    let game = Reflex::new(host, lang);
     let response = message(RESPONSE_MESSAGE, reflex_card(key, &game));
     REFLEXES.insert(key, game);
     respond(ctx, id, token, &response).await;
@@ -1655,19 +1970,30 @@ async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserI
     });
 }
 
-fn reflex_click(id: &str, clicker: UserId) -> Value {
+fn reflex_click(id: &str, clicker: UserId, lang: Lang) -> Value {
     let Ok(id) = id.parse::<u64>() else {
-        return notice("Bu tur bulunamadı.");
+        return notice(lang.pick("Bu tur bulunamadı.", "This round could not be found."));
     };
     let now = unix_millis();
     let outcome = REFLEXES.with(id, |game| match game.click(clicker, now) {
-        ReflexClick::FalseStart => Err("🚫 Erken bastın! Bu turda elendin."),
-        ReflexClick::AlreadyOut => Err("Erken bastığın için bu turda yoksun 🙈"),
-        ReflexClick::TooLate => Err("Geç kaldın, tur bitti ⌛"),
+        ReflexClick::FalseStart => Err(lang.pick(
+            "🚫 Erken bastın! Bu turda elendin.",
+            "🚫 Too early! You're out of this round.",
+        )),
+        ReflexClick::AlreadyOut => Err(lang.pick(
+            "Erken bastığın için bu turda yoksun 🙈",
+            "You pressed too early, so you're sitting this round out 🙈",
+        )),
+        ReflexClick::TooLate => {
+            Err(lang.pick("Geç kaldın, tur bitti ⌛", "Too late, the round is over ⌛"))
+        }
         ReflexClick::Won => Ok(reflex_card(id, game)),
     });
     match outcome {
-        None => notice("Bu tur bitti ya da süresi doldu ⌛ `/refleks` ile yenisini başlat."),
+        None => notice(lang.pick(
+            "Bu tur bitti ya da süresi doldu ⌛ `/refleks` ile yenisini başlat.",
+            "This round is over or has expired ⌛ Start a new one with `/reflex`.",
+        )),
         Some(Err(text)) => notice(text),
         Some(Ok(card)) => {
             REFLEXES.remove(id);
@@ -1676,45 +2002,57 @@ fn reflex_click(id: &str, clicker: UserId) -> Value {
     }
 }
 
-fn reflex_rating(ms: u64) -> &'static str {
+fn reflex_rating(ms: u64, lang: Lang) -> &'static str {
     match ms {
-        0..=249 => "🦅 Şimşek gibi!",
-        250..=399 => "🐆 Çok çevik",
-        400..=699 => "🐇 Fena değil",
-        700..=1199 => "🐢 Biraz uykulu",
-        _ => "🦥 Kahve lazım",
+        0..=249 => lang.pick("🦅 Şimşek gibi!", "🦅 Quick as lightning!"),
+        250..=399 => lang.pick("🐆 Çok çevik", "🐆 Very nimble"),
+        400..=699 => lang.pick("🐇 Fena değil", "🐇 Not bad"),
+        700..=1199 => lang.pick("🐢 Biraz uykulu", "🐢 A bit sleepy"),
+        _ => lang.pick("🦥 Kahve lazım", "🦥 Needs coffee"),
     }
 }
 
 fn reflex_card(id: u64, game: &Reflex) -> Value {
+    let lang = game.lang;
+    let new_round = || {
+        let custom_id = format!("fun:refleks:new{}", lang.pick("", ENGLISH_SUFFIX));
+        button(
+            STYLE_PRIMARY,
+            lang.pick("Yeni tur", "New round"),
+            "🔁",
+            &custom_id,
+        )
+    };
     let (accent, mut children, action) = match (game.phase, game.winner) {
         (ReflexPhase::Waiting, _) => (
             0xED4245,
-            vec![text(format!(
-                "## 🔴 Bekle…\n<@{}> bir refleks turu başlattı. Işık **yeşile** dönünce ilk basan kazanır!\n-# Erken basan elenir • herkes katılabilir",
-                game.host
+            vec![text(lang.pick(
+                format!("## 🔴 Bekle…\n<@{}> bir refleks turu başlattı. Işık **yeşile** dönünce ilk basan kazanır!\n-# Erken basan elenir • herkes katılabilir", game.host),
+                format!("## 🔴 Wait for it…\n<@{}> started a reflex round. The first to press once the light turns **green** wins!\n-# Press early and you're out • anyone can join", game.host),
             ))],
-            button(STYLE_DANGER, "Bekle…", "🔴", &format!("fun:refleks:{id}")),
+            button(STYLE_DANGER, lang.pick("Bekle…", "Wait…"), "🔴", &format!("fun:refleks:{id}")),
         ),
         (ReflexPhase::Go { .. }, _) => (
             0x57F287,
-            vec![text("## 🟢 ŞİMDİ! BAS!")],
-            button(STYLE_SUCCESS, "BAS!", "🟢", &format!("fun:refleks:{id}")),
+            vec![text(lang.pick("## 🟢 ŞİMDİ! BAS!", "## 🟢 NOW! PRESS!"))],
+            button(STYLE_SUCCESS, lang.pick("BAS!", "PRESS!"), "🟢", &format!("fun:refleks:{id}")),
         ),
         (ReflexPhase::Done, Some((winner, ms))) => (
             0xF1C40F,
             vec![text(format!(
-                "## ⚡ <@{winner}> kazandı!\n### `{ms} ms` · {}\n-# Süreye ağ gecikmesi de dahil.",
-                reflex_rating(ms)
+                "## ⚡ <@{winner}> {}\n### `{ms} ms` · {}\n-# {}",
+                lang.pick("kazandı!", "wins!"),
+                reflex_rating(ms, lang),
+                lang.pick("Süreye ağ gecikmesi de dahil.", "The time includes network delay.")
             ))],
-            button(STYLE_PRIMARY, "Yeni tur", "🔁", "fun:refleks:new"),
+            new_round(),
         ),
         (ReflexPhase::Done, None) => (
             0x99AAB5,
             vec![text(
-                "## 😴 Kimse basmadı\nIşık yandı, söndü… herkes uyuyakalmış.",
+                lang.pick("## 😴 Kimse basmadı\nIşık yandı, söndü… herkes uyuyakalmış.", "## 😴 Nobody pressed\nThe light came on, the light went out… everyone fell asleep."),
             )],
-            button(STYLE_PRIMARY, "Yeni tur", "🔁", "fun:refleks:new"),
+            new_round(),
         ),
     };
 
@@ -1734,7 +2072,10 @@ fn reflex_card(id: u64, game: &Reflex) -> Value {
             names.push_str(&format!(" +{hidden}"));
         }
         children.push(separator(true));
-        children.push(text(format!("🚫 Erken basanlar: {names}")));
+        children.push(text(format!(
+            "🚫 {}: {names}",
+            lang.pick("Erken basanlar", "Pressed too early")
+        )));
     }
 
     v2_message(vec![container(Some(accent), children), row(vec![action])])
@@ -1742,41 +2083,97 @@ fn reflex_card(id: u64, game: &Reflex) -> Value {
 
 // Coffee fortune
 
-/// Shapes that can appear in the cup: (emoji, name, meaning).
-const FORTUNE_SYMBOLS: [(&str, &str, &str); 14] = [
-    ("🐦", "Kuş", "Yakında kapını güzel bir haber çalacak."),
-    ("🐟", "Balık", "Bereket yolda; elin para görecek."),
-    ("🛣️", "Yol", "Uzun ya da kısa, bir yolculuk görünüyor."),
-    ("💍", "Yüzük", "Bir söz, bir bağlılık… belki bir teklif."),
+/// Name and meaning.
+type SymbolText = (&'static str, &'static str);
+/// Shapes that can appear in the cup: (emoji, Turkish, English).
+const FORTUNE_SYMBOLS: [(&str, SymbolText, SymbolText); 14] = [
+    (
+        "🐦",
+        ("Kuş", "Yakında kapını güzel bir haber çalacak."),
+        ("Bird", "Good news will soon come knocking."),
+    ),
+    (
+        "🐟",
+        ("Balık", "Bereket yolda; elin para görecek."),
+        ("Fish", "Plenty is on its way; money is coming to hand."),
+    ),
+    (
+        "🛣️",
+        ("Yol", "Uzun ya da kısa, bir yolculuk görünüyor."),
+        ("Road", "Long or short, there is a trip ahead."),
+    ),
+    (
+        "💍",
+        ("Yüzük", "Bir söz, bir bağlılık… belki bir teklif."),
+        ("Ring", "A promise, a bond… maybe even a proposal."),
+    ),
     (
         "🧿",
-        "Göz",
-        "Biri seni kıskanıyor; nazarlığını yanından ayırma.",
+        ("Göz", "Biri seni kıskanıyor; nazarlığını yanından ayırma."),
+        ("Eye", "Someone envies you; keep your lucky charm close."),
     ),
-    ("🌳", "Ağaç", "Köklerin sağlam, büyüme zamanın geldi."),
-    ("🐍", "Yılan", "Çevrende sinsi biri var, sırlarını sakla."),
-    ("⛰️", "Dağ", "Önünde bir engel var ama zirve seni bekliyor."),
+    (
+        "🌳",
+        ("Ağaç", "Köklerin sağlam, büyüme zamanın geldi."),
+        ("Tree", "Your roots are strong, now it is time to grow."),
+    ),
+    (
+        "🐍",
+        ("Yılan", "Çevrende sinsi biri var, sırlarını sakla."),
+        ("Snake", "Someone around you is sly, so guard your secrets."),
+    ),
+    (
+        "⛰️",
+        ("Dağ", "Önünde bir engel var ama zirve seni bekliyor."),
+        (
+            "Mountain",
+            "There is an obstacle ahead, but the summit is waiting for you.",
+        ),
+    ),
     (
         "🗝️",
-        "Anahtar",
-        "Uzun süredir kapalı bir kapı açılmak üzere.",
+        ("Anahtar", "Uzun süredir kapalı bir kapı açılmak üzere."),
+        (
+            "Key",
+            "A door that has been shut for ages is about to open.",
+        ),
     ),
-    ("🌙", "Hilal", "Yepyeni bir başlangıç doğuyor."),
-    ("🐎", "At", "Bir dileğin dörtnala gerçekleşmeye geliyor."),
-    ("🏠", "Ev", "Evine huzur geliyor; belki bir taşınma."),
-    ("❤️", "Kalp", "Gönül işleri hareketleniyor."),
-    ("✉️", "Mektup", "Uzaklardan bir mesaj alacaksın."),
+    (
+        "🌙",
+        ("Hilal", "Yepyeni bir başlangıç doğuyor."),
+        ("Crescent moon", "A brand new beginning is rising."),
+    ),
+    (
+        "🐎",
+        ("At", "Bir dileğin dörtnala gerçekleşmeye geliyor."),
+        ("Horse", "One of your wishes is galloping toward you."),
+    ),
+    (
+        "🏠",
+        ("Ev", "Evine huzur geliyor; belki bir taşınma."),
+        ("House", "Peace is coming to your home; maybe a move too."),
+    ),
+    (
+        "❤️",
+        ("Kalp", "Gönül işleri hareketleniyor."),
+        ("Heart", "Matters of the heart are heating up."),
+    ),
+    (
+        "✉️",
+        ("Mektup", "Uzaklardan bir mesaj alacaksın."),
+        ("Letter", "A message will reach you from far away."),
+    ),
 ];
 
-const FORTUNE_COLORS: [&str; 8] = [
-    "Lacivert",
-    "Bordo",
-    "Fıstık yeşili",
-    "Hardal",
-    "Lila",
-    "Turkuaz",
-    "Mercan",
-    "Gece mavisi",
+const FORTUNE_COLORS: [(&str, &str); 8] = [
+    ("Lacivert", "Navy"),
+    ("Bordo", "Burgundy"),
+    ("Fıstık yeşili", "Pistachio green"),
+    ("Hardal", "Mustard"),
+    ("Lila", "Lilac"),
+    ("Turkuaz", "Turquoise"),
+    ("Mercan", "Coral"),
+    ("Gece mavisi", "Midnight blue"),
 ];
 
 /// Turkish time (UTC+3): the fortune renews at local midnight.
@@ -1787,7 +2184,7 @@ fn fortune_day(now: u64) -> u64 {
 }
 
 /// A person's fortune for the day: the same however often it is asked.
-fn fortune_response(user: UserId, asker: UserId, day: u64) -> Value {
+fn fortune_response(user: UserId, asker: UserId, day: u64, lang: Lang) -> Value {
     let seed = splitmix64(user.get() ^ splitmix64(day ^ 0x6b61_6876_6566_616c));
     let pick = |salt: u64, len: usize| (splitmix64(seed.wrapping_add(salt)) % len as u64) as usize;
 
@@ -1798,36 +2195,55 @@ fn fortune_response(user: UserId, asker: UserId, day: u64) -> Value {
     }
     let symbols = [first, second]
         .map(|index| {
-            let (emoji, name, meaning) = FORTUNE_SYMBOLS[index];
+            let (emoji, tr, en) = FORTUNE_SYMBOLS[index];
+            let (name, meaning) = lang.pick(tr, en);
             format!("### {emoji} {name}\n{meaning}")
         })
         .join("\n");
-    let meters = [("💗 Aşk", 3), ("💰 Para", 4), ("🌿 Sağlık", 5)]
-        .map(|(name, salt)| {
-            let value = pick(salt, 101) as u8;
-            format!("{name} `{}` %{value}", bar(value, 8))
-        })
-        .join("\n");
+    let meters = [
+        (lang.pick("💗 Aşk", "💗 Love"), 3),
+        (lang.pick("💰 Para", "💰 Money"), 4),
+        (lang.pick("🌿 Sağlık", "🌿 Health"), 5),
+    ]
+    .map(|(name, salt)| {
+        let value = pick(salt, 101) as u8;
+        format!("{name} `{}` {}", bar(value, 8), lang.percent(value))
+    })
+    .join("\n");
+    let (color_tr, color_en) = FORTUNE_COLORS[pick(7, FORTUNE_COLORS.len())];
     let refresh = (day + 1) * 86_400 - FORTUNE_UTC_OFFSET;
 
-    let mut footer = format!("-# Fal yalan, gönül hoş olsun • fincan <t:{refresh}:R> tazelenir");
+    let mut footer = lang.pick(
+        format!("-# Fal yalan, gönül hoş olsun • fincan <t:{refresh}:R> tazelenir"),
+        format!("-# Just for fun, but a little hope never hurts • fresh cup <t:{refresh}:R>"),
+    );
     if asker != user {
-        footer.push_str(&format!(" • <@{asker}> baktı"));
+        footer.push_str(&lang.pick(
+            format!(" • <@{asker}> baktı"),
+            format!(" • read by <@{asker}>"),
+        ));
     }
     let card = container(
         Some(0x6F4E37),
         vec![
             text(format!(
-                "## ☕ Kahve Falı\n<@{user}> fincanını kapattı, soğuttu, çevirdi…"
+                "## ☕ {}\n<@{user}> {}",
+                lang.pick("Kahve Falı", "Coffee reading"),
+                lang.pick(
+                    "fincanını kapattı, soğuttu, çevirdi…",
+                    "flipped the cup, let it cool and turned it back over…"
+                )
             )),
             separator(true),
             text(symbols),
             separator(true),
             text(meters),
             text(format!(
-                "🍀 Şanslı sayın: **{}** · 🎨 Şanslı rengin: **{}**",
+                "🍀 {}: **{}** · 🎨 {}: **{}**",
+                lang.pick("Şanslı sayın", "Your lucky number"),
                 pick(6, 99) + 1,
-                FORTUNE_COLORS[pick(7, FORTUNE_COLORS.len())]
+                lang.pick("Şanslı rengin", "Your lucky color"),
+                lang.pick(color_tr, color_en)
             )),
             text(footer),
         ],
@@ -2080,9 +2496,9 @@ mod tests {
 
     #[test]
     fn ship_name_merges_halves() {
-        assert_eq!(ship_name("Ayşe", "Mehmet"), "Aymet");
-        assert_eq!(ship_name("Ali", "Can"), "Alan");
-        assert_eq!(ship_name("🌸", "Can"), "Bilinmeyen Ship");
+        assert_eq!(ship_name("Ayşe", "Mehmet", Lang::Tr), "Aymet");
+        assert_eq!(ship_name("Ali", "Can", Lang::Tr), "Alan");
+        assert_eq!(ship_name("🌸", "Can", Lang::Tr), "Bilinmeyen Ship");
     }
 
     #[test]
@@ -2105,7 +2521,7 @@ mod tests {
 
     #[test]
     fn duel_is_best_of_three() {
-        let mut duel = Duel::new(user(1), user(2), false);
+        let mut duel = Duel::new(user(1), user(2), false, Lang::Tr);
         assert_eq!(duel.play(0, Move::Rock), PlayOutcome::Waiting);
         assert_eq!(duel.play(0, Move::Paper), PlayOutcome::AlreadyPicked);
         assert_eq!(duel.play(1, Move::Scissors), PlayOutcome::RoundOver);
@@ -2131,7 +2547,7 @@ mod tests {
 
     #[test]
     fn endless_draws_end_the_duel() {
-        let mut duel = Duel::new(user(1), user(2), false);
+        let mut duel = Duel::new(user(1), user(2), false, Lang::Tr);
         for _ in 0..MAX_DUEL_ROUNDS {
             duel.play(0, Move::Rock);
             duel.play(1, Move::Rock);
@@ -2141,7 +2557,7 @@ mod tests {
 
     #[test]
     fn bot_rival_always_has_a_pick_ready() {
-        let mut duel = Duel::new(user(1), user(2), true);
+        let mut duel = Duel::new(user(1), user(2), true, Lang::Tr);
         assert!(duel.picks[1].is_some());
         assert_eq!(duel.play(0, Move::Rock), PlayOutcome::RoundOver);
         if duel.result.is_none() {
@@ -2154,7 +2570,7 @@ mod tests {
 
     #[test]
     fn forfeit_hands_the_win_to_the_rival() {
-        let mut duel = Duel::new(user(1), user(2), false);
+        let mut duel = Duel::new(user(1), user(2), false, Lang::Tr);
         duel.forfeit(1);
         assert_eq!(
             duel.result,
@@ -2167,7 +2583,7 @@ mod tests {
 
     #[test]
     fn guessing_narrows_the_range() {
-        let mut game = Guessing::new(user(1), 100, 42);
+        let mut game = Guessing::new(user(1), 100, 42, Lang::Tr);
         assert_eq!(game.guess(user(2), 0), GuessOutcome::OutOfRange);
         assert_eq!(game.guess(user(2), 101), GuessOutcome::OutOfRange);
         assert_eq!(game.attempts, 0);
@@ -2188,7 +2604,7 @@ mod tests {
 
     #[test]
     fn heat_reflects_distance() {
-        let game = Guessing::new(user(1), 100, 50);
+        let game = Guessing::new(user(1), 100, 50, Lang::Tr);
         assert_eq!(game.heat(51), "🔥 kaynıyor");
         assert_eq!(game.heat(1), "🥶 buz gibi");
     }
@@ -2203,12 +2619,12 @@ mod tests {
     #[test]
     fn game_store_expires_and_removes() {
         let store: GameStore<Guessing> = GameStore::new();
-        store.insert(1, Guessing::new(user(1), 100, 5));
+        store.insert(1, Guessing::new(user(1), 100, 5, Lang::Tr));
         assert_eq!(store.with(1, |game| game.secret), Some(5));
         store.remove(1);
         assert!(store.with(1, |game| game.secret).is_none());
 
-        let mut expired = Guessing::new(user(1), 100, 5);
+        let mut expired = Guessing::new(user(1), 100, 5, Lang::Tr);
         expired.expires_at = 0;
         store.insert(2, expired);
         assert!(
@@ -2221,13 +2637,18 @@ mod tests {
     fn game_store_is_bounded() {
         let store: GameStore<Guessing> = GameStore::new();
         for id in 0..(MAX_GAMES as u64 + 10) {
-            store.insert(id, Guessing::new(user(1), 100, 5));
+            store.insert(id, Guessing::new(user(1), 100, 5, Lang::Tr));
         }
         assert_eq!(store.lock().len(), MAX_GAMES);
     }
 
     #[test]
     fn cards_fit_discord_limits() {
+        assert_cards_fit(Lang::Tr);
+        assert_cards_fit(Lang::En);
+    }
+
+    fn assert_cards_fit(lang: Lang) {
         let long_name = "Ç".repeat(32);
         let profile = |id| Profile {
             id: user(id),
@@ -2235,21 +2656,21 @@ mod tests {
             avatar: "https://cdn.discordapp.com/embed/avatars/0.png".to_string(),
             bot: true,
         };
-        let mut duel = Duel::new(user(u64::MAX / 2), user(u64::MAX / 3), false);
+        let mut duel = Duel::new(user(u64::MAX / 2), user(u64::MAX / 3), false, lang);
         for _ in 0..MAX_DUEL_ROUNDS {
             duel.play(0, Move::Rock);
             duel.play(1, Move::Rock);
         }
-        let mut guessing = Guessing::new(user(u64::MAX / 2), 1000, 999);
+        let mut guessing = Guessing::new(user(u64::MAX / 2), 1000, 999, lang);
         for value in 1..30 {
             guessing.guess(user(u64::MAX / 3), value);
         }
 
-        let mut bomb = Bomb::new(user(u64::MAX / 2), user(u64::MAX / 3), false, 8, 0);
+        let mut bomb = Bomb::new(user(u64::MAX / 2), user(u64::MAX / 3), false, 8, 0, lang);
         for wire in 0..7 {
-            bomb.cut(bomb.turn, wire).unwrap();
+            bomb.cut(bomb.turn, wire, lang).unwrap();
         }
-        let mut reflex = Reflex::new(user(u64::MAX / 2));
+        let mut reflex = Reflex::new(user(u64::MAX / 2), lang);
         for id in 1..40 {
             reflex.click(user(u64::MAX - id), 0);
         }
@@ -2258,19 +2679,23 @@ mod tests {
 
         let cards = [
             bomb_card(u64::MAX, &bomb),
-            bomb_card(u64::MAX, &Bomb::new(user(1), user(2), false, 0, 0)),
+            bomb_card(u64::MAX, &Bomb::new(user(1), user(2), false, 0, 0, lang)),
             reflex_card(u64::MAX, &reflex),
-            reflex_card(u64::MAX, &Reflex::new(user(1))),
-            fortune_response(user(u64::MAX), user(1), u64::MAX / 86_400 - 1)["data"].clone(),
-            compat_card(&profile(1), &profile(2)),
-            compat_card(&profile(1), &profile(1)),
+            reflex_card(u64::MAX, &Reflex::new(user(1), lang)),
+            fortune_response(user(u64::MAX), user(1), u64::MAX / 86_400 - 1, lang)["data"].clone(),
+            compat_card(&profile(1), &profile(2), lang),
+            compat_card(&profile(1), &profile(1), lang),
             duel_card(u64::MAX, &duel),
-            duel_card(u64::MAX, &Duel::new(user(1), user(2), false)),
+            duel_card(u64::MAX, &Duel::new(user(1), user(2), false, lang)),
             guess_card(u64::MAX, &guessing),
-            eight_ball_response(user(u64::MAX), &"?".repeat(500))["data"].clone(),
+            eight_ball_response(user(u64::MAX), &"?".repeat(500), lang)["data"].clone(),
         ];
         for card in &cards {
             assert!(text_chars(card) <= 4000, "text limit exceeded: {card}");
+            assert!(
+                lang == Lang::Tr || !card.to_string().contains(['ğ', 'ş', 'ı', 'İ', 'ö', 'ü']),
+                "Turkish text on an English card: {card}"
+            );
             let mut ids = Vec::new();
             custom_ids(card, &mut ids);
             for id in ids {
@@ -2288,8 +2713,8 @@ mod tests {
     #[test]
     fn guess_modal_fits_discord_limits() {
         let id = 77;
-        GUESSES.insert(id, Guessing::new(user(1), 1000, 3));
-        let modal = guess_modal(&id.to_string());
+        GUESSES.insert(id, Guessing::new(user(1), 1000, 3, Lang::Tr));
+        let modal = guess_modal(&id.to_string(), Lang::Tr);
         assert_eq!(modal["type"], RESPONSE_MODAL);
         assert!(modal["data"]["title"].as_str().unwrap().chars().count() <= 45);
         let label = modal["data"]["components"][0]["components"][0]["label"]
@@ -2299,7 +2724,10 @@ mod tests {
         GUESSES.remove(id);
 
         // A finished/unknown game opens no modal and returns a hidden warning.
-        assert_eq!(guess_modal("12345")["data"]["flags"], EPHEMERAL_FLAG);
+        assert_eq!(
+            guess_modal("12345", Lang::Tr)["data"]["flags"],
+            EPHEMERAL_FLAG
+        );
     }
 
     #[test]
@@ -2311,35 +2739,38 @@ mod tests {
 
     #[test]
     fn bomb_alternates_turns_and_explodes() {
-        let mut game = Bomb::new(user(1), user(2), false, 4, 0);
+        let mut game = Bomb::new(user(1), user(2), false, 4, 0, Lang::Tr);
         assert_eq!(
-            game.cut(1, 0),
+            game.cut(1, 0, Lang::Tr),
             Err("Sıra sende değil ⏳ Rakibinin kesmesini bekle.")
         );
-        game.cut(0, 0).unwrap();
+        game.cut(0, 0, Lang::Tr).unwrap();
         assert_eq!(game.turn, 1);
-        assert_eq!(game.cut(1, 0), Err("Bu kablo zaten kesildi ✂️"));
-        game.cut(1, 3).unwrap();
+        assert_eq!(game.cut(1, 0, Lang::Tr), Err("Bu kablo zaten kesildi ✂️"));
+        game.cut(1, 3, Lang::Tr).unwrap();
         assert_eq!(game.cuts[1].2, Clue::Adjacent);
-        game.cut(0, 4).unwrap();
+        game.cut(0, 4, Lang::Tr).unwrap();
         assert_eq!(game.result, Some(BombResult::Exploded { loser: 0 }));
-        assert!(game.cut(1, 5).is_err(), "an exploded bomb cannot be cut");
+        assert!(
+            game.cut(1, 5, Lang::Tr).is_err(),
+            "an exploded bomb cannot be cut"
+        );
     }
 
     #[test]
     fn suspects_follow_the_clues() {
-        let mut game = Bomb::new(user(1), user(2), false, 4, 0);
-        game.cut(0, 3).unwrap(); // adjacent → 2 or 4
+        let mut game = Bomb::new(user(1), user(2), false, 4, 0, Lang::Tr);
+        game.cut(0, 3, Lang::Tr).unwrap(); // adjacent → 2 or 4
         assert_eq!(game.suspects(), vec![2, 4]);
-        game.cut(1, 0).unwrap(); // far → 2 is ruled out
+        game.cut(1, 0, Lang::Tr).unwrap(); // far → 2 is ruled out
         assert_eq!(game.suspects(), vec![4]);
     }
 
     #[test]
     fn bot_never_cuts_a_wire_it_knows_is_the_bomb() {
         for _ in 0..200 {
-            let mut game = Bomb::new(user(1), user(2), true, 4, 0);
-            game.cut(0, 3).unwrap();
+            let mut game = Bomb::new(user(1), user(2), true, 4, 0, Lang::Tr);
+            game.cut(0, 3, Lang::Tr).unwrap();
             // After an "adjacent" hint the bomb is at 2 or 4; the bot cuts a certainly safe wire.
             assert!(game.result.is_none(), "the bot cut a suspicious wire");
             let (_, wire, _) = game.cuts[1];
@@ -2354,7 +2785,7 @@ mod tests {
     #[test]
     fn bot_rival_opens_when_it_moves_first() {
         for _ in 0..50 {
-            let game = Bomb::new(user(1), user(2), true, 8, 1);
+            let game = Bomb::new(user(1), user(2), true, 8, 1, Lang::Tr);
             // There is no hint on the first move: the bot may cut the bomb too (1/9), by the rules
             // of the game.
             match game.result {
@@ -2370,7 +2801,7 @@ mod tests {
 
     #[test]
     fn reflex_punishes_false_starts() {
-        let mut game = Reflex::new(user(1));
+        let mut game = Reflex::new(user(1), Lang::Tr);
         assert_eq!(game.click(user(2), 10), ReflexClick::FalseStart);
         assert_eq!(game.click(user(2), 20), ReflexClick::AlreadyOut);
         game.phase = ReflexPhase::Go { at_ms: 1_000 };
@@ -2383,10 +2814,10 @@ mod tests {
     #[test]
     fn fortune_is_stable_within_a_day() {
         let day = fortune_day(1_700_000_000);
-        let a = fortune_response(user(42), user(42), day);
-        assert_eq!(a, fortune_response(user(42), user(42), day));
+        let a = fortune_response(user(42), user(42), day, Lang::Tr);
+        assert_eq!(a, fortune_response(user(42), user(42), day, Lang::Tr));
         let days: std::collections::HashSet<String> = (0..10)
-            .map(|offset| fortune_response(user(42), user(42), day + offset).to_string())
+            .map(|offset| fortune_response(user(42), user(42), day + offset, Lang::Tr).to_string())
             .collect();
         assert!(days.len() > 1, "the fortune must change from day to day");
         // 21:00 UTC is midnight in Turkey.
@@ -2401,17 +2832,73 @@ mod tests {
         for definition in &definitions {
             let json = serde_json::to_value(definition).unwrap();
             let name = json["name"].as_str().unwrap();
-            assert!(name.chars().count() <= 32);
+            assert!(name.is_ascii(), "{name}");
+            let turkish = json["name_localizations"]["tr"].as_str().unwrap();
+            for name in [name, turkish] {
+                assert!(name.chars().count() <= 32);
+                if json["type"] != 2 {
+                    assert_eq!(name, name.to_lowercase());
+                    assert!(!name.contains(' '));
+                }
+            }
             assert_eq!(json["contexts"], json!([0, 1, 2]), "{name}");
             assert_eq!(json["integration_types"], json!([0, 1]), "{name}");
             if json["type"] == 2 {
                 assert_eq!(json["description"], "");
             } else {
-                assert_eq!(name, name.to_lowercase());
-                assert!(!name.contains(' '));
-                let description = json["description"].as_str().unwrap();
-                assert!(!description.is_empty() && description.chars().count() <= 100);
+                assert_descriptions(&json);
             }
+            for option in json["options"].as_array().into_iter().flatten() {
+                assert!(option["name"].as_str().unwrap().is_ascii());
+                assert!(option["name_localizations"]["tr"].is_string(), "{name}");
+                assert_descriptions(option);
+            }
+        }
+    }
+
+    fn assert_descriptions(json: &Value) {
+        for description in [
+            &json["description"],
+            &json["description_localizations"]["tr"],
+        ] {
+            let description = description.as_str().unwrap();
+            assert!(!description.is_empty() && description.chars().count() <= 100);
+        }
+    }
+
+    #[test]
+    fn a_game_keeps_the_language_of_its_starter() {
+        let id = 9_001;
+        new_duel(id, user(1), user(2), false, Lang::En);
+        // A Turkish rival clicks: the public card stays English, the hidden follow-up is Turkish.
+        let (response, followup) = duel_click(&id.to_string(), "r", user(2), Lang::Tr);
+        assert_eq!(response["type"], RESPONSE_UPDATE);
+        let card = response.to_string();
+        assert!(card.contains("Rock · Paper · Scissors") && !card.contains("Taş"));
+        assert_eq!(
+            followup.as_deref(),
+            Some("🤫 Seçimin: 🪨 **Taş**. Rakibin bekleniyor…")
+        );
+        // A stranger's notice follows the stranger.
+        let (notice, _) = duel_click(&id.to_string(), "r", user(3), Lang::Tr);
+        assert!(notice.to_string().contains("senin değil"));
+
+        // The finished card offers a rematch in the same language.
+        let (response, _) = duel_click(&id.to_string(), "x", user(2), Lang::Tr);
+        let mut ids = Vec::new();
+        custom_ids(&response, &mut ids);
+        assert_eq!(ids, ["fun:tkm:rematch:1:2:en"]);
+        assert_eq!(split_lang(&ids[0]), ("fun:tkm:rematch:1:2", Lang::En));
+    }
+
+    #[test]
+    fn custom_ids_without_a_language_are_turkish() {
+        for id in [
+            "fun:tkm:rematch:1:2",
+            "fun:tahmin:new:500",
+            "fun:refleks:new",
+        ] {
+            assert_eq!(split_lang(id), (id, Lang::Tr));
         }
     }
 }

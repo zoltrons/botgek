@@ -8,11 +8,28 @@
 use std::any::Any;
 use std::time::Duration;
 
-use serenity::all::{Context, Interaction};
+use serenity::all::{Context, Interaction, UserId};
 use tracing::{debug, error, info, warn};
 
+use crate::locale::Lang;
+
 /// Fixed text shown to the user after a panic; the panic details go only to the log.
-pub const FAILURE_MESSAGE: &str = "Bir şeyler ters gitti; biraz sonra tekrar dene.";
+fn failure_message(locale: &str) -> &'static str {
+    Lang::from_locale(locale).pick(
+        "Bir şeyler ters gitti; biraz sonra tekrar dene.",
+        "Something went wrong. Try again in a moment.",
+    )
+}
+
+/// User and Discord client language of an interaction.
+pub fn user_locale(interaction: &Interaction) -> Option<(UserId, &str)> {
+    match interaction {
+        Interaction::Command(command) => Some((command.user.id, &command.locale)),
+        Interaction::Component(component) => Some((component.user.id, &component.locale)),
+        Interaction::Modal(modal) => Some((modal.user.id, &modal.locale)),
+        _ => None,
+    }
+}
 
 /// Short name and type of an interaction for the logs. Component/modal ids can contain game state,
 /// so only the first part (`fun`, `spotify`...) is used.
@@ -99,9 +116,10 @@ pub async fn notify_failure(ctx: &Context, interaction: &Interaction) {
         Interaction::Modal(modal) => (modal.id, modal.token.as_str()),
         _ => return,
     };
+    let message = user_locale(interaction).map_or("", |(_, locale)| failure_message(locale));
     let initial = serde_json::json!({
         "type": 4,
-        "data": { "content": FAILURE_MESSAGE, "flags": 64 },
+        "data": { "content": message, "flags": 64 },
     });
     if ctx
         .http
@@ -111,7 +129,7 @@ pub async fn notify_failure(ctx: &Context, interaction: &Interaction) {
     {
         return;
     }
-    let followup = serde_json::json!({ "content": FAILURE_MESSAGE, "flags": 64 });
+    let followup = serde_json::json!({ "content": message, "flags": 64 });
     if let Err(err) = ctx
         .http
         .create_followup_message(token, &followup, Vec::new())

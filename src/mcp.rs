@@ -1,15 +1,15 @@
-//! MCP server on the bot's WebUI address (`/mcp`).
+//! MCP server on the bot's internal HTTP address (`/mcp`).
 //!
 //! Gives access, from **within the same process**, to everything needed to develop and diagnose the
 //! bot: version and readiness, metrics, recent logs, settings, Discord cache, card database and
-//! link previews without sending to Discord. It shares the WebUI's port, so an SSH tunnel/reverse
-//! proxy is all it needs.
+//! link previews without sending to Discord. An SSH tunnel/reverse proxy to
+//! that port is all it needs.
 //!
 //! Transport: MCP Streamable HTTP (a single `POST` endpoint, `application/json` responses). Both
 //! 2026-07-28 (`server/discover`, sessionless) and the old `initialize` flow are supported.
 //!
 //! Authentication: `Authorization: Bearer <MCP_TOKEN>`. Without a token the endpoint is closed
-//! (503); the WebUI login is unaffected. The token is compared in constant time and never echoed in
+//! (503). The token is compared in constant time and never echoed in
 //! responses.
 
 use std::sync::Arc;
@@ -74,14 +74,7 @@ pub fn auth_from_env() -> Option<Arc<Auth>> {
         return None;
     }
     match Auth::new(raw) {
-        Ok(auth) => {
-            if std::env::var("ADMIN_TOKEN").ok().as_deref() == Some(auth.token.as_str()) {
-                warn!(
-                    "MCP_TOKEN equals ADMIN_TOKEN: use a separate token (WebUI login and MCP access must be different secrets)."
-                );
-            }
-            Some(auth)
-        }
+        Ok(auth) => Some(auth),
         Err(reason) => {
             warn!("MCP endpoint disabled: {reason}");
             None
@@ -392,13 +385,13 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "settings_get",
             "title": "Get settings",
-            "description": "Returns the active settings file and its content revision (same model as the WebUI).",
+            "description": "Returns the active settings (bot-wide defaults and the records of all servers) and their content revision.",
             "inputSchema": {"type": "object", "additionalProperties": false}
         }),
         json!({
             "name": "settings_patch",
             "title": "Patch settings",
-            "description": "Applies a JSON merge patch to the settings, writes them to disk with the same normalization and updates memory. The change affects the bot immediately.",
+            "description": "Applies a JSON merge patch to the settings, saves them with the same normalization and updates memory. The change affects the bot immediately.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -446,7 +439,8 @@ fn tool_definitions() -> Vec<Value> {
                     "channel_id": {"type": "string", "description": "Id of the channel that receives the test card."},
                     "guild_id": {"type": "string", "description": "Id of the server the channel must belong to (prevents sending to the wrong server)."},
                     "delete": {"type": "boolean", "default": true, "description": "Delete the test message after sending."},
-                    "spoiler": {"type": "boolean", "default": false, "description": "Send the card as a spoiler."}
+                    "spoiler": {"type": "boolean", "default": false, "description": "Send the card as a spoiler."},
+                    "locale": {"type": "string", "description": "Discord locale of the simulated sender (tr, en-US)."}
                 },
                 "required": ["url", "channel_id", "guild_id"],
                 "additionalProperties": false
@@ -461,6 +455,7 @@ fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "url": {"type": "string", "description": "Supported link to convert."},
                     "spoiler": {"type": "boolean", "default": false, "description": "Act as if the user had marked it ||spoiler||."},
+                    "locale": {"type": "string", "description": "Discord locale of the simulated sender (tr, en-US)."},
                     "channel_nsfw": {"type": "boolean", "description": "Is the channel NSFW (for the visibility of sensitive content)?"}
                 },
                 "required": ["url"],
@@ -495,7 +490,7 @@ async fn call_tool(state: &WebState, name: &str, args: &Value) -> Result<Value, 
         "settings_get" => {
             let settings = state.settings.read().await;
             Ok(json!({
-                "revision": crate::web::settings_revision(&settings),
+                "revision": crate::settings::revision(&settings),
                 "path": state.settings_path.display().to_string(),
                 "settings": *settings
             }))
@@ -533,7 +528,7 @@ async fn tool_bot_status(state: &WebState) -> Value {
             "is_dirty": crate::version::IS_DIRTY
         },
         "uptime_seconds": state.started.elapsed().as_secs(),
-        "web": {"port": state.info.port},
+        "web": {"port": state.config.web_port},
         "discord": {
             "ready": crate::telemetry::DISCORD_READY.load(std::sync::atomic::Ordering::Relaxed)
         },
@@ -542,7 +537,7 @@ async fn tool_bot_status(state: &WebState) -> Value {
         "gateway": crate::telemetry::gateway_snapshot(),
         "settings": {
             "path": state.settings_path.display().to_string(),
-            "revision": crate::web::settings_revision(&settings)
+            "revision": crate::settings::revision(&settings)
         },
         "config": {
             "delete_original": state.config.delete_original,
@@ -571,23 +566,29 @@ async fn tool_settings_patch(state: &WebState, args: &Value) -> Result<Value, St
         .map(str::to_string);
 
     let patch = patch.clone();
-    let next = crate::web::commit_settings(state.clone(), expected_revision, move |current| {
-        let mut merged = serde_json::to_value(current).map_err(|error| error.to_string())?;
-        merge_json(&mut merged, &patch);
-        serde_json::from_value(merged).map_err(|error| format!("invalid settings body: {error}"))
-    })
+    let next = crate::settings::commit(
+        state.settings.clone(),
+        state.settings_path.to_path_buf(),
+        expected_revision,
+        move |current| {
+            let mut merged = serde_json::to_value(current).map_err(|error| error.to_string())?;
+            merge_json(&mut merged, &patch);
+            serde_json::from_value(merged)
+                .map_err(|error| format!("invalid settings body: {error}"))
+        },
+    )
     .await
     .map_err(|failure| match failure {
-        crate::web::SaveFailure::Conflict => {
+        crate::settings::SaveFailure::Conflict => {
             "revision conflict: the settings changed in the meantime".to_string()
         }
-        crate::web::SaveFailure::Invalid(reason) => reason,
-        crate::web::SaveFailure::Write(reason) => {
+        crate::settings::SaveFailure::Invalid(reason) => reason,
+        crate::settings::SaveFailure::Write(reason) => {
             format!("settings could not be written: {reason}")
         }
     })?;
     Ok(json!({
-        "revision": crate::web::settings_revision(&next),
+        "revision": crate::settings::revision(&next),
         "path": state.settings_path.display().to_string(),
         "settings": next
     }))
@@ -712,6 +713,22 @@ const DIAGNOSTIC_SECTIONS: [&str; 11] = [
     "traces",
 ];
 
+/// Settings of a preview. `locale` stands in for the sender's Discord language.
+async fn preview_engine(
+    state: &WebState,
+    guild: Option<serenity::all::GuildId>,
+    args: &Value,
+) -> crate::settings::EngineSettings {
+    let settings = state.settings.read().await;
+    let mut resolved = settings.get_guild_settings(guild);
+    let server = settings
+        .guild_language(guild)
+        .map(crate::locale::Lang::code);
+    let sender = args.get("locale").and_then(Value::as_str);
+    crate::locale::localize(&mut resolved, sender, server);
+    resolved.engine
+}
+
 async fn convert_preview(state: &WebState, args: &Value) -> Result<Value, String> {
     let url = string_arg(args, "url")?;
     let spoiler = args
@@ -721,8 +738,7 @@ async fn convert_preview(state: &WebState, args: &Value) -> Result<Value, String
     let channel_nsfw = args.get("channel_nsfw").and_then(Value::as_bool);
     let _preview = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::Preview);
 
-    let settings = state.settings.read().await.clone();
-    let engine = settings.get_guild_settings(None).engine;
+    let engine = preview_engine(state, None, args).await;
     let parsed = parser::parse_message(&url)
         .ok_or_else(|| "no supported link found (X, TikTok, Instagram, Reddit, Bluesky, Spotify, Twitch, Kick, Pixiv, ArtStation, Tumblr, Facebook, YouTube, Letterboxd, Miniflux)".to_string())?;
 
@@ -824,8 +840,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
     };
 
     let _total = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::Total);
-    let settings = state.settings.read().await.clone();
-    let engine = settings.get_guild_settings(Some(guild)).engine;
+    let engine = preview_engine(state, Some(guild), args).await;
     let parsed =
         parser::parse_message(&url).ok_or_else(|| "no supported link found".to_string())?;
 

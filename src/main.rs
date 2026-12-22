@@ -7,6 +7,7 @@ mod config;
 mod converters;
 mod handler;
 mod letterboxd_feed;
+mod locale;
 mod logs;
 mod mcp;
 mod policy;
@@ -41,7 +42,8 @@ Usage:
   botgek --healthcheck  poll /api/ready of the running bot (Docker HEALTHCHECK)
   botgek --help     print this text
 
-Configuration: .env (see .env.example) and settings.json (WebUI /api/settings).";
+Configuration: .env (see .env.example), settings.json (bot-wide defaults) and /settings in
+Discord (per server).";
 
 /// Interpretation of a command line flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,12 +189,11 @@ fn prewarm_connections(client: &reqwest::Client, reddit_client_id: String) {
 
 /// Polls `/api/ready` of the bot in the same container; returns 0 if Discord and SQLite are fine.
 ///
-/// If this environment does not start the WebUI (invalid token, broken `WEB_BIND`) there is no
-/// endpoint to poll and the container counts as healthy.
+/// If this environment does not start the HTTP server (broken `WEB_BIND`) there is no endpoint to
+/// poll and the container counts as healthy.
 async fn healthcheck() -> i32 {
     dotenvy::dotenv().ok();
     let Some(url) = web::ready_url(
-        &std::env::var("ADMIN_TOKEN").unwrap_or_default(),
         std::env::var("WEB_BIND").ok().as_deref(),
         std::env::var("WEB_PORT").ok().as_deref(),
     ) else {
@@ -213,6 +214,36 @@ async fn healthcheck() -> i32 {
         Err(err) => {
             eprintln!("poll failed: {err}");
             1
+        }
+    }
+}
+
+/// Returns on Ctrl+C or, on Unix, SIGTERM.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        // If registering SIGTERM fails, the process must at least shut down cleanly on Ctrl+C
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "SIGTERM listener could not be registered: {err:?}; listening for Ctrl+C only"
+                );
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            error!("Signal listener could not be started: {err:?}");
+            return;
         }
     }
 }
@@ -242,7 +273,7 @@ async fn main() {
     // Load the .env file
     dotenvy::dotenv().ok();
 
-    // Logging: terminal output + a bounded in-memory ring for MCP/WebUI (`logs`), which never
+    // Logging: terminal output + a bounded in-memory ring for MCP (`logs`), which never
     // writes to disk.
     let default_filter = "botgek=info,serenity=warn";
     let env_filter =
@@ -269,7 +300,13 @@ async fn main() {
         }
     };
 
-    // Load the dynamic settings (settings.json)
+    // Persistent record store (SQLite): card records, the Apps → Sil permission the AI guard and server settings.
+    if let Err(reason) = store::init() {
+        error!("Persistent record store not ready: {reason}");
+        std::process::exit(1);
+    }
+
+    // Load the dynamic settings (settings.json + server records in the database)
     let loaded = match settings::AppSettings::load() {
         Ok(settings) => settings,
         Err(reason) => {
@@ -278,12 +315,6 @@ async fn main() {
         }
     };
     let settings = Arc::new(RwLock::new(loaded));
-
-    // Persistent record store (SQLite): card records, the Apps → Sil permission and the AI guard.
-    if let Err(reason) = store::init() {
-        error!("Persistent record store not ready: {reason}");
-        std::process::exit(1);
-    }
 
     // HTTP/2 + connection pool: parallel requests share one connection without repeated TLS
     // handshakes.
@@ -316,9 +347,6 @@ async fn main() {
     // Connections are warmed so the first conversion does not wait for DNS + TLS.
     prewarm_connections(&http_client, config.reddit_client_id.clone());
 
-    // Letterboxd follow feed: uses only REST and does not wait for the gateway.
-    letterboxd_feed::spawn(http_client.clone(), config.discord_token.clone());
-
     // Gateway intents of the bot
     // NOTE: "MESSAGE CONTENT INTENT" must be enabled in the Discord Developer Portal!
     let intents = GatewayIntents::GUILDS
@@ -328,8 +356,9 @@ async fn main() {
         | GatewayIntents::GUILD_EMOJIS_AND_STICKERS
         | GatewayIntents::DIRECT_MESSAGES;
 
-    // MCP `convert_preview` uses the same HTTP client as the WebUI (no second TLS stack).
+    // MCP `convert_preview` uses the same HTTP client as the bot (no second TLS stack).
     let web_client = http_client.clone();
+    let feed_client = http_client.clone();
     let handler = Handler {
         config: config.clone(),
         settings: settings.clone(),
@@ -347,7 +376,15 @@ async fn main() {
         }
     };
 
-    // Start the WebUI server in the background (with the Discord Http and Cache)
+    // Letterboxd follow feed: sends over REST; the client's cache gives the servers' languages.
+    letterboxd_feed::spawn(
+        feed_client,
+        config.discord_token.clone(),
+        settings.clone(),
+        client.cache.clone(),
+    );
+
+    // Start the internal HTTP server in the background (health endpoints and MCP)
     let web_settings = settings.clone();
     let web_config = config.clone();
     let web_http = client.http.clone();
@@ -359,37 +396,12 @@ async fn main() {
     // Graceful shutdown signals (CTRL+C and Unix SIGTERM)
     let shard_manager = client.shard_manager.clone();
     tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            // If registering SIGTERM fails, the process must at least shut down cleanly on Ctrl+C
-            match signal(SignalKind::terminate()) {
-                Ok(mut sigterm) => {
-                    tokio::select! {
-                        _ = tokio::signal::ctrl_c() => {}
-                        _ = sigterm.recv() => {}
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        "SIGTERM listener could not be registered: {err:?}; listening for Ctrl+C only"
-                    );
-                    let _ = tokio::signal::ctrl_c().await;
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            if let Err(err) = tokio::signal::ctrl_c().await {
-                error!("Signal listener could not be started: {err:?}");
-                return;
-            }
-        }
+        shutdown_signal().await;
         info!("Shutdown signal received. Stopping the shard manager...");
         shard_manager.shutdown_all().await;
     });
 
-    let result = client.start().await;
+    let result = client.start_autosharded().await;
     if tokio::time::timeout(std::time::Duration::from_secs(20), converters::drain())
         .await
         .is_err()

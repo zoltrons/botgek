@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "modules": {
     "twitter": true,
     "tiktok": true,
@@ -77,7 +77,7 @@
     "show_community_note": true,
     "show_quote": true,
     "auto_translate": true,
-    "translation_target": "tr",
+    "translation_target": "auto",
     "impersonate_user": true,
     "impersonate_skip_replies": true,
     "emojis": {
@@ -91,7 +91,10 @@
       "instagram": "<:instagram:1558099674731122758>",
       "reddit": "<:reddit:1558112156195495956>",
       "quote": "<:quote:1572273095950213192>"
-    }
+    },
+    "translation_skip": [
+      "en"
+    ]
   },
-  "guilds": {}
+  "ai_guilds": []
 }

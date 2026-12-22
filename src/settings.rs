@@ -1,16 +1,23 @@
 //! Settings schema, scope resolution (global ─► server ─► parent channel ─► channel), validation
-//! and atomic writes.
+//! and writes. The bot-wide defaults live in `settings.json`, the settings of each server in the
+//! `guild_settings` table of the database (`store`). Admins edit them in Discord with `/settings`
+//! (`commands::settings`), the operator through MCP `settings_patch`.
 
 use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, GuildId, RoleId};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
 use crate::converters::parser::Platform;
+use crate::locale::Lang;
 
-/// Modules that can be switched in the panel and take a role filter.
+pub type SharedSettings = Arc<RwLock<AppSettings>>;
+
+/// Modules that can be switched and take a role filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Module {
@@ -62,6 +69,44 @@ impl Module {
         Self::Kick,
         Self::AiChat,
     ];
+
+    /// Wire name, as in the settings JSON (`twitter`, `ai_chat`).
+    pub fn key(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(key.to_string())).ok()
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Twitter => "X (Twitter)",
+            Self::TikTok => "TikTok",
+            Self::Instagram => "Instagram",
+            Self::Reddit => "Reddit",
+            Self::Bluesky => "Bluesky",
+            Self::Spotify => "Spotify",
+            Self::Twitch => "Twitch",
+            Self::Xbox => "Xbox",
+            Self::Pixiv => "Pixiv",
+            Self::Tumblr => "Tumblr",
+            Self::Facebook => "Facebook",
+            Self::YouTube => "YouTube",
+            Self::Letterboxd => "Letterboxd",
+            Self::Miniflux => "Miniflux",
+            Self::Amazon => "Amazon",
+            Self::Trendyol => "Trendyol",
+            Self::Hepsiburada => "Hepsiburada",
+            Self::Steam => "Steam",
+            Self::ArtStation => "ArtStation",
+            Self::Kick => "Kick",
+            Self::AiChat => lang.pick("Yapay zekâ sohbeti", "AI chat"),
+        }
+    }
 }
 
 impl From<Platform> for Module {
@@ -131,7 +176,7 @@ impl<V: ModuleDefault> From<BTreeMap<String, V>> for PerModule<V> {
     fn from(raw: BTreeMap<String, V>) -> Self {
         let mut out = Self::default();
         for (key, value) in raw {
-            if let Ok(module) = serde_json::from_value(serde_json::Value::String(key)) {
+            if let Some(module) = Module::from_key(&key) {
                 out.0.insert(module, value);
             }
         }
@@ -147,7 +192,6 @@ impl<V: ModuleDefault> PerModule<V> {
             .unwrap_or_else(V::module_default)
     }
 
-    #[cfg(test)]
     pub fn get_mut(&mut self, module: Module) -> &mut V {
         self.0.entry(module).or_insert_with(V::module_default)
     }
@@ -181,16 +225,8 @@ pub struct RoleFilterSettings {
 
 impl RoleFilterSettings {
     pub fn sanitize(&mut self) {
-        let mut ids: Vec<u64> = self
-            .roles
-            .iter()
-            .filter_map(|role| role.trim().parse().ok())
-            .filter(|id| *id > 0)
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids.truncate(200);
-        self.roles = ids.iter().map(u64::to_string).collect();
+        self.roles = canonical_ids(&self.roles);
+        self.roles.truncate(200);
     }
 
     pub fn allows_role_ids(&self, roles: &[RoleId]) -> bool {
@@ -456,12 +492,15 @@ pub enum SensitiveMode {
     AllowInNsfw,
 }
 
+/// Translation target that follows the server's language.
+pub const TARGET_AUTO: &str = "auto";
+
 /// Behavior settings of the native card engine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent panel toggles, serialized as-is"
+    reason = "independent toggles, serialized as-is"
 )]
 pub struct EngineSettings {
     /// Convert links shared by other bots too? Even then bot messages are never impersonated and do
@@ -477,8 +516,13 @@ pub struct EngineSettings {
     pub show_quote: bool,
     /// Translate X posts into the target language with X's own translation.
     pub auto_translate: bool,
-    /// BCP-47 primary language code or regional code.
+    /// Language code, or [`TARGET_AUTO`] for the server's language (see `locale::resolve`).
     pub translation_target: String,
+    /// Languages (primary codes) that are never translated.
+    pub translation_skip: Vec<String>,
+    /// Language of the card texts; resolved per message (`locale::resolve`), never saved.
+    #[serde(skip)]
+    pub lang: Lang,
     /// Only for `/dönüştür kaynak:vx`: makes vxTwitter the main X source. Not written to the
     /// settings.
     #[serde(skip)]
@@ -504,7 +548,9 @@ impl Default for EngineSettings {
             show_community_note: true,
             show_quote: true,
             auto_translate: true,
-            translation_target: "tr".to_string(),
+            translation_target: TARGET_AUTO.to_string(),
+            translation_skip: vec!["en".to_string()],
+            lang: Lang::default(),
             x_alternative_source: false,
             impersonate_user: true,
             impersonate_skip_replies: true,
@@ -515,7 +561,7 @@ impl Default for EngineSettings {
 }
 
 impl EngineSettings {
-    /// Clamps panel input to safe limits.
+    /// Clamps input to safe limits.
     pub fn sanitize(&mut self) {
         self.max_video_mb = self
             .max_video_mb
@@ -526,7 +572,19 @@ impl EngineSettings {
             && target
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-');
-        self.translation_target = if valid { target } else { "tr".to_string() };
+        self.translation_target = if valid {
+            target
+        } else {
+            TARGET_AUTO.to_string()
+        };
+        let normalize = crate::converters::builtin::translate::normalize_language;
+        self.translation_skip = std::mem::take(&mut self.translation_skip)
+            .iter()
+            .filter_map(|language| normalize(Some(language)))
+            .collect();
+        self.translation_skip.sort_unstable();
+        self.translation_skip.dedup();
+        self.translation_skip.truncate(50);
         self.emojis.sanitize();
     }
 }
@@ -548,7 +606,7 @@ impl Default for AiSettings {
 }
 
 impl AiSettings {
-    /// Model 128, system prompt 4000 characters (same unit as the panel's counter).
+    /// Model 128, system prompt 4000 characters.
     fn bound(&mut self) {
         for (text, max) in [(&mut self.model, 128), (&mut self.system_prompt, 4000)] {
             if let Some((end, _)) = text.char_indices().nth(max) {
@@ -598,9 +656,9 @@ impl GuildSettings {
     }
 }
 
-/// Schema version of the settings file. `2`: sparse server records. `3`: channel overrides.
-/// Migration of files with schema `<2` was removed; see [`AppSettings::load_from`].
-pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
+/// Schema version of the settings file. `2`: sparse server records. `3`: channel overrides. `4`:
+/// server records moved to the database. Migration of files with schema `<2` was removed; see [`AppSettings::load_from`].
+pub const SETTINGS_SCHEMA_VERSION: u32 = 4;
 
 /// **Sparse** override of a scope: `None` = inherit, `Some(block)` = the section replaces the
 /// parent scope **as a whole** (no partial inheritance per field, except the AI's empty fields).
@@ -642,12 +700,29 @@ pub struct GuildOverride {
     pub sections: Overrides,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<String, Overrides>,
+    /// Server language; `None` follows Discord's language setting of the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<Lang>,
 }
 
 impl GuildOverride {
     pub fn is_empty(&self) -> bool {
-        self.sections.is_empty() && self.channels.values().all(Overrides::is_empty)
+        self.language.is_none()
+            && self.sections.is_empty()
+            && self.channels.values().all(Overrides::is_empty)
     }
+}
+
+/// Sorted, unique Discord ids in decimal text; anything else is dropped.
+fn canonical_ids(ids: &[String]) -> Vec<String> {
+    let mut ids: Vec<u64> = ids
+        .iter()
+        .filter_map(|id| id.trim().parse().ok())
+        .filter(|id| *id > 0)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.iter().map(u64::to_string).collect()
 }
 
 /// Normalizes keys to the canonical decimal form of a Discord id; invalid/zero ids are dropped. A
@@ -683,7 +758,11 @@ pub struct AppSettings {
     pub ai: AiSettings,
     #[serde(default)]
     pub engine: EngineSettings,
-    /// Server id → sparse override. A server without a record inherits the global settings.
+    /// Servers that may use the AI chat; it runs on the operator's API keys.
+    #[serde(default)]
+    pub ai_guilds: Vec<String>,
+    /// Server id → sparse override. A server without a record inherits the global settings. Kept
+    /// in the database, not in the settings file.
     #[serde(default)]
     pub guilds: BTreeMap<String, GuildOverride>,
 }
@@ -697,6 +776,7 @@ impl Default for AppSettings {
             role_filter: None,
             ai: AiSettings::default(),
             engine: EngineSettings::default(),
+            ai_guilds: Vec::new(),
             guilds: BTreeMap::new(),
         }
     }
@@ -718,10 +798,13 @@ impl AppSettings {
                 .unwrap_or(global)
                 .clone()
         }
+        let mut engine = narrowest(layers, &self.engine, |l| l.engine.as_ref());
+        // The emoji belong to the bot, not to a server: a saved engine block must not freeze them.
+        engine.emojis = self.engine.emojis.clone();
         GuildSettings {
             modules: narrowest(layers, &self.modules, |l| l.modules.as_ref()),
             role_filters: narrowest(layers, &self.role_filters, |l| l.role_filters.as_ref()),
-            engine: narrowest(layers, &self.engine, |l| l.engine.as_ref()),
+            engine,
             ai: layers
                 .iter()
                 .fold(self.ai.clone(), |ai, layer| ai.narrowed(layer.ai.as_ref())),
@@ -730,6 +813,14 @@ impl AppSettings {
 
     fn guild(&self, guild_id: Option<GuildId>) -> Option<&GuildOverride> {
         self.guilds.get(&guild_id?.to_string())
+    }
+
+    pub fn guild_language(&self, guild_id: Option<GuildId>) -> Option<Lang> {
+        self.guild(guild_id)?.language
+    }
+
+    pub fn ai_allowed(&self, guild_id: Option<GuildId>) -> bool {
+        guild_id.is_some_and(|id| self.ai_guilds.contains(&id.to_string()))
     }
 
     pub fn get_guild_settings(&self, guild_id: Option<GuildId>) -> GuildSettings {
@@ -762,12 +853,13 @@ impl AppSettings {
         self.layered(&layers)
     }
 
-    /// The single normalization for loading, saving from the panel and MCP `settings_patch`:
+    /// The single normalization for loading, saving from Discord and MCP `settings_patch`:
     /// filters, engine ranges, AI text limits, ids; empty records are dropped.
     pub fn sanitize(&mut self) {
         self.role_filters.sanitize();
         self.engine.sanitize();
         self.ai.bound();
+        self.ai_guilds = canonical_ids(&self.ai_guilds);
         canonicalize_ids(&mut self.guilds);
         for guild in self.guilds.values_mut() {
             guild.sections.sanitize();
@@ -818,7 +910,50 @@ fn resolve_settings_path_from(configured: Option<&Path>, database: Option<&Path>
 impl AppSettings {
     pub fn load() -> Result<Self, String> {
         let seed = std::env::var_os("BOTGEK_SETTINGS_SEED").map(PathBuf::from);
-        Self::load_from(&resolve_settings_path(), seed.as_deref())
+        let path = resolve_settings_path();
+        let mut settings = Self::load_from(&path, seed.as_deref())?;
+        settings.attach_guilds(&path)?;
+        Ok(settings)
+    }
+
+    /// Reads the server settings from the database. Records still in the settings file (schema < 4)
+    /// are moved there first; the old file stays next to it as `*.schema3.bak`. A record that is
+    /// already in the database wins, so an interrupted move can be repeated.
+    fn attach_guilds(&mut self, path: &Path) -> Result<(), String> {
+        let read = || -> Result<BTreeMap<String, GuildOverride>, String> {
+            crate::store::guild_settings()?
+                .into_iter()
+                .map(|(id, json)| match serde_json::from_str(&json) {
+                    Ok(guild) => Ok((id, guild)),
+                    Err(err) => Err(format!("settings of server {id}: {err}")),
+                })
+                .collect()
+        };
+        let stored = read()?;
+        let in_file = !self.guilds.is_empty();
+        let moved: Vec<_> = std::mem::take(&mut self.guilds)
+            .into_iter()
+            .filter(|(id, _)| !stored.contains_key(id))
+            .collect();
+        if !moved.is_empty() {
+            let rows = moved
+                .iter()
+                .map(|(id, guild)| guild_row(id, Some(guild)))
+                .collect::<Result<Vec<_>, _>>()?;
+            fs::copy(path, path.with_extension("json.schema3.bak"))
+                .map_err(|err| format!("settings backup: {err}"))?;
+            crate::store::save_guild_settings(&rows)?;
+            info!("{} server settings moved to the database", moved.len());
+        }
+        self.guilds = stored.into_iter().chain(moved).collect();
+        self.sanitize();
+        // Records left in the file would bring back a server that was reset later.
+        if in_file || self.schema_version < SETTINGS_SCHEMA_VERSION {
+            self.schema_version = SETTINGS_SCHEMA_VERSION;
+            self.save_to(path)
+                .map_err(|err| format!("settings could not be written: {err}"))?;
+        }
+        Ok(())
     }
 
     /// Parses the content of a settings file and rejects an unsupported schema (shared by file and
@@ -846,9 +981,9 @@ impl AppSettings {
             if seed.is_file() {
                 let content =
                     fs::read_to_string(seed).map_err(|e| format!("settings seed: {e}"))?;
-                let imported = Self::parse(&content).map_err(|e| format!("settings seed: {e}"))?;
-                imported
-                    .save_to(path)
+                Self::parse(&content).map_err(|e| format!("settings seed: {e}"))?;
+                // Copied as is: server records of an old seed must reach `attach_guilds`.
+                write_atomically(path, content.as_bytes())
                     .map_err(|e| format!("settings import: {e}"))?;
             } else {
                 warn!(
@@ -875,22 +1010,22 @@ impl AppSettings {
                 format!("settings could not be loaded: {reason}; refusing to reset access policies")
             })?;
         settings.sanitize();
-        if settings.schema_version < SETTINGS_SCHEMA_VERSION {
-            settings.schema_version = SETTINGS_SCHEMA_VERSION;
-            if let Err(err) = settings.save_to(path) {
-                warn!("Schema {SETTINGS_SCHEMA_VERSION} settings could not be written: {err}");
-            }
-        }
         info!("Settings loaded from '{}'.", path.display());
         Ok(settings)
     }
 
+    /// The part kept in the settings file: everything except the server records.
+    fn file_content(&self) -> Result<Vec<u8>, serde_json::Error> {
+        let mut value = serde_json::to_value(self)?;
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("guilds");
+        }
+        serde_json::to_vec_pretty(&value)
+    }
+
     /// Atomic write: randomly named temporary file (0600), `fsync`, `rename`, directory `fsync`.
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), std::io::Error> {
-        let result = write_atomically(
-            path,
-            &serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
-        );
+        let result = write_atomically(path, &self.file_content().map_err(std::io::Error::other)?);
         match &result {
             Ok(()) => info!("Settings saved to '{}'.", path.display()),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => error!(
@@ -901,6 +1036,124 @@ impl AppSettings {
         }
         result
     }
+}
+
+fn guild_row(id: &str, guild: Option<&GuildOverride>) -> Result<(GuildId, Option<String>), String> {
+    let id = id
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("invalid server id {id:?}"))?;
+    let json = guild
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    Ok((GuildId::new(id), json))
+}
+
+/// Why saving failed.
+#[derive(Debug)]
+pub enum SaveFailure {
+    /// The expected revision differs from the current one: the settings changed after this view was
+    /// loaded.
+    Conflict,
+    /// The new settings could not be built (e.g. an MCP patch that does not fit the schema).
+    Invalid(String),
+    Write(String),
+}
+
+/// Content revision of the settings: the same settings give the same revision after a restart.
+pub fn revision(settings: &AppSettings) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(settings)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    format!("\"{:016x}\"", hasher.finish())
+}
+
+/// The single path for saving settings from Discord and MCP. Under the lock it compares the
+/// revision, builds the new settings from the current ones with `build`, normalizes them, writes
+/// what changed (server records to the database, the rest to the file) and publishes them in
+/// memory.
+///
+/// The schema version never comes from outside; the server's value is **kept**. The work runs in an
+/// owned task: storage and memory stay in sync even if the caller goes away.
+pub async fn commit(
+    settings: SharedSettings,
+    path: PathBuf,
+    expected_revision: Option<String>,
+    build: impl FnOnce(&AppSettings) -> Result<AppSettings, String> + Send + 'static,
+) -> Result<AppSettings, SaveFailure> {
+    static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    tokio::spawn(async move {
+        let _writer = WRITER.lock().await;
+        let current = settings.read().await.clone();
+        if expected_revision.is_some_and(|expected| {
+            expected.trim().trim_matches('"') != revision(&current).trim_matches('"')
+        }) {
+            return Err(SaveFailure::Conflict);
+        }
+        let mut next = build(&current).map_err(SaveFailure::Invalid)?;
+        next.schema_version = current.schema_version;
+        next.sanitize();
+        let persisted = next.clone();
+        tokio::task::spawn_blocking(move || persist(&current, &persisted, &path))
+            .await
+            .map_err(|e| SaveFailure::Write(e.to_string()))?
+            .map_err(SaveFailure::Write)?;
+        *settings.write().await = next.clone();
+        Ok(next)
+    })
+    .await
+    .unwrap_or_else(|e| Err(SaveFailure::Write(e.to_string())))
+}
+
+fn persist(current: &AppSettings, next: &AppSettings, path: &Path) -> Result<(), String> {
+    let changed = next
+        .guilds
+        .iter()
+        .filter(|(id, guild)| current.guilds.get(*id) != Some(guild))
+        .map(|(id, guild)| guild_row(id, Some(guild)));
+    let removed = current
+        .guilds
+        .keys()
+        .filter(|id| !next.guilds.contains_key(*id))
+        .map(|id| guild_row(id, None));
+    let rows = changed.chain(removed).collect::<Result<Vec<_>, _>>()?;
+    if !rows.is_empty() {
+        crate::store::save_guild_settings(&rows)?;
+    }
+    let content = |settings: &AppSettings| settings.file_content().map_err(|e| e.to_string());
+    if content(current)? != content(next)? {
+        next.save_to(path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Changes the record of one server.
+pub async fn update_guild(
+    settings: &SharedSettings,
+    guild_id: GuildId,
+    change: impl FnOnce(&AppSettings, &mut GuildOverride) + Send + 'static,
+) -> Result<(), SaveFailure> {
+    // shortcut: clones all settings per save, switch to a per-guild write at tens of thousands of
+    // servers.
+    commit(
+        settings.clone(),
+        resolve_settings_path(),
+        None,
+        move |current| {
+            let mut next = current.clone();
+            change(
+                current,
+                next.guilds.entry(guild_id.to_string()).or_default(),
+            );
+            Ok(next)
+        },
+    )
+    .await
+    .map(|_| ())
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {

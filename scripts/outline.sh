@@ -84,7 +84,6 @@ find_def() {
   local name=$1
   git grep -nE "^[[:space:]]*(pub(\([a-z]+\))? )?(async )?(unsafe )?(fn|struct|enum|trait|type|const|static|mod|macro_rules!) ${name}([^A-Za-z0-9_]|$)" -- 'src/*.rs' |
     cut -c1-140
-  git grep -nE "^(async )?function ${name}([^A-Za-z0-9_]|$)|^(const|let) ${name} = " -- 'src/web/ui/*.js' | cut -c1-140 || true
 }
 
 refs() {

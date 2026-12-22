@@ -9,9 +9,10 @@
 //! The line patterns depend on datacat's Markdown output and Amazon's page layout: if the price or
 //! image is unreadable `shop::product_post` logs a warning, and the regexes here need an update.
 
+use crate::locale::Lang;
 use std::sync::LazyLock;
 
-use super::shop::{MAX_TITLE_CHARS, Product, product_post};
+use super::shop::{MAX_TITLE_CHARS, Product, discount, low_stock, product_post};
 use super::{BuiltinPost, unescape_html};
 use crate::converters::parser::{ParsedPost, Platform};
 use crate::utils::truncate_chars;
@@ -129,6 +130,23 @@ const LABEL_ORDER: &[&str] = &[
     "Klavye",
     "Garanti",
 ];
+/// English names of the detail labels; the code works with the Turkish ones up to the last step.
+const ENGLISH_LABELS: &[(&str, &str)] = &[
+    ("İşlemci", "Processor"),
+    ("Ekran kartı", "Graphics"),
+    ("Bellek", "Memory"),
+    ("Ekran", "Display"),
+    ("Depolama", "Storage"),
+    ("Ağırlık", "Weight"),
+    ("Klavye", "Keyboard"),
+    ("Garanti", "Warranty"),
+    ("Bağlantı", "Connectivity"),
+    ("Çözünürlük", "Resolution"),
+    ("Çıkış", "Output"),
+    ("Renk", "Color"),
+    ("Hacim", "Volume"),
+    ("Malzeme", "Material"),
+];
 /// Keys skipped among unlabelled table rows (identity, ranking, noise).
 const SPEC_SKIP: &[&str] = &[
     "asin",
@@ -155,7 +173,11 @@ const SPEC_SKIP: &[&str] = &[
     "form faktörü",
 ];
 
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     // No attempt to bypass the captcha: if the proxy gets a captcha page too, a clear error is
     // returned.
     let url = &parsed.original_url;
@@ -163,13 +185,14 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
         if is_captcha(markdown) {
             return Err(format!("Amazon asked for a robot check (captcha): {url}"));
         }
-        parse_product(markdown, url).ok_or_else(|| format!("Amazon product unreadable: {url}"))
+        parse_product(markdown, url, lang)
+            .ok_or_else(|| format!("Amazon product unreadable: {url}"))
     })
     .await?;
     Ok(product_post(Platform::Amazon, "Amazon", &product))
 }
 
-fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
+fn parse_product(markdown: &str, source_url: &str, lang: Lang) -> Option<Product> {
     let lines: Vec<&str> = markdown
         .lines()
         .map(str::trim)
@@ -225,6 +248,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         .collect();
 
     Some(Product {
+        lang,
         title: truncate_chars(&head, MAX_TITLE_CHARS),
         clean_url,
         store: "Amazon.com.tr".to_string(),
@@ -240,7 +264,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
             .filter(|deal| !deal.ends_with(':')),
         savings: price_line
             .and_then(|l| SAVINGS.captures(l))
-            .map(|c| format!("−%{}", &c[1])),
+            .map(|c| discount(&c[1], lang)),
         price_now,
         price_was,
         rating: after
@@ -264,7 +288,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
                     || l.starts_with("Şu anda mevcut değil")
                     || l.starts_with("Geçici olarak")
             })
-            .and_then(|l| availability(l)),
+            .and_then(|l| availability(l, lang)),
         seller: buy_box
             .iter()
             .position(|l| *l == "Gönderici / Satıcı" || *l == "Satıcı")
@@ -273,9 +297,9 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
             .filter(|s| !s.is_empty()),
         return_days: RETURNS.captures(markdown).map(|c| c[1].to_string()),
         image: image(buy_box, &full_title),
-        specs: specs(tail, &rows),
+        specs: specs(tail, &rows, lang),
         accent: AMAZON_ORANGE,
-        button_label: "Amazon'da aç",
+        button_label: lang.pick("Amazon'da aç", "Open on Amazon"),
     })
 }
 
@@ -323,7 +347,7 @@ fn image(buy_box: &[&str], title: &str) -> Option<String> {
 
 /// Labelled details: first the classifiable parts of the title, then short rows mapped from the
 /// table; each label once, in display order, at most [`MAX_SPECS`].
-fn specs(title_tail: Option<&str>, rows: &[(String, String)]) -> Vec<(String, String)> {
+fn specs(title_tail: Option<&str>, rows: &[(String, String)], lang: Lang) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |label: &str, value: String| {
         // The same value can come with two labels ("Önemli Özellik" / "Özellikleri"): keep one.
@@ -341,7 +365,7 @@ fn specs(title_tail: Option<&str>, rows: &[(String, String)]) -> Vec<(String, St
             && value.chars().count() <= MAX_SPEC_VALUE
             && !value.eq_ignore_ascii_case("Özel")
         {
-            push(label, pretty_value(label, value));
+            push(label, pretty_value(label, value, lang));
         }
     }
     for (key, value) in rows {
@@ -365,17 +389,27 @@ fn specs(title_tail: Option<&str>, rows: &[(String, String)]) -> Vec<(String, St
     };
     out.sort_by_key(|(label, _)| rank(label));
     out.truncate(MAX_SPECS);
+    if lang == Lang::En {
+        for (label, _) in &mut out {
+            if let Some((_, english)) = ENGLISH_LABELS.iter().find(|(tr, _)| tr == label) {
+                *label = (*english).to_string();
+            }
+        }
+    }
     out
 }
 
 /// "1.98 Kilogram" → "1,98 kg"; a lone number for the warranty, "2" → "2 yıl".
-fn pretty_value(label: &str, value: &str) -> String {
+fn pretty_value(label: &str, value: &str, lang: Lang) -> String {
     match label {
         "Ağırlık" => value
             .replace(" Kilogram", " kg")
             .replace(" Gram", " g")
-            .replace('.', ","),
-        "Garanti" if value.bytes().all(|b| b.is_ascii_digit()) => format!("{value} yıl"),
+            .replace(['.', ','], lang.pick(",", ".")),
+        "Garanti" if value.bytes().all(|b| b.is_ascii_digit()) => {
+            let years = if value == "1" { "year" } else { "years" };
+            lang.pick(format!("{value} yıl"), format!("{value} {years}"))
+        }
         // The table gives storage without a unit ("512"); a small number is TB.
         "Depolama" => match value.parse::<u32>() {
             Ok(n) if n <= 8 => format!("{n} TB"),
@@ -386,10 +420,19 @@ fn pretty_value(label: &str, value: &str) -> String {
     }
 }
 
-fn availability(line: &str) -> Option<String> {
+fn availability(line: &str, lang: Lang) -> Option<String> {
     let value = clean_text(line);
     if let Some(n) = LOW_STOCK.captures(&value) {
-        return Some(format!("Son {} adet", &n[1]));
+        return Some(low_stock(&n[1], lang));
+    }
+    if lang == Lang::En {
+        // The two sold-out sentences of the page ("Geçici olarak stokta yok").
+        if value.starts_with("Şu anda mevcut değil") {
+            return Some("Currently unavailable".to_string());
+        }
+        if value.starts_with("Geçici olarak") {
+            return Some("Temporarily out of stock".to_string());
+        }
     }
     // A plain "Stokta var" tells nothing on the card; only low stock / sold out is shown.
     let ordinary = value
@@ -500,7 +543,12 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
 "#;
 
     fn sample() -> Product {
-        parse_product(SAMPLE, "https://www.amazon.com.tr/dp/B0GHR4L88D?ref=spam").unwrap()
+        parse_product(
+            SAMPLE,
+            "https://www.amazon.com.tr/dp/B0GHR4L88D?ref=spam",
+            Lang::Tr,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -547,8 +595,39 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
     }
 
     #[test]
+    fn english_reader_gets_english_labels() {
+        let url = "https://www.amazon.com.tr/dp/B0GHR4L88D";
+        let p = parse_product(SAMPLE, url, Lang::En).unwrap();
+        assert_eq!(p.savings.as_deref(), Some("−12%"));
+        assert_eq!(p.availability.as_deref(), Some("Only 1 left"));
+        assert_eq!(p.button_label, "Open on Amazon");
+        assert_eq!(
+            p.specs,
+            [
+                ("Processor", "Intel Core I5-13420H"),
+                ("Graphics", "RTX4050 GDDR6 6GB"),
+                ("Memory", "16GB RAM DDR5"),
+                ("Display", "15.6 FHD 144Hz"),
+                ("Storage", "512GB SSD"),
+                ("Weight", "1.98 kg"),
+            ]
+            .map(|(l, v)| (l.to_string(), v.to_string()))
+        );
+        assert_eq!(pretty_value("Garanti", "2", Lang::En), "2 years");
+        assert_eq!(
+            availability("Şu anda mevcut değil.", Lang::En).as_deref(),
+            Some("Currently unavailable")
+        );
+        // Every label the code can write has an English name.
+        let written = TABLE_LABELS.iter().map(|(_, label)| label);
+        for label in written.chain(SPEC_CLASSES.iter().map(|(_, label)| label)) {
+            assert!(ENGLISH_LABELS.iter().any(|(tr, _)| tr == label), "{label}");
+        }
+    }
+
+    #[test]
     fn short_link_resolves_clean_url_from_page() {
-        let p = parse_product(SAMPLE, "https://amzn.eu/d/04JNI9Sx").unwrap();
+        let p = parse_product(SAMPLE, "https://amzn.eu/d/04JNI9Sx", Lang::Tr).unwrap();
         assert_eq!(p.clean_url, "https://www.amazon.com.tr/dp/B0GHR4L88D");
         assert_eq!(p.button_label, "Amazon'da aç");
     }
@@ -561,7 +640,7 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
             .replace("Yüzde 12 tasarruf ile ", "")
             .replace("NO\\_OF\\_", "")
             .replace(" Stokta sadece 1 adet kaldı.", "Stokta var");
-        let p = parse_product(&html, "https://www.amazon.com.tr/dp/B0GHR4L88D").unwrap();
+        let p = parse_product(&html, "https://www.amazon.com.tr/dp/B0GHR4L88D", Lang::Tr).unwrap();
         assert_eq!(p.price_now.as_deref(), Some("49.911,94 TL"));
         assert_eq!(
             (p.price_was, p.savings, p.deal, p.availability),
@@ -581,14 +660,14 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
                 "Önceki Fiyat: 56.999,00 TLÖnceki Fiyat: 56.999,00TL56.999,00TL",
                 "",
             );
-        let p = parse_product(&html, "https://www.amazon.com.tr/dp/B0GHR4L88D").unwrap();
+        let p = parse_product(&html, "https://www.amazon.com.tr/dp/B0GHR4L88D", Lang::Tr).unwrap();
         assert_eq!((p.price_now, p.price_was), (None, None));
     }
 
     #[test]
     fn other_images_are_not_taken_as_product_image() {
         let html = SAMPLE.replace("- ![MSI CYBORG", "- ![Başka ürün");
-        let p = parse_product(&html, "https://www.amazon.com.tr/dp/B0GHR4L88D").unwrap();
+        let p = parse_product(&html, "https://www.amazon.com.tr/dp/B0GHR4L88D", Lang::Tr).unwrap();
         assert_eq!(p.image, None);
     }
 
@@ -608,7 +687,7 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec();
-        let labels: Vec<String> = specs(None, &rows)
+        let labels: Vec<String> = specs(None, &rows, Lang::Tr)
             .into_iter()
             .map(|(l, v)| format!("{l}: {v}"))
             .collect();
@@ -636,7 +715,7 @@ title: Fashcolle Dynamic Black Masajlı Oyuncu Koltuğu : Amazon.com.tr: Ev ve Y
 ![Fashcolle Dynamic Black Masajlı Oyuncu Koltuğu](https://m.media-amazon.com/images/I/71CNvM0zR3L._AC_SY879_.jpg)
 # Dynamic Black Masajlı Oyuncu Koltuğu
 ";
-        let p = parse_product(md, "https://www.amazon.com.tr/dp/B0HHDWB1JY").unwrap();
+        let p = parse_product(md, "https://www.amazon.com.tr/dp/B0HHDWB1JY", Lang::Tr).unwrap();
         assert_eq!(p.title, "Dynamic Black Masajlı Oyuncu Koltuğu");
         assert_eq!(
             p.image.as_deref(),
@@ -660,14 +739,14 @@ title: Lenovo IdeaPad Slim 3 Intel Core 5 320 16GB 512GB SSD 15.3&quot; WUXGA Fr
 Önceki Fiyat: 39.999,00 TLÖnceki Fiyat: 39.999,00TL39.999,00TL [ ![](https://m.media-amazon.com/images/S/sash//GN8m.svg) ](#) 
 12 aya varan taksit seçenekleri [ Taksitler ](javascript:void%280%29) 
 "#;
-        let p = parse_product(md, "https://amzn.eu/d/x").unwrap();
+        let p = parse_product(md, "https://amzn.eu/d/x", Lang::Tr).unwrap();
         assert_eq!(p.clean_url, "https://www.amazon.com.tr/dp/B0HCYVGLS3");
         assert_eq!(p.brand.as_deref(), Some("Lenovo"));
         assert_eq!(p.rating.as_deref(), Some("5,0"));
         assert_eq!(p.reviews.as_deref(), Some("2"));
         assert_eq!(p.deal.as_deref(), Some("365 günün en düşük fiyatı"));
         let unnamed = md.replace("365 günün en düşük fiyatı NO", "Kalan süre: NO");
-        let p2 = parse_product(&unnamed, "https://amzn.eu/d/x").unwrap();
+        let p2 = parse_product(&unnamed, "https://amzn.eu/d/x", Lang::Tr).unwrap();
         assert_eq!(
             p2.deal, None,
             "a countdown label without a name must not count as a badge"
@@ -686,15 +765,17 @@ title: Lenovo IdeaPad Slim 3 Intel Core 5 320 16GB 512GB SSD 15.3&quot; WUXGA Fr
     fn captcha_page_is_recognized_and_product_page_is_not() {
         let captcha = "Markdown Content:\nKarakterleri girin\n[Devam](https://www.amazon.com.tr/errors/validateCaptcha?amzn=x)";
         assert!(is_captcha(captcha));
-        assert!(parse_product(captcha, "https://www.amazon.com.tr/dp/B0GHR4L88D").is_none());
+        assert!(
+            parse_product(captcha, "https://www.amazon.com.tr/dp/B0GHR4L88D", Lang::Tr).is_none()
+        );
         assert!(!is_captcha(SAMPLE));
     }
 
     #[test]
     fn short_link_to_another_store_is_refused() {
         let short = "https://amzn.to/abc";
-        assert!(parse_product(SAMPLE, short).is_some());
+        assert!(parse_product(SAMPLE, short, Lang::Tr).is_some());
         let american = SAMPLE.replace("mazon.com.tr", "mazon.com");
-        assert!(parse_product(&american, short).is_none());
+        assert!(parse_product(&american, short, Lang::Tr).is_none());
     }
 }

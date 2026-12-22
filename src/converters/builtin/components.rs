@@ -3,6 +3,8 @@
 
 use serde_json::{Value, json};
 
+use crate::locale::Lang;
+
 pub const ACTION_ROW: u64 = 1;
 pub const BUTTON: u64 = 2;
 pub const SECTION: u64 = 9;
@@ -34,7 +36,7 @@ pub fn row(components: Vec<Value>) -> Value {
     )
 }
 
-/// `emoji`: `{"name": ..., "id": ...}` ya da `null`.
+/// `emoji`: `{"name": ..., "id": ...}` or `null`.
 pub fn link_button(label: &str, url: &str, emoji: Option<Value>) -> Value {
     let mut button = json!({ "type": BUTTON, "style": STYLE_LINK, "label": label, "url": url });
     if let Some(emoji) = emoji {
@@ -43,7 +45,7 @@ pub fn link_button(label: &str, url: &str, emoji: Option<Value>) -> Value {
     button
 }
 
-/// Gray action button (page, "Devamını oku"); a click reaches the bot with its `custom_id`.
+/// Gray action button (page, "Read more"); a click reaches the bot with its `custom_id`.
 pub fn action_button(label: &str, custom_id: impl Into<String>, disabled: bool) -> Value {
     json!({ "type": BUTTON, "style": 2, "label": label, "custom_id": custom_id.into(), "disabled": disabled })
 }
@@ -116,11 +118,16 @@ pub fn split_preview(text: &str, chars: usize) -> Option<(&str, &str)> {
 
 /// Returns the text as a single text component if it fits, otherwise as head + "Devamını göster"
 /// section.
-pub fn expandable(body: String, chars: usize) -> Vec<Value> {
+pub fn expandable(body: String, chars: usize, lang: Lang) -> Vec<Value> {
     match split_preview(&body, chars) {
-        Some((head, tail)) => vec![text(head), collapsible("Devamını göster", vec![text(tail)])],
+        Some((head, tail)) => vec![text(head), collapsible(show_more(lang), vec![text(tail)])],
         None => vec![text(body)],
     }
+}
+
+/// Heading of the collapsible rest of a long text.
+pub fn show_more(lang: Lang) -> &'static str {
+    lang.pick("Devamını göster", "Show more")
 }
 
 /// `spacing`: 1 small, 2 large gap.
@@ -188,7 +195,7 @@ mod tests {
         );
         let (link_head, _) = split_preview(&link, 600).unwrap();
         assert!(!link_head.contains('['), "{link_head}");
-        let parts = expandable(text.clone(), 600);
+        let parts = expandable(text.clone(), 600, Lang::Tr);
         assert_eq!(parts[1]["type"], COLLAPSIBLE);
         assert_eq!(parts[1]["items"][0]["components"][0]["content"], tail);
     }

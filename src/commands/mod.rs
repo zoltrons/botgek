@@ -1,29 +1,31 @@
 //! Slash commands and message (right-click) commands.
 //!
+//! Commands have an English base name and a Turkish localization: Turkish clients see `/dönüştür`,
+//! all others `/convert`. Interactions always carry the base name.
+//!
 //! Discord **does not send the replied-to message** with a slash command: it has no
 //! `message_reference` (only message commands deliver their target in `resolved.messages`). "Reply
-//! to a message and type `/dönüştür`" is therefore not possible in the Discord API; the same
+//! to a message and type `/convert`" is therefore not possible in the Discord API; the same
 //! conversion is offered in two places instead:
 //!
-//! - `/dönüştür <link>`: takes the link directly as an argument (the `link` option is required, so
+//! - `/convert <link>`: takes the link directly as an argument (the `link` option is required, so
 //!   pasting works without typing `link:`).
-//! - **Right-click a message → Apps → Dönüştür**: converts the link in the target message.
+//! - **Right-click a message → Apps → Convert**: converts the link in the target message.
 //!
 //! Both use the same conversion engine and role filters and ignore the per-platform module switches
-//! of the WebUI (an explicit command always converts). X translation is on by default for commands;
-//! the target language comes from the WebUI setting.
+//! of the server (an explicit command always converts). X translation is on by default for commands;
+//! the target language comes from the server settings.
 //!
-//! Fun commands (`/uyum`, `/düello`, `/sayı-tahmini`, `/8top`) are in [`fun`], `/gif-yap` (X video
-//! to GIF) in [`gif`], Letterboxd following (`/letterboxd`) in [`letterboxd`] and Steam search
-//! (`/steam`) in [`steam`].
+//! Fun commands are in [`fun`], X video to GIF in [`gif`], Letterboxd following in [`letterboxd`],
+//! Steam search in [`steam`] and the settings screen (`/settings`) in [`settings`].
 
 pub mod fun;
 pub mod gif;
 pub mod hooks;
 pub mod letterboxd;
+pub mod settings;
 pub mod steam;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serenity::all::{
@@ -33,38 +35,78 @@ use serenity::all::{
     CreateInteractionResponseMessage, EditInteractionResponse, GuildId, Http, InstallationContext,
     Interaction, InteractionContext, MessageFlags, MessageId, Permissions,
 };
-use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::converters::builtin::{miniflux, pager, raw, spotify};
 use crate::converters::{self, CommandSource as Source, ConvertError};
-use crate::settings::AppSettings;
+use crate::locale::Lang;
+use crate::settings::SharedSettings;
 
 /// Name of the chat input command. Discord command names must be lowercase.
-pub const CONVERT_COMMAND: &str = "dönüştür";
+pub const CONVERT_COMMAND: &str = "convert";
 /// Name of the command shown when right-clicking a message.
-pub const CONVERT_MESSAGE_COMMAND: &str = "Dönüştür";
+pub const CONVERT_MESSAGE_COMMAND: &str = "Convert";
 /// Chat command option that carries the link.
 pub const LINK_OPTION: &str = "link";
 /// Chat command option that picks the X data source (FxTwitter by default).
-pub const SOURCE_OPTION: &str = "kaynak";
+pub const SOURCE_OPTION: &str = "source";
 /// [`SOURCE_OPTION`] value: the fallback X source (vxTwitter).
 const SOURCE_VX: &str = "vx";
 
 /// Message command with which a card is regenerated from its right-click menu.
-pub const REFRESH_COMMAND: &str = "Yenile";
+pub const REFRESH_COMMAND: &str = "Refresh";
 
 /// Message command with which the sharer or a moderator deletes a card.
-pub const DELETE_COMMAND: &str = "Sil";
+pub const DELETE_COMMAND: &str = "Delete";
+
+const HELP_COMMAND: &str = "help";
 
 /// Short usage text shown when there is no link.
-pub const USAGE: &str = "Bir bağlantı ver: `/dönüştür https://x.com/kullanici/status/123`\n\
-Bir mesajı dönüştürmek için: sağ tık → **Apps → Dönüştür**. \
-(Discord, slash komutlarına yanıtlanan mesajı eklemez; bu yüzden mesaj komutu kullanılır.)\n\
-X kartında medya (ör. GIF) bozuksa: `/dönüştür https://... kaynak:vxTwitter (yedek)`.";
+fn usage(lang: Lang) -> &'static str {
+    lang.pick(
+        "Bir bağlantı ver: `/dönüştür https://x.com/kullanici/status/123`\n\
+         Bir mesajı dönüştürmek için: sağ tık → **Uygulamalar → Dönüştür**. \
+         (Discord, slash komutlarına yanıtlanan mesajı eklemez; bu yüzden mesaj komutu kullanılır.)\n\
+         X kartında medya (ör. GIF) bozuksa: `/dönüştür https://... kaynak:vxTwitter (yedek)`.",
+        "Give a link: `/convert https://x.com/user/status/123`\n\
+         To convert a message: right-click → **Apps → Convert**. \
+         (Discord does not attach the replied-to message to slash commands, so a message command is used.)\n\
+         If media (e.g. a GIF) is broken on an X card: `/convert https://... source:vxTwitter (fallback)`.",
+    )
+}
+
+fn help(lang: Lang) -> &'static str {
+    lang.pick(
+        "## Botgek\n\
+         X, Instagram, Reddit, TikTok, Bluesky, YouTube, Steam ve diğer sitelerin bağlantılarını karta dönüştürür.\n\
+         - Bir kanala bağlantı gönder, kart kendiliğinden gelir. Bağlantıyı `||` arasına alırsan kart gizli olur.\n\
+         - `/dönüştür` ya da sağ tık → **Uygulamalar → Dönüştür**: tek bir bağlantıyı dönüştürür.\n\
+         - Kartına sağ tık → **Uygulamalar → Yenile / Sil**: kartı günceller ya da siler.\n\
+         - `/ayarlar`: modüller, çeviri, roller ve mesaj ayarları (yalnızca yöneticiler).\n\
+         -# Kartların, Discord uygulamanın dilinde gelir. Bot bu dili sen bir komut ya da düğme kullanınca öğrenir. Artık biliyor.",
+        "## Botgek\n\
+         Turns links from X, Instagram, Reddit, TikTok, Bluesky, YouTube, Steam and other sites into cards.\n\
+         - Post a link in a channel and the card appears by itself. Put the link between `||` to hide the card.\n\
+         - `/convert` or right-click → **Apps → Convert**: converts a single link.\n\
+         - Right-click your card → **Apps → Refresh / Delete**: updates or removes it.\n\
+         - `/settings`: modules, translation, roles and message settings (administrators only).\n\
+         -# Your cards use the language of your Discord app. The bot learns it when you use a command or button. It knows now.",
+    )
+}
 
 static COMMANDS_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+fn all_definitions() -> Vec<CreateCommand> {
+    definitions()
+        .into_iter()
+        .chain(fun::definitions())
+        .chain(gif::definitions())
+        .chain(letterboxd::definitions())
+        .chain(steam::definitions())
+        .chain(settings::definitions())
+        .collect()
+}
 
 /// Registers the global commands (visible everywhere, DMs included).
 ///
@@ -78,13 +120,7 @@ pub async fn register(http: impl AsRef<Http>, dev_guild: Option<GuildId>) {
     // A temporary network error must not leave the commands missing for the whole process lifetime:
     // three quick attempts. A permanent error resets the flag (the next ready tries again).
     for attempt in 0..3 {
-        let commands = definitions()
-            .into_iter()
-            .chain(fun::definitions())
-            .chain(gif::definitions())
-            .chain(letterboxd::definitions())
-            .chain(steam::definitions())
-            .collect();
+        let commands = all_definitions();
         let registered = match dev_guild {
             Some(guild) => guild.set_commands(http.as_ref(), commands).await,
             None => Command::set_global_commands(http.as_ref(), commands).await,
@@ -136,13 +172,16 @@ pub async fn register(http: impl AsRef<Http>, dev_guild: Option<GuildId>) {
 fn definitions() -> Vec<CreateCommand> {
     vec![
         everywhere(CreateCommand::new(CONVERT_COMMAND))
-            .description("Bir sosyal medya bağlantısını dönüştürür (X, Instagram, Reddit, TikTok, Bluesky ve daha fazlası).")
+            .name_localized("tr", "dönüştür")
+            .description("Converts a social media link (X, Instagram, Reddit, TikTok, Bluesky and more).")
+            .description_localized("tr", "Bir sosyal medya bağlantısını dönüştürür (X, Instagram, Reddit, TikTok, Bluesky ve daha fazlası).")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     LINK_OPTION,
-                    "Dönüştürülecek bağlantı",
+                    "The link to convert",
                 )
+                .description_localized("tr", "Dönüştürülecek bağlantı")
                 // Discord's client selects a required option automatically after `/dönüştür`, so a
                 // link can be pasted without typing `link:`. An optional one would have to be
                 // selected by hand first.
@@ -153,28 +192,48 @@ fn definitions() -> Vec<CreateCommand> {
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     SOURCE_OPTION,
+                    "Data source of an X post (vxTwitter if FxTwitter breaks the media)",
+                )
+                .name_localized("tr", "kaynak")
+                .description_localized(
+                    "tr",
                     "X gönderisinin veri kaynağı (FxTwitter medyayı bozarsa vxTwitter)",
                 )
                 .required(false)
-                .add_string_choice("FxTwitter (varsayılan)", "fx")
-                .add_string_choice("vxTwitter (yedek)", SOURCE_VX),
+                .add_string_choice_localized(
+                    "FxTwitter (default)",
+                    "fx",
+                    [("tr", "FxTwitter (varsayılan)")],
+                )
+                .add_string_choice_localized(
+                    "vxTwitter (fallback)",
+                    SOURCE_VX,
+                    [("tr", "vxTwitter (yedek)")],
+                ),
             ),
         // The message command must appear in the right-click → Apps menu in DMs/group DMs too: with
         // user install the target message arrives in `resolved.messages`. GUILD alone removed it
         // from that menu.
         everywhere(CreateCommand::new(CONVERT_MESSAGE_COMMAND))
             .kind(CommandType::Message)
+            .name_localized("tr", "Dönüştür")
             // Discord expects an empty description for USER/MESSAGE commands.
             .description(""),
         // Visible to everyone; the sharer or `OWNER_ID` can run it (see `refresh_card`).
         everywhere(CreateCommand::new(REFRESH_COMMAND))
             .kind(CommandType::Message)
+            .name_localized("tr", "Yenile")
             .description(""),
         // Visible to everyone; the sharer or a member with Manage Messages can delete (see
         // `delete_card`).
         everywhere(CreateCommand::new(DELETE_COMMAND))
             .kind(CommandType::Message)
+            .name_localized("tr", "Sil")
             .description(""),
+        everywhere(CreateCommand::new(HELP_COMMAND))
+            .name_localized("tr", "yardım")
+            .description("What Botgek does and how to use it.")
+            .description_localized("tr", "Botgek ne yapar, nasıl kullanılır?"),
     ]
 }
 
@@ -198,7 +257,7 @@ pub async fn handle(
     interaction: Interaction,
     http_client: reqwest::Client,
     config: Config,
-    app_settings: Arc<RwLock<AppSettings>>,
+    app_settings: SharedSettings,
 ) {
     // Autocomplete fires on every keystroke: it skips hooks and logs and is answered right away.
     if let Interaction::Autocomplete(autocomplete) = &interaction {
@@ -217,6 +276,10 @@ pub async fn handle(
         let ctx = ctx.clone();
         let interaction = interaction.clone();
         tokio::spawn(async move {
+            // First, so that the card of this very command already uses the language.
+            if let Some((user, locale)) = hooks::user_locale(&interaction) {
+                crate::locale::remember(user, locale).await;
+            }
             dispatch(&ctx, &interaction, &http_client, &config, &app_settings).await;
         })
     };
@@ -238,7 +301,7 @@ async fn dispatch(
     interaction: &Interaction,
     http_client: &reqwest::Client,
     config: &Config,
-    app_settings: &Arc<RwLock<AppSettings>>,
+    app_settings: &SharedSettings,
 ) {
     let command = match interaction {
         Interaction::Command(command) if fun::is_fun_command(command) => {
@@ -252,6 +315,20 @@ async fn dispatch(
         }
         Interaction::Command(command) if steam::is_steam_command(command) => {
             return steam::handle(ctx, command, http_client, config, app_settings).await;
+        }
+        Interaction::Command(command) if settings::is_settings_command(command) => {
+            return settings::handle_command(ctx, command, app_settings).await;
+        }
+        Interaction::Command(command) if command.data.name == HELP_COMMAND => {
+            return reply_ephemeral(ctx, command, help(Lang::from_locale(&command.locale))).await;
+        }
+        Interaction::Component(component)
+            if component
+                .data
+                .custom_id
+                .starts_with(settings::CUSTOM_ID_PREFIX) =>
+        {
+            return settings::handle_component(ctx, component, app_settings).await;
         }
         Interaction::Component(component)
             if component.data.custom_id.starts_with(fun::CUSTOM_ID_PREFIX) =>
@@ -302,9 +379,10 @@ async fn dispatch(
     // 1. Target content: `link` for the chat command, the target message's text for the message
     //    command.
     let Some(source) = source(&command.data) else {
+        let lang = Lang::from_locale(&command.locale);
         let content = match command.data.kind {
-            CommandType::ChatInput => USAGE,
-            _ => ConvertError::Unsupported.message(),
+            CommandType::ChatInput => usage(lang),
+            _ => ConvertError::Unsupported.message(lang),
         };
         reply_ephemeral(ctx, command, content).await;
         return;
@@ -321,7 +399,7 @@ async fn convert_for_command(
     source: &Source,
     http_client: &reqwest::Client,
     config: &Config,
-    app_settings: &Arc<RwLock<AppSettings>>,
+    app_settings: &SharedSettings,
 ) {
     // 2. Deferred **before** the conversion to stay within the three-second interaction window. If
     //    the bot is not
@@ -342,13 +420,15 @@ async fn convert_for_command(
     }
 
     // 3. Channel/thread-scoped settings (same resolution as the automatic message flow).
-    let parent_id =
-        crate::handler::discord_thread_parent(ctx, command.guild_id, command.channel_id).await;
-    let mut settings = app_settings.read().await.get_message_settings(
+    let lang = Lang::from_locale(&command.locale);
+    let mut settings = crate::locale::resolve(
+        ctx,
+        app_settings,
         command.guild_id,
         command.channel_id,
-        parent_id,
-    );
+        Some(command.user.id),
+    )
+    .await;
     settings.engine.x_alternative_source = source.alternative_x_source;
 
     // If the bot is not a channel member (DM/group DM, user install in a server without the bot)
@@ -382,11 +462,14 @@ async fn convert_for_command(
     }
 
     let content = match result {
-        Ok((platform, _)) => format!(
-            "✅ {} bağlantısı karta dönüştürüldü.",
-            platform.display_name()
-        ),
-        Err(err) => err.message().to_string(),
+        Ok((platform, _)) => {
+            let name = platform.display_name();
+            lang.pick(
+                format!("✅ {name} bağlantısı karta dönüştürüldü."),
+                format!("✅ The {name} link was turned into a card."),
+            )
+        }
+        Err(err) => err.message(lang).to_string(),
     };
 
     if let Err(err) = command
@@ -511,7 +594,7 @@ async fn edit_card_component(
     component: &ComponentInteraction,
     client: &reqwest::Client,
     config: &Config,
-    app_settings: &Arc<RwLock<AppSettings>>,
+    app_settings: &SharedSettings,
 ) {
     let custom_id = &component.data.custom_id;
     let reading = custom_id.starts_with(pager::TEXT_CUSTOM_ID_PREFIX);
@@ -535,15 +618,23 @@ async fn edit_card_component(
     }
 
     let application_id = component.application_id.get();
+    let lang = Lang::from_locale(&component.locale);
+    // Hidden text is for the clicking user; a public card keeps the language of its sharer.
     let engine = async || {
-        let parent_id =
-            crate::handler::discord_thread_parent(ctx, component.guild_id, component.channel_id)
-                .await;
-        app_settings
-            .read()
-            .await
-            .get_message_settings(component.guild_id, component.channel_id, parent_id)
-            .engine
+        let reader = if reading {
+            Some(component.user.id)
+        } else {
+            converters::builtin::original_author(component.message.id).await
+        };
+        crate::locale::resolve(
+            ctx,
+            app_settings,
+            component.guild_id,
+            component.channel_id,
+            reader,
+        )
+        .await
+        .engine
     };
     let result = async {
         if reading {
@@ -566,11 +657,11 @@ async fn edit_card_component(
             .cloned()
             .ok_or("the message has no components")?;
         if custom_id.starts_with(miniflux::CUSTOM_ID_PREFIX) {
-            miniflux::toggle(custom_id, &mut components).await?;
+            miniflux::toggle(custom_id, &mut components, engine().await.lang).await?;
         } else if custom_id.starts_with(pager::CUSTOM_ID_PREFIX) {
             pager::turn_page(client, config, &engine().await, custom_id, &mut components).await?;
         } else {
-            spotify::turn_page(client, custom_id, &mut components).await?;
+            spotify::turn_page(client, custom_id, &mut components, engine().await.lang).await?;
         }
         let payload = serde_json::json!({
             "components": components,
@@ -585,7 +676,10 @@ async fn edit_card_component(
     if let Err(err) = result {
         warn!(interaction = %component.id, "card component could not be replaced: {err}");
         if opening {
-            let notice = "Metin açılamadı, biraz sonra tekrar dene.";
+            let notice = lang.pick(
+                "Metin açılamadı, biraz sonra tekrar dene.",
+                "The text could not be opened. Try again in a moment.",
+            );
             // The deferred response must not stay at "thinking…": the error is written into it.
             let body = serde_json::json!({ "content": notice });
             let _ = raw::edit_interaction_response(
@@ -597,7 +691,10 @@ async fn edit_card_component(
             )
             .await;
         } else {
-            let notice = "Kart güncellenemedi, biraz sonra tekrar dene.";
+            let notice = lang.pick(
+                "Kart güncellenemedi, biraz sonra tekrar dene.",
+                "The card could not be updated. Try again in a moment.",
+            );
             let body = serde_json::json!({ "content": notice, "flags": 64 });
             let _ = ctx
                 .http
@@ -614,19 +711,22 @@ async fn refresh_card(
     command: &CommandInteraction,
     client: &reqwest::Client,
     config: &Config,
-    app_settings: &Arc<RwLock<AppSettings>>,
+    app_settings: &SharedSettings,
 ) {
+    let lang = Lang::from_locale(&command.locale);
     let Some(message_id) = command.data.target_id.map(|id| MessageId::new(id.get())) else {
         return;
     };
     // The owner can refresh any card, others only those they shared (same record as Sil).
-    if config.owner_id != Some(command.user.id)
-        && converters::builtin::original_author(message_id).await != Some(command.user.id)
-    {
+    let sharer = converters::builtin::original_author(message_id).await;
+    if config.owner_id != Some(command.user.id) && sharer != Some(command.user.id) {
         reply_ephemeral(
             ctx,
             command,
-            "Bu kartı yalnızca paylaşan kişi ya da bot sahibi yenileyebilir.",
+            lang.pick(
+                "Bu kartı yalnızca paylaşan kişi ya da bot sahibi yenileyebilir.",
+                "Only the person who shared this card or the bot owner can refresh it.",
+            ),
         )
         .await;
         return;
@@ -634,7 +734,7 @@ async fn refresh_card(
     // A refresh skips the cache and downloads the media again: it uses the same slots as
     // `/dönüştür`.
     let Ok(_slot) = converters::INTERACTION_SLOTS.try_acquire() else {
-        reply_ephemeral(ctx, command, converters::ConvertError::Busy.message()).await;
+        reply_ephemeral(ctx, command, converters::ConvertError::Busy.message(lang)).await;
         return;
     };
     let (guild_id, channel_id) = (command.guild_id, command.channel_id);
@@ -653,12 +753,10 @@ async fn refresh_card(
             1,
         )
         .await
-        .map_err(|err| format!("Mesaj okunamadı (bot bu kanalda mı?): {err}"))?;
-        let parent_id = crate::handler::discord_thread_parent(ctx, guild_id, channel_id).await;
-        let settings = app_settings
-            .read()
-            .await
-            .get_message_settings(guild_id, channel_id, parent_id);
+        .map_err(|err| converters::builtin::RefreshError::Unreadable(err.to_string()))?;
+        // The card keeps the language of its sharer.
+        let settings =
+            crate::locale::resolve(ctx, app_settings, guild_id, channel_id, sharer).await;
         converters::builtin::regenerate(ctx, client, config, &settings.engine, guild_id, &card)
             .await
     }
@@ -666,16 +764,28 @@ async fn refresh_card(
 
     let content = match result {
         Ok((platform, false)) => {
-            format!("✅ {} kartı yeniden oluşturuldu.", platform.display_name())
+            let name = platform.display_name();
+            lang.pick(
+                format!("✅ {name} kartı yeniden oluşturuldu."),
+                format!("✅ The {name} card was refreshed."),
+            )
         }
-        Ok((platform, true)) => format!(
-            "✅ {} kartı yeniden oluşturuldu. Eski webhook artık olmadığı için kart aynı \
-             gönderenle yeniden gönderildi, eskisi silindi.",
-            platform.display_name()
-        ),
+        Ok((platform, true)) => {
+            let name = platform.display_name();
+            lang.pick(
+                format!(
+                    "✅ {name} kartı yeniden oluşturuldu. Eski webhook artık olmadığı için kart aynı \
+                     gönderenle yeniden gönderildi, eskisi silindi."
+                ),
+                format!(
+                    "✅ The {name} card was refreshed. Its old webhook no longer exists, so the card \
+                     was sent again with the same sender and the old one was deleted."
+                ),
+            )
+        }
         Err(err) => {
-            warn!(message = %message_id, "Kart yeniden oluşturulamadı: {err}");
-            format!("❌ {err}")
+            warn!(message = %message_id, "Card could not be refreshed: {err:?}");
+            format!("❌ {}", err.message(lang))
         }
     };
     if let Err(err) = command
@@ -690,6 +800,7 @@ async fn refresh_card(
 /// channel deletes the card. A bot message without a record (an AI reply) can be deleted only by a
 /// moderator; messages of others are left alone.
 async fn delete_card(ctx: &Context, command: &CommandInteraction) {
+    let lang = Lang::from_locale(&command.locale);
     let Some(message_id) = command.data.target_id.map(|id| MessageId::new(id.get())) else {
         return;
     };
@@ -705,7 +816,15 @@ async fn delete_card(ctx: &Context, command: &CommandInteraction) {
         .get(&message_id)
         .is_some_and(|msg| msg.author.id == bot_id);
     if recorded_author.is_none() && !is_bot_message {
-        reply_ephemeral(ctx, command, "Yalnızca botun kartları silinebilir.").await;
+        reply_ephemeral(
+            ctx,
+            command,
+            lang.pick(
+                "Yalnızca botun kartları silinebilir.",
+                "Only cards of the bot can be deleted.",
+            ),
+        )
+        .await;
         return;
     }
 
@@ -728,7 +847,10 @@ async fn delete_card(ctx: &Context, command: &CommandInteraction) {
         reply_ephemeral(
             ctx,
             command,
-            "Bu kartı yalnızca paylaşan kişi ya da Mesajları Yönet izni olan biri silebilir.",
+            lang.pick(
+                "Bu kartı yalnızca paylaşan kişi ya da Mesajları Yönet izni olan biri silebilir.",
+                "Only the person who shared this card or someone with Manage Messages can delete it.",
+            ),
         )
         .await;
         return;
@@ -750,11 +872,14 @@ async fn delete_card(ctx: &Context, command: &CommandInteraction) {
         Ok(()) => {
             // The card is gone: drop its record too.
             converters::builtin::forget_author(message_id).await;
-            "🗑️ Kart silindi."
+            lang.pick("🗑️ Kart silindi.", "🗑️ Card deleted.")
         }
         Err(err) => {
             error!(message = %message_id, "Card could not be deleted: {err:?}");
-            "❌ Kart silinemedi (bot bu kanalda mı, Mesajları Yönet izni var mı?)."
+            lang.pick(
+                "❌ Kart silinemedi (bot bu kanalda mı, Mesajları Yönet izni var mı?).",
+                "❌ The card could not be deleted (is the bot in this channel, does it have Manage Messages?).",
+            )
         }
     };
     if let Err(err) = command
@@ -821,7 +946,7 @@ mod tests {
         assert!(CONVERT_MESSAGE_COMMAND.len() <= 32);
 
         let definitions = definitions();
-        assert_eq!(definitions.len(), 4);
+        assert_eq!(definitions.len(), 5);
         assert!(REFRESH_COMMAND.len() <= 32);
         assert!(DELETE_COMMAND.len() <= 32);
     }
@@ -958,9 +1083,69 @@ mod tests {
         assert_eq!(message["integration_types"], serde_json::json!([0, 1]));
     }
 
+    /// Limits from Discord's application command reference; one bad definition makes Discord reject
+    /// the registration of all commands.
+    #[test]
+    fn all_definitions_respect_discord_limits() {
+        fn check(value: &serde_json::Value, slash: bool) {
+            let (name, tr) = (&value["name"], &value["name_localizations"]["tr"]);
+            for name in [name, tr].into_iter().filter_map(serde_json::Value::as_str) {
+                assert!((1..=32).contains(&name.chars().count()), "{name}");
+                if slash {
+                    assert_eq!(name, name.to_lowercase());
+                    assert!(
+                        name.chars()
+                            .all(|c| c.is_alphanumeric() || "-_".contains(c))
+                    );
+                }
+            }
+            let descriptions = [
+                &value["description"],
+                &value["description_localizations"]["tr"],
+            ];
+            for text in descriptions
+                .into_iter()
+                .filter_map(serde_json::Value::as_str)
+            {
+                assert!(text.chars().count() <= 100, "{text}");
+            }
+            let options = value["options"].as_array().map_or(&[][..], Vec::as_slice);
+            let mut names: Vec<_> = options
+                .iter()
+                .map(|option| option["name"].as_str())
+                .collect();
+            names.extend(
+                options
+                    .iter()
+                    .filter_map(|option| option["name_localizations"]["tr"].as_str())
+                    .map(Some),
+            );
+            let total = names.len();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), total, "option names clash in {name}");
+            for option in options {
+                check(option, true);
+            }
+        }
+        let commands = serde_json::to_value(all_definitions()).unwrap();
+        let commands = commands.as_array().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for command in commands {
+            let kind = command["type"].as_u64().unwrap_or(1);
+            check(command, kind == 1);
+            assert!(command.to_string().chars().count() < 8000);
+            assert!(seen.insert((kind, command["name"].to_string())));
+            if let Some(tr) = command["name_localizations"]["tr"].as_str() {
+                assert!(seen.insert((kind, format!("{tr:?}"))), "{tr}");
+            }
+        }
+    }
+
     #[test]
     fn usage_mentions_both_entry_points() {
-        assert!(USAGE.contains("/dönüştür"));
-        assert!(USAGE.contains("Apps"));
+        assert!(usage(Lang::Tr).contains("/dönüştür"));
+        assert!(usage(Lang::Tr).contains("Uygulamalar"));
+        assert!(usage(Lang::En).contains("/convert") && usage(Lang::En).contains("Apps"));
     }
 }

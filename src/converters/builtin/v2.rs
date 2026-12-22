@@ -35,6 +35,7 @@ use super::pager;
 use super::render::{RenderOptions, ResolvedMedia, escape_markdown, format_count};
 use super::{BuiltinPost, Impersonation};
 use crate::converters::parser::Platform;
+use crate::locale::Lang;
 use crate::settings::EmojiSettings;
 use crate::utils::truncate_chars;
 
@@ -454,7 +455,7 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
 fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     let mut children: Vec<Value> = Vec::new();
     let hidden = hidden(card);
-    children.extend(reply_context(card.post, hidden));
+    children.extend(reply_context(card.post, hidden, card.options.lang));
     let mut header = header_line(card.post, card.emojis);
     if let Some(created_at) = time_beside_author(card) {
         header.push_str(&format!(" · <t:{created_at}:R>"));
@@ -525,7 +526,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         let used = card.user_comment.map_or(0, |c| c.trim().chars().count())
             + total_text_chars(&[], &children)
             + body.iter().map(|part| part.chars().count()).sum::<usize>();
-        let (shown, after) = reddit_body_parts(card.post, used, hidden);
+        let (shown, after) = reddit_body_parts(card.post, used, hidden, card.options.lang);
         body.insert(body_index, shown);
         after_body = after;
     }
@@ -725,7 +726,7 @@ const QUOTE_LINES: usize = 6;
 /// parent's text (Bluesky), its first few lines follow in small print; a hidden card omits them.
 /// For the author's own thread it reads `╭ Thread'in devamı`; the position also appears in the
 /// footer as `🧵 2/4` (see [`meta_line`]).
-fn reply_context(post: &BuiltinPost, hidden: bool) -> Vec<Value> {
+fn reply_context(post: &BuiltinPost, hidden: bool, lang: Lang) -> Vec<Value> {
     let Some(parent) = post.reply_to.as_deref() else {
         return Vec::new();
     };
@@ -733,7 +734,10 @@ fn reply_context(post: &BuiltinPost, hidden: bool) -> Vec<Value> {
     let handle = parent.author.handle.trim();
     let same = !handle.is_empty() && handle.eq_ignore_ascii_case(post.author.handle.trim());
     let mut lines = vec![if same {
-        format!("-# ╭ Thread'in devamı · [önceki gönderi]({url})")
+        lang.pick(
+            format!("-# ╭ Thread'in devamı · [önceki gönderi]({url})"),
+            format!("-# ╭ Continues a thread · [previous post]({url})"),
+        )
     } else {
         let name = parent.author.name.trim();
         let who = match (
@@ -744,7 +748,10 @@ fn reply_context(post: &BuiltinPost, hidden: bool) -> Vec<Value> {
             (_, true) => format!("**{}**", escape_markdown(name)),
             (false, false) => format!("**{}** @{}", escape_markdown(name), escape_markdown(handle)),
         };
-        format!("-# ╭ [Yanıtlanan]({url}): {who}")
+        format!(
+            "-# ╭ [{}]({url}): {who}",
+            lang.pick("Yanıtlanan", "In reply to")
+        )
     }];
 
     if !hidden {
@@ -812,7 +819,12 @@ fn escape_block_markers(text: &str) -> String {
 /// On an open card the rest sits in a collapsed section, so the card stays short while the whole
 /// text budget is used. A body that exceeds even the budget gets a "Devamını oku" button at the end
 /// of the section. A hidden card has no section.
-fn reddit_body_parts(post: &BuiltinPost, used: usize, hidden: bool) -> (String, Option<Value>) {
+fn reddit_body_parts(
+    post: &BuiltinPost,
+    used: usize,
+    hidden: bool,
+    lang: Lang,
+) -> (String, Option<Value>) {
     let text_body = post.text.trim();
     let budget = CUMULATIVE_TEXT_LIMIT.saturating_sub(used + REDDIT_FOOTER_RESERVE);
     let limit = if hidden {
@@ -823,15 +835,15 @@ fn reddit_body_parts(post: &BuiltinPost, used: usize, hidden: bool) -> (String, 
     .max(REDDIT_BODY_MIN);
     let mut read_more = None;
     if text_body.chars().count() > limit {
-        read_more = pager::read_more_row(post, hidden);
+        read_more = pager::read_more_row(post, hidden, lang);
     }
     let link = read_more.is_none().then_some(post.url.as_str());
-    let shown = clamp_body(text_body, limit, link);
+    let shown = clamp_body(text_body, limit, link, lang);
     match components::split_preview(&shown, REDDIT_PREVIEW_CHARS).filter(|_| !hidden) {
         Some((head, tail)) => {
             let mut inside = vec![text(tail)];
             inside.extend(read_more);
-            let more = components::collapsible("Devamını göster", inside);
+            let more = components::collapsible(components::show_more(lang), inside);
             (head.to_string(), Some(more))
         }
         None => (shown, read_more),
@@ -843,7 +855,7 @@ const REDDIT_PREVIEW_CHARS: usize = 600;
 
 /// Shortens a long body, at a paragraph end when possible. The rest is read in Discord with the
 /// button below the card; if no button can be built, a `Devamını oku` link (`url`) is appended.
-fn clamp_body(text: &str, max: usize, url: Option<&str>) -> String {
+fn clamp_body(text: &str, max: usize, url: Option<&str>, lang: Lang) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -855,7 +867,10 @@ fn clamp_body(text: &str, max: usize, url: Option<&str>) -> String {
     let ellipsis = if cut.ends_with('…') { "" } else { "…" };
     match url {
         // Stays inline: a `-#` line would not work inside a spoiler (`||…||`).
-        Some(url) => format!("{cut}{ellipsis} [Devamını oku]({url})"),
+        Some(url) => format!(
+            "{cut}{ellipsis} [{}]({url})",
+            lang.pick("Devamını oku", "Read more")
+        ),
         None => format!("{cut}{ellipsis}"),
     }
 }
@@ -1407,7 +1422,10 @@ fn meta_line(card: &V2Card<'_>) -> String {
     if let Some(translation) = &post.translation {
         parts.push(format!(
             "`{}`",
-            super::translate::translated_from_note(translation.source.as_deref())
+            super::translate::translated_from_note(
+                translation.source.as_deref(),
+                card.options.lang
+            )
         ));
     }
 
@@ -1419,7 +1437,10 @@ fn meta_line(card: &V2Card<'_>) -> String {
     // at the end of the last line as plain `@user`. `allowed_mentions` keeps it from pinging (see
     // `card_allowed_mentions`).
     if let Some(sender) = card.sender {
-        parts.push(format!("Gönderen: <@{sender}>"));
+        parts.push(format!(
+            "{}: <@{sender}>",
+            card.options.lang.pick("Gönderen", "Shared by")
+        ));
     }
 
     // No separate "open video" link for a video that could not be downloaded: it already plays in
@@ -3739,7 +3760,7 @@ mod tests {
         let article = format!("{}\n\n{}", "start ".repeat(150), "devam ".repeat(450));
         post.custom_card = Some(crate::converters::builtin::CustomCard {
             embed: None,
-            components: components::expandable(article, 600),
+            components: components::expandable(article, 600, Lang::Tr),
             accent_color: None,
             video_components: None,
             buttons: Vec::new(),

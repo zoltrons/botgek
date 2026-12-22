@@ -1,12 +1,11 @@
-//! `/steam oyun:<name>`: searches the Steam store and sends the game's card. The option
+//! `/steam game:<name>`: searches the Steam store and sends the game's card. The option
 //! autocompletes with store results while typing; a picked suggestion arrives as `app:{id}`. Text
 //! typed without picking one is searched and the first result used; a pasted Steam link opens that
-//! game directly. The card takes the same path as `/dönüştür`.
+//! game directly. The card takes the same path as `/convert`.
 //!
-//! `/steamtop` and `/steamoyuncu oyun:<name>`: player count cards ([`steam_players`]).
+//! `/steamtop` and `/steamplayers game:<name>`: player count cards ([`steam_players`]).
 
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -14,7 +13,6 @@ use serenity::all::{
     CommandInteraction, CommandOptionType, CommandType, Context, CreateAutocompleteResponse,
     CreateCommand, CreateCommandOption, CreateInteractionResponse,
 };
-use tokio::sync::RwLock;
 use tracing::{debug, error, warn};
 
 use super::{convert_for_command, everywhere, reply_ephemeral, string_option};
@@ -22,12 +20,13 @@ use crate::config::Config;
 use crate::converters::builtin::steam::{self, SearchHit};
 use crate::converters::builtin::steam_players;
 use crate::converters::parser::{Platform, parse_message};
-use crate::settings::AppSettings;
+use crate::locale::Lang;
+use crate::settings::SharedSettings;
 
 pub const STEAM_COMMAND: &str = "steam";
 const TOP_COMMAND: &str = "steamtop";
-const PLAYERS_COMMAND: &str = "steamoyuncu";
-const GAME_OPTION: &str = "oyun";
+const PLAYERS_COMMAND: &str = "steamplayers";
+const GAME_OPTION: &str = "game";
 /// Value of an autocomplete suggestion: `app:1145360`.
 const APP_PREFIX: &str = "app:";
 /// Discord shows at most 25 suggestions; the store search returns ~10 anyway.
@@ -38,12 +37,25 @@ const SEARCH_BUDGET: Duration = Duration::from_millis(2_200);
 pub fn definitions() -> Vec<CreateCommand> {
     vec![
         everywhere(CreateCommand::new(STEAM_COMMAND))
-            .description("Steam'de oyun arar: fiyat, indirim ve gördüğü en düşük fiyat.")
+            .description("Searches Steam for a game: price, discount and lowest price so far.")
+            .description_localized(
+                "tr",
+                "Steam'de oyun arar: fiyat, indirim ve gördüğü en düşük fiyat.",
+            )
             .add_option(game_option()),
         everywhere(CreateCommand::new(TOP_COMMAND))
-            .description("Steam'de şu an en çok oynanan 10 oyun ve 24 saatlik zirveleri."),
+            .description("The 10 most played games on Steam right now, with their 24-hour peaks.")
+            .description_localized(
+                "tr",
+                "Steam'de şu an en çok oynanan 10 oyun ve 24 saatlik zirveleri.",
+            ),
         everywhere(CreateCommand::new(PLAYERS_COMMAND))
-            .description("Bir oyunun anlık oyuncu sayısı, 24 saatlik ve tüm zamanların zirvesi.")
+            .name_localized("tr", "steamoyuncu")
+            .description("Current players of a game, with its 24-hour and all-time peaks.")
+            .description_localized(
+                "tr",
+                "Bir oyunun anlık oyuncu sayısı, 24 saatlik ve tüm zamanların zirvesi.",
+            )
             .add_option(game_option()),
     ]
 }
@@ -52,6 +64,11 @@ fn game_option() -> CreateCommandOption {
     CreateCommandOption::new(
         CommandOptionType::String,
         GAME_OPTION,
+        "Name of the game (suggestions appear as you type) or a Steam link",
+    )
+    .name_localized("tr", "oyun")
+    .description_localized(
+        "tr",
         "Oyunun adı (yazdıkça öneri gelir) ya da Steam bağlantısı",
     )
     .required(true)
@@ -74,7 +91,9 @@ pub async fn autocomplete(ctx: &Context, command: &CommandInteraction, client: &
     let hits = if term.chars().count() < 2 || direct_link(term).is_some() {
         Vec::new()
     } else {
-        search(client, term).await.unwrap_or_default()
+        search(client, term, Lang::from_locale(&command.locale))
+            .await
+            .unwrap_or_default()
     };
     let response =
         hits.iter()
@@ -96,21 +115,35 @@ pub async fn handle(
     command: &CommandInteraction,
     client: &reqwest::Client,
     config: &Config,
-    app_settings: &Arc<RwLock<AppSettings>>,
+    app_settings: &SharedSettings,
 ) {
+    let lang = Lang::from_locale(&command.locale);
     if command.data.name == TOP_COMMAND {
-        return reply_card(ctx, command, steam_players::top_message(client)).await;
+        return reply_card(ctx, command, steam_players::top_message(client, lang)).await;
     }
     let input = string_option(&command.data, GAME_OPTION).unwrap_or_default();
-    let link = match find_game(client, input.trim()).await {
+    let link = match find_game(client, input.trim(), lang).await {
         Ok(link) => link,
         Err(message) => return reply_ephemeral(ctx, command, &message).await,
     };
     if command.data.name == PLAYERS_COMMAND {
         let Some(appid) = steam::app_id(&link) else {
-            return reply_ephemeral(ctx, command, "Bu bağlantı bir oyuna ait değil.").await;
+            return reply_ephemeral(
+                ctx,
+                command,
+                lang.pick(
+                    "Bu bağlantı bir oyuna ait değil.",
+                    "This link is not for a game.",
+                ),
+            )
+            .await;
         };
-        return reply_card(ctx, command, steam_players::game_message(client, appid)).await;
+        return reply_card(
+            ctx,
+            command,
+            steam_players::game_message(client, appid, lang),
+        )
+        .await;
     }
     convert_for_command(
         ctx,
@@ -128,18 +161,26 @@ pub async fn handle(
 }
 
 /// Game link of an option value; the error is text to show the user.
-async fn find_game(client: &reqwest::Client, input: &str) -> Result<String, String> {
+async fn find_game(client: &reqwest::Client, input: &str, lang: Lang) -> Result<String, String> {
     if let Some(link) = direct_link(input) {
         return Ok(link);
     }
-    match search(client, input).await {
-        Ok(hits) => hits
-            .first()
-            .map(|hit| app_link(hit.appid))
-            .ok_or_else(|| format!("Steam'de “{}” bulunamadı.", plain(input))),
+    match search(client, input, lang).await {
+        Ok(hits) => hits.first().map(|hit| app_link(hit.appid)).ok_or_else(|| {
+            let input = plain(input);
+            lang.pick(
+                format!("Steam'de “{input}” bulunamadı."),
+                format!("“{input}” was not found on Steam."),
+            )
+        }),
         Err(err) => {
             warn!("Steam search failed: {err}");
-            Err("Steam araması şu an yanıt vermiyor, biraz sonra yeniden dene.".into())
+            Err(lang
+                .pick(
+                    "Steam araması şu an yanıt vermiyor, biraz sonra yeniden dene.",
+                    "Steam search is not responding right now. Try again in a moment.",
+                )
+                .into())
         }
     }
 }
@@ -157,7 +198,11 @@ async fn reply_card(
     }
     let body = card.await.unwrap_or_else(|err| {
         warn!("Steam player counts could not be fetched: {err}");
-        json!({ "content": "Steam oyuncu sayıları şu an alınamadı, biraz sonra yeniden dene." })
+        let content = Lang::from_locale(&command.locale).pick(
+            "Steam oyuncu sayıları şu an alınamadı, biraz sonra yeniden dene.",
+            "Steam player counts are not available right now. Try again in a moment.",
+        );
+        json!({ "content": content })
     });
     if let Err(err) = ctx
         .http
@@ -182,8 +227,12 @@ fn app_link(appid: u64) -> String {
     format!("https://store.steampowered.com/app/{appid}/")
 }
 
-async fn search(client: &reqwest::Client, term: &str) -> Result<Vec<SearchHit>, String> {
-    tokio::time::timeout(SEARCH_BUDGET, steam::search(client, term))
+async fn search(
+    client: &reqwest::Client,
+    term: &str,
+    lang: Lang,
+) -> Result<Vec<SearchHit>, String> {
+    tokio::time::timeout(SEARCH_BUDGET, steam::search(client, term, lang))
         .await
         .map_err(|_| "Steam search timed out".to_string())?
 }
@@ -233,5 +282,9 @@ mod tests {
         assert_eq!(json["options"][0]["name"], GAME_OPTION);
         assert_eq!(json["options"][0]["autocomplete"], true);
         assert_eq!(json["options"][0]["required"], true);
+        assert_eq!(json["options"][0]["name_localizations"]["tr"], "oyun");
+        let players = serde_json::to_value(&definitions()[2]).unwrap();
+        assert_eq!(players["name"], "steamplayers");
+        assert_eq!(players["name_localizations"]["tr"], "steamoyuncu");
     }
 }

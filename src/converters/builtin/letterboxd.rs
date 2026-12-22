@@ -18,6 +18,7 @@
 //! is. `boxd.it` short links are resolved to their target; the final address identifies it even
 //! when the response is blocked.
 
+use crate::locale::Lang;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -129,7 +130,7 @@ static LETTERBOXD_USER_AGENT: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Limits of the description and review text on the card; anything past `PREVIEW_CHARS` sits
-/// collapsed under "Devamını göster".
+/// collapsed under "Show more".
 const SYNOPSIS_LIMIT: usize = 1_500;
 const REVIEW_LIMIT: usize = 2_500;
 /// The follow feed's embed has no collapsible section, so its review is shorter.
@@ -350,7 +351,11 @@ struct Page {
 }
 
 /// Turns a Letterboxd link into a card.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    lang: Lang,
+) -> Result<BuiltinPost, String> {
     let (target, page) = resolve(client, &parsed.original_url).await?;
     match &target {
         Target::Film { slug } => {
@@ -360,7 +365,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
                 .as_deref()
                 .ok_or_else(|| format!("Letterboxd film page could not be fetched: {film_url}"))?;
             let film = parse_film(html, &film_url)?;
-            Ok(film_post(&film, None))
+            Ok(film_post(&film, None, lang))
         }
         Target::Review { user, slug, .. } => {
             if let Some(html) = page.body.as_deref()
@@ -369,7 +374,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
                 if let Some(poster) = custom_poster(client, html, slug).await {
                     review.poster = Some(poster);
                 }
-                return Ok(review_post(&review));
+                return Ok(review_post(&review, lang));
             }
             // The review page was blocked or unreadable: film card + review note.
             debug!(
@@ -388,6 +393,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
                     user: user.clone(),
                     url: target.url(),
                 }),
+                lang,
             ))
         }
         Target::Profile { .. } => {
@@ -398,7 +404,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
                 )
             })?;
             let profile = parse_profile(html, &target)?;
-            Ok(profile_post(&profile))
+            Ok(profile_post(&profile, lang))
         }
     }
 }
@@ -783,20 +789,27 @@ struct ProfileStats {
 
 impl ProfileStats {
     /// Plain-text summary (fallback post text).
-    fn line(&self) -> Option<String> {
-        self.render(false)
+    fn line(&self, lang: Lang) -> Option<String> {
+        self.render(false, lang)
     }
 
     /// Card lines: each number is preceded by Letterboxd's icon for that profile tab.
-    fn card_line(&self) -> Option<String> {
-        self.render(true)
+    fn card_line(&self, lang: Lang) -> Option<String> {
+        self.render(true, lang)
     }
 
     /// Two lines: watch counters, then followers/following, so nothing breaks mid-line. The person
     /// icon appears once, at the start of the second line.
-    fn render(&self, icons: bool) -> Option<String> {
-        let part = |count: Option<u64>, icon: Option<Emoji>, label: &str| {
+    fn render(&self, icons: bool, lang: Lang) -> Option<String> {
+        let part = |count: Option<u64>, icon: Option<Emoji>, tr: &str, en: &str| {
             count.map(|count| {
+                // English singular: "1 film", "1 follower".
+                let en = if count == 1 {
+                    en.trim_end_matches('s')
+                } else {
+                    en
+                };
+                let label = lang.pick(tr, en);
                 let count = format_count(count);
                 match icon.filter(|_| icons) {
                     Some(icon) => format!("{} **{count}** {label}", icon.tag()),
@@ -806,13 +819,18 @@ impl ProfileStats {
         };
         let rows = [
             vec![
-                part(self.films, Some(EMOJI_FILMS), "film"),
-                part(self.this_year, Some(EMOJI_THIS_YEAR), "bu yıl izlenen"),
-                part(self.lists, Some(EMOJI_LISTS), "liste"),
+                part(self.films, Some(EMOJI_FILMS), "film", "films"),
+                part(
+                    self.this_year,
+                    Some(EMOJI_THIS_YEAR),
+                    "bu yıl izlenen",
+                    "watched this year",
+                ),
+                part(self.lists, Some(EMOJI_LISTS), "liste", "lists"),
             ],
             vec![
-                part(self.followers, Some(EMOJI_PEOPLE), "takipçi"),
-                part(self.following, None, "takip ediyor"),
+                part(self.followers, Some(EMOJI_PEOPLE), "takipçi", "followers"),
+                part(self.following, None, "takip ediyor", "following"),
             ],
         ];
         let lines: Vec<String> = rows
@@ -1081,8 +1099,11 @@ fn stars(rating: f64) -> String {
     out
 }
 
-/// Letterboxd's fixed genre list is shown in Turkish; an unknown genre stays as is.
-fn genre_label(genre: &str) -> &str {
+/// Letterboxd's fixed genre list is translated for Turkish; an unknown genre stays as is.
+fn genre_label(genre: &str, lang: Lang) -> &str {
+    if lang == Lang::En {
+        return genre;
+    }
     match genre {
         "Action" => "Aksiyon",
         "Adventure" => "Macera",
@@ -1107,19 +1128,24 @@ fn genre_label(genre: &str) -> &str {
     }
 }
 
-fn runtime_label(minutes: u32) -> String {
+fn runtime_label(minutes: u32, lang: Lang) -> String {
+    let (hour, minute) = lang.pick(("sa", "dk"), ("h", "min"));
     match (minutes / 60, minutes % 60) {
-        (0, m) => format!("{m} dk"),
-        (h, 0) => format!("{h} sa"),
-        (h, m) => format!("{h} sa {m} dk"),
+        (0, m) => format!("{m} {minute}"),
+        (h, 0) => format!("{h} {hour}"),
+        (h, m) => format!("{h} {hour} {m} {minute}"),
     }
 }
 
-fn date_label((year, month, day): (u32, u32, u32)) -> String {
-    const MONTHS: [&str; 12] = [
+fn date_label((year, month, day): (u32, u32, u32), lang: Lang) -> String {
+    const MONTHS_TR: [&str; 12] = [
         "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
     ];
-    let month = MONTHS
+    const MONTHS_EN: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = lang
+        .pick(MONTHS_TR, MONTHS_EN)
         .get(month.saturating_sub(1) as usize)
         .copied()
         .unwrap_or("?");
@@ -1136,10 +1162,10 @@ fn badge_icon(badge: &str) -> Option<String> {
     }
 }
 
-/// A day of the current year is written without the year (`13 Kas`), older entries with it (`9 Ağu
+/// A day of the current year is written without the year (`13 Nov`), older entries with it (`9 Aug
 /// 2019`).
-fn short_date_label(date: (u32, u32, u32)) -> String {
-    let full = date_label(date);
+fn short_date_label(date: (u32, u32, u32), lang: Lang) -> String {
+    let full = date_label(date, lang);
     if i64::from(date.0) == i64::from(time::OffsetDateTime::now_utc().year()) {
         full.rsplit_once(' ')
             .map_or(full.clone(), |(day_month, _)| day_month.to_string())
@@ -1151,6 +1177,10 @@ fn short_date_label(date: (u32, u32, u32)) -> String {
 /// Link button, with a Letterboxd icon left of the label if one is given.
 fn link_button(label: &str, url: &str, icon: Option<Emoji>) -> Value {
     components::link_button(label, url, icon.map(Emoji::json))
+}
+
+fn poster_alt(title: &str, lang: Lang) -> String {
+    format!("{title} {}", lang.pick("posteri", "poster"))
 }
 
 /// Section with a poster; without one the accessory is a link button.
@@ -1169,7 +1199,7 @@ fn poster_section(
 
 /// Shortens text while keeping paragraphs; if shortened, a note pointing to Letterboxd is appended.
 /// The text is escaped, the note is not, so Discord shows it in italics.
-fn bounded(body: &str, limit: usize) -> String {
+fn bounded(body: &str, limit: usize, lang: Lang) -> String {
     let normalized = body.replace("\r\n", "\n");
     let mut lines: Vec<&str> = Vec::new();
     let mut blank = false;
@@ -1187,8 +1217,9 @@ fn bounded(body: &str, limit: usize) -> String {
     let text = lines.join("\n").trim().to_string();
     if text.chars().count() > limit {
         format!(
-            "{} *(devamı Letterboxd'da)*",
-            escape_markdown(&truncate_chars(&text, limit))
+            "{} *({})*",
+            escape_markdown(&truncate_chars(&text, limit)),
+            lang.pick("devamı Letterboxd'da", "continues on Letterboxd")
         )
     } else {
         escape_markdown(&text)
@@ -1212,7 +1243,8 @@ struct ReviewLink {
     url: String,
 }
 
-fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
+/// Title, rating, director, cast and genre line of the film card.
+fn film_header(film: &Film, lang: Lang) -> String {
     // Order and size: large title (`##`), smaller rating (`###`), then the details (`-#`: original
     // title, director, cast), genre line and tagline; summary and buttons go below the section.
     let mut header = format!("## [{}]({})", escape_markdown(&film.title), film.url);
@@ -1222,7 +1254,8 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     if let Some(rating) = film.rating {
         header.push_str(&format!("\n### {} **{rating:.1}**/5", stars(rating)));
         if let Some(count) = film.rating_count {
-            header.push_str(&format!(" · {} oy", format_count(count)));
+            let votes = lang.pick("oy", if count == 1 { "rating" } else { "ratings" });
+            header.push_str(&format!(" · {} {votes}", format_count(count)));
         }
     }
     let mut byline: Vec<String> = Vec::new();
@@ -1231,7 +1264,8 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     }
     if !film.directors.is_empty() {
         byline.push(format!(
-            "Yönetmen: {}",
+            "{} {}",
+            lang.pick("Yönetmen:", "Directed by"),
             escape_markdown(&film.directors.join(", "))
         ));
     }
@@ -1250,16 +1284,16 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
         if film.cast.len() > MAX_CAST {
             cast.push_str(" …");
         }
-        header.push_str(&format!("\n-# Oyuncular: {cast}"));
+        header.push_str(&format!("\n-# {}: {cast}", lang.pick("Oyuncular", "Cast")));
     }
     let mut facts: Vec<String> = film
         .genres
         .iter()
         .take(MAX_GENRES)
-        .map(|genre| escape_markdown(genre_label(genre)))
+        .map(|genre| escape_markdown(genre_label(genre, lang)))
         .collect();
     if let Some(runtime) = film.runtime {
-        facts.push(runtime_label(runtime));
+        facts.push(runtime_label(runtime, lang));
     }
     if let Some(country) = film.countries.first() {
         facts.push(escape_markdown(country));
@@ -1269,7 +1303,11 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
         // details.
         header.push_str(&format!("\n{}", facts.join(" · ")));
     }
+    header
+}
 
+fn film_card(film: &Film, review: Option<&ReviewLink>, lang: Lang) -> CustomCard {
+    let header = film_header(film, lang);
     let mut section_children = vec![text(header)];
     if let Some(tagline) = &film.tagline {
         section_children.push(text(format!("-# *“{}”*", escape_markdown(tagline))));
@@ -1277,34 +1315,42 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
 
     let mut components = Vec::new();
     if let Some(review) = review {
-        components.push(text(format!(
-            "-# {} [{}]({}) adlı kullanıcının incelemesi · Letterboxd bu sayfayı botlara kapattığı için yalnızca film kartı gösteriliyor",
-            EMOJI_REVIEW.tag(),
-            escape_markdown(&review.user),
-            review.url
+        let icon = EMOJI_REVIEW.tag();
+        let user = format!("[{}]({})", escape_markdown(&review.user), review.url);
+        components.push(text(lang.pick(
+            format!("-# {icon} {user} adlı kullanıcının incelemesi · Letterboxd bu sayfayı botlara kapattığı için yalnızca film kartı gösteriliyor"),
+            format!("-# {icon} Review by {user} · Letterboxd blocks bots on this page, so only the film card is shown"),
         )));
     }
     components.push(poster_section(
         section_children,
         film.poster.as_deref(),
         &film.url,
-        &format!("{} posteri", film.title),
+        &poster_alt(&film.title, lang),
     ));
     if let Some(synopsis) = &film.synopsis {
-        components.extend(expandable(bounded(synopsis, SYNOPSIS_LIMIT), PREVIEW_CHARS));
+        components.extend(expandable(
+            bounded(synopsis, SYNOPSIS_LIMIT, lang),
+            PREVIEW_CHARS,
+            lang,
+        ));
     }
 
     let mut buttons = Vec::new();
     if let Some(review) = review {
         buttons.push(link_button(
-            "İncelemeyi aç",
+            lang.pick("İncelemeyi aç", "Open review"),
             &review.url,
             Some(EMOJI_REVIEW),
         ));
     }
     buttons.push(link_button("Letterboxd", &film.url, Some(EMOJI_LOGO)));
     if let Some(trailer) = &film.trailer {
-        buttons.push(link_button("Fragman", trailer, Some(EMOJI_PLAY)));
+        buttons.push(link_button(
+            lang.pick("Fragman", "Trailer"),
+            trailer,
+            Some(EMOJI_PLAY),
+        ));
     }
     let external: Vec<(&str, &str)> = [("IMDb", &film.imdb), ("TMDB", &film.tmdb)]
         .into_iter()
@@ -1332,13 +1378,18 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     }
 }
 
-fn review_card(review: &Review) -> CustomCard {
-    // One section, one image (poster): who did what, film, day + rating. No further detail.
-    let verb = if review.body.is_some() {
-        "inceledi"
+/// "reviewed" with a review text, "watched" for a plain entry.
+fn review_verb(review: &Review, lang: Lang) -> &'static str {
+    if review.body.is_some() {
+        lang.pick("inceledi", "reviewed")
     } else {
-        "izledi"
-    };
+        lang.pick("izledi", "watched")
+    }
+}
+
+fn review_card(review: &Review, lang: Lang) -> CustomCard {
+    // One section, one image (poster): who did what, film, day + rating. No further detail.
+    let verb = review_verb(review, lang);
     let badge = review.badge.as_deref().and_then(badge_icon);
     let who = format!(
         "**[{}]({})**{} {verb}",
@@ -1352,7 +1403,7 @@ fn review_card(review: &Review) -> CustomCard {
     }
     let title = format!("### [{film}]({})", review.film_url);
     let mut header = format!("{who}\n{title}");
-    if let Some(verdict) = verdict_line(review) {
+    if let Some(verdict) = verdict_line(review, lang) {
         header.push_str(&format!("\n{verdict}"));
     }
 
@@ -1360,15 +1411,15 @@ fn review_card(review: &Review) -> CustomCard {
         vec![text(header)],
         review.poster.as_deref(),
         &review.url,
-        &format!("{} posteri", review.film_title),
+        &poster_alt(&review.film_title, lang),
     )];
     if review.body.is_some() {
         components.push(separator(true, 1));
     }
-    if let Some(body) = review_body(review, REVIEW_LIMIT) {
-        components.extend(expandable(body, PREVIEW_CHARS));
+    if let Some(body) = review_body(review, REVIEW_LIMIT, lang) {
+        components.extend(expandable(body, PREVIEW_CHARS, lang));
     }
-    if let Some(likes) = likes_line(review) {
+    if let Some(likes) = likes_line(review, lang) {
         components.push(text(likes));
     }
 
@@ -1377,16 +1428,20 @@ fn review_card(review: &Review) -> CustomCard {
         components,
         accent_color: Some(LETTERBOXD_ORANGE),
         video_components: None,
-        buttons: vec![review_buttons(review)],
+        buttons: vec![review_buttons(review, lang)],
     }
 }
 
 /// The entry's day + rating + rewatch + heart line; `None` if it has none of them.
-fn verdict_line(review: &Review) -> Option<String> {
+fn verdict_line(review: &Review, lang: Lang) -> Option<String> {
     let mut verdict: Vec<String> = Vec::new();
     // The day links to the entry itself: the card has no other button.
     if let Some(date) = review.watched.or(review.published) {
-        verdict.push(format!("**[{}]({})**", short_date_label(date), review.url));
+        verdict.push(format!(
+            "**[{}]({})**",
+            short_date_label(date, lang),
+            review.url
+        ));
     }
     if let Some(rating) = review.rating {
         verdict.push(stars(rating));
@@ -1401,7 +1456,7 @@ fn verdict_line(review: &Review) -> Option<String> {
 }
 
 /// Review text: hidden and short with a spoiler, otherwise limited with paragraphs kept.
-fn review_body(review: &Review, limit: usize) -> Option<String> {
+fn review_body(review: &Review, limit: usize, lang: Lang) -> Option<String> {
     match review.body.as_deref() {
         Some(body) if review.spoiler => {
             let (body, cut) = spoiler_body(body);
@@ -1409,18 +1464,23 @@ fn review_body(review: &Review, limit: usize) -> Option<String> {
                 None
             } else {
                 let mut content = format!(
-                    "{} **Spoiler içerir**\n||{}||",
+                    "{} **{}**\n||{}||",
                     EMOJI_SPOILER.tag(),
+                    lang.pick("Spoiler içerir", "Contains spoilers"),
                     escape_markdown(&body)
                 );
                 if cut {
-                    content.push_str(&format!(" [Devamını oku]({})", review.url));
+                    content.push_str(&format!(
+                        " [{}]({})",
+                        lang.pick("Devamını oku", "Read more"),
+                        review.url
+                    ));
                 }
                 Some(content)
             }
         }
         Some(body) => {
-            let body = bounded(body, limit);
+            let body = bounded(body, limit, lang);
             (!body.is_empty()).then_some(body)
         }
         None => None,
@@ -1428,39 +1488,43 @@ fn review_body(review: &Review, limit: usize) -> Option<String> {
 }
 
 /// On Letterboxd the like count sits below the review text.
-fn likes_line(review: &Review) -> Option<String> {
+fn likes_line(review: &Review, lang: Lang) -> Option<String> {
     review.likes.map(|likes| {
         format!(
-            "-# {} {} kişi incelemeyi beğendi",
+            "-# {} {} {}",
             EMOJI_LIKES.tag(),
-            format_count(likes)
+            format_count(likes),
+            lang.pick(
+                "kişi incelemeyi beğendi",
+                if likes == 1 { "like" } else { "likes" }
+            )
         )
     })
 }
 
-fn review_buttons(review: &Review) -> Value {
+fn review_buttons(review: &Review, lang: Lang) -> Value {
     json!({
         "type": components::ACTION_ROW,
         "components": [
             // A diary entry without a review (watch only) is not labelled as a review.
             link_button(
-                if review.body.is_some() { "İncelemeyi aç" } else { "Kaydı aç" },
+                if review.body.is_some() {
+                    lang.pick("İncelemeyi aç", "Open review")
+                } else {
+                    lang.pick("Kaydı aç", "Open entry")
+                },
                 &review.url,
                 Some(EMOJI_REVIEW),
             ),
-            link_button("Filmi aç", &review.film_url, Some(EMOJI_LOGO)),
+            link_button(lang.pick("Filmi aç", "Open film"), &review.film_url, Some(EMOJI_LOGO)),
         ],
     })
 }
 
 /// Classic (v1) embed message of the follow feed: avatar in the author line, poster as a thumbnail
 /// on the right in its own (tall) ratio. The square accessory of Components V2 crops posters.
-fn review_embed_message(review: &Review) -> Value {
-    let verb = if review.body.is_some() {
-        "inceledi"
-    } else {
-        "izledi"
-    };
+fn review_embed_message(review: &Review, lang: Lang) -> Value {
+    let verb = review_verb(review, lang);
     let mut author =
         json!({ "name": format!("{} {verb}", review.author), "url": review.profile_url });
     if let Some(avatar) = &review.avatar {
@@ -1472,8 +1536,8 @@ fn review_embed_message(review: &Review) -> Value {
         title.push_str(&format!(" ({year})"));
     }
     let description = [
-        verdict_line(review),
-        review_body(review, EMBED_REVIEW_LIMIT),
+        verdict_line(review, lang),
+        review_body(review, EMBED_REVIEW_LIMIT, lang),
     ]
     .into_iter()
     .flatten()
@@ -1544,18 +1608,22 @@ fn keep_year(title: &str) -> String {
 }
 
 /// Legend for the icons that appear in recent activity; no icons, no line.
-fn activity_legend(recent: &[ProfileActivity]) -> Option<String> {
+fn activity_legend(recent: &[ProfileActivity], lang: Lang) -> Option<String> {
     let parts: Vec<String> = [
-        (recent.iter().any(|a| a.liked), EMOJI_LIKE, "beğendi"),
+        (
+            recent.iter().any(|a| a.liked),
+            EMOJI_LIKE,
+            lang.pick("beğendi", "liked"),
+        ),
         (
             recent.iter().any(|a| a.rewatch),
             EMOJI_REWATCH,
-            "yeniden izledi",
+            lang.pick("yeniden izledi", "rewatched"),
         ),
         (
             recent.iter().any(|a| a.review),
             EMOJI_REVIEW,
-            "inceleme yazdı",
+            lang.pick("inceleme yazdı", "reviewed"),
         ),
     ]
     .into_iter()
@@ -1581,7 +1649,7 @@ fn profile_subpage(user: &str, page: &str) -> String {
     format!("{LETTERBOXD}/{user}/{page}/")
 }
 
-fn profile_card(profile: &Profile) -> CustomCard {
+fn profile_card(profile: &Profile, lang: Lang) -> CustomCard {
     let mut header = format!("### [{}]({})", escape_markdown(&profile.name), profile.url);
     let mut byline = format!("@{}", escape_markdown(&profile.user));
     if let Some(badge) = &profile.badge {
@@ -1594,7 +1662,7 @@ fn profile_card(profile: &Profile) -> CustomCard {
     header.push_str(&format!("\n-# {byline}"));
 
     let mut section_children = vec![text(header)];
-    if let Some(stats) = profile.stats.card_line() {
+    if let Some(stats) = profile.stats.card_line(lang) {
         section_children.push(text(stats));
     }
     let mut meta = Vec::new();
@@ -1617,11 +1685,15 @@ fn profile_card(profile: &Profile) -> CustomCard {
         section_children,
         profile.avatar.as_deref(),
         &profile.url,
-        &format!("{} avatarı", profile.name),
+        &format!("{}{}", profile.name, lang.pick(" avatarı", "'s avatar")),
     )];
 
     if let Some(bio) = &profile.bio {
-        components.extend(expandable(bounded(bio, BIO_LIMIT), PREVIEW_CHARS));
+        components.extend(expandable(
+            bounded(bio, BIO_LIMIT, lang),
+            PREVIEW_CHARS,
+            lang,
+        ));
     }
     if !profile.favorites.is_empty() {
         let favorites = profile
@@ -1636,29 +1708,35 @@ fn profile_card(profile: &Profile) -> CustomCard {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        components.push(text(format!("**Favori filmler**\n{favorites}")));
+        components.push(text(format!(
+            "**{}**\n{favorites}",
+            lang.pick("Favori filmler", "Favorite films")
+        )));
     }
     if !profile.recent.is_empty() {
-        let mut lines = vec!["**Son etkinlik**".to_string()];
+        let mut lines = vec![format!(
+            "**{}**",
+            lang.pick("Son etkinlik", "Recent activity")
+        )];
         lines.extend(profile.recent.iter().map(activity_line));
-        lines.extend(activity_legend(&profile.recent));
+        lines.extend(activity_legend(&profile.recent, lang));
         components.push(text(lines.join("\n")));
     }
 
     let buttons = vec![
         link_button("Letterboxd", &profile.url, Some(EMOJI_LOGO)),
         link_button(
-            "Filmler",
+            lang.pick("Filmler", "Films"),
             &profile_subpage(&profile.user, "films"),
             Some(EMOJI_FILMS),
         ),
         link_button(
-            "Günlük",
+            lang.pick("Günlük", "Diary"),
             &profile_subpage(&profile.user, "diary"),
             Some(EMOJI_THIS_YEAR),
         ),
         link_button(
-            "Listeler",
+            lang.pick("Listeler", "Lists"),
             &profile_subpage(&profile.user, "lists"),
             Some(EMOJI_LISTS),
         ),
@@ -1675,7 +1753,7 @@ fn profile_card(profile: &Profile) -> CustomCard {
     }
 }
 
-fn profile_post(profile: &Profile) -> BuiltinPost {
+fn profile_post(profile: &Profile, lang: Lang) -> BuiltinPost {
     let mut author = Author::new(profile.name.clone(), "");
     author.avatar.clone_from(&profile.avatar);
     author.profile_url = Some(profile.url.clone());
@@ -1685,14 +1763,14 @@ fn profile_post(profile: &Profile) -> BuiltinPost {
         .bio
         .clone()
         .filter(|bio| !bio.is_empty())
-        .or_else(|| profile.stats.line())
+        .or_else(|| profile.stats.line(lang))
         .unwrap_or_default();
     post.extra_label = Some("Letterboxd".to_string());
-    post.custom_card = Some(profile_card(profile));
+    post.custom_card = Some(profile_card(profile, lang));
     post
 }
 
-fn film_post(film: &Film, review: Option<&ReviewLink>) -> BuiltinPost {
+fn film_post(film: &Film, review: Option<&ReviewLink>, lang: Lang) -> BuiltinPost {
     let url = review.map_or_else(|| film.url.clone(), |review| review.url.clone());
     let mut post = BuiltinPost::new(Platform::Letterboxd, url, Author::new("Letterboxd", ""));
     post.title = Some(match &film.year {
@@ -1701,19 +1779,23 @@ fn film_post(film: &Film, review: Option<&ReviewLink>) -> BuiltinPost {
     });
     post.text = film.synopsis.clone().unwrap_or_default();
     post.extra_label = Some("Letterboxd".to_string());
-    post.custom_card = Some(film_card(film, review));
+    post.custom_card = Some(film_card(film, review, lang));
     post
 }
 
-fn review_post(review: &Review) -> BuiltinPost {
+fn review_post(review: &Review, lang: Lang) -> BuiltinPost {
     let mut author = Author::new(review.author.clone(), "");
     author.avatar.clone_from(&review.avatar);
     author.profile_url = Some(review.profile_url.clone());
     let mut post = BuiltinPost::new(Platform::Letterboxd, review.url.clone(), author);
-    post.title = Some(format!("{} incelemesi", review.film_title));
+    post.title = Some(format!(
+        "{} {}",
+        review.film_title,
+        lang.pick("incelemesi", "review")
+    ));
     post.text = review.body.clone().unwrap_or_default();
     post.extra_label = Some("Letterboxd".to_string());
-    post.custom_card = Some(review_card(review));
+    post.custom_card = Some(review_card(review, lang));
     post
 }
 
@@ -1731,7 +1813,7 @@ impl DiaryEntry {
     /// avatar and the user's custom poster come from the entry page (only for an entry being sent,
     /// 1-2 extra requests). If the page is unreadable the message goes out without an avatar and
     /// with the RSS poster.
-    pub async fn message(&self, client: &reqwest::Client) -> Value {
+    pub async fn message(&self, client: &reqwest::Client, lang: Lang) -> Value {
         let mut review = self.review.clone();
         if let Some(Target::Review { slug, user, .. }) = Target::from_url(&review.url)
             && let Ok(Page {
@@ -1743,7 +1825,7 @@ impl DiaryEntry {
                 review.poster = Some(poster);
             }
         }
-        review_embed_message(&review)
+        review_embed_message(&review, lang)
     }
 
     #[cfg(test)]
@@ -1780,7 +1862,7 @@ pub async fn diary(client: &reqwest::Client, user: &str) -> Result<Vec<DiaryEntr
     }
 }
 
-/// The film of a server query (title and poster of the `/kimizledi` card).
+/// The film of a server query (title and poster of the `/whowatched` card).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilmRef {
     pub slug: String,
@@ -1973,16 +2055,17 @@ fn parse_viewing(html: &str, user: &str, slug: &str) -> Viewing {
     )
 }
 
-/// Components V2 text limit (4000 in total); overflowing lines become "ve N kişi daha".
+/// Components V2 text limit (4000 in total); overflowing lines become "and N more".
 const WHO_WATCHED_TEXT_LIMIT: usize = 3_800;
 
-/// `/kimizledi` card (interaction response body): title, watcher count and server average beside
+/// `/whowatched` card (interaction response body): title, watcher count and server average beside
 /// the poster; below, rated entries from high to low, then unrated ones (ties by name).
 pub fn who_watched_card(
     film: &FilmRef,
     mut watched: Vec<(String, Viewing)>,
     total: usize,
     failed: usize,
+    lang: Lang,
 ) -> Value {
     watched.sort_by(|(a_name, a), (b_name, b)| {
         b.rating
@@ -1997,10 +2080,14 @@ pub fn who_watched_card(
     let ratings: Vec<f64> = watched.iter().filter_map(|(_, v)| v.rating).collect();
     if !ratings.is_empty() {
         let average = ratings.iter().sum::<f64>() / ratings.len() as f64;
-        header.push_str(&format!(
-            "\n{} **{average:.1}**/5 sunucu ortalaması · {} puan",
-            stars(average),
-            ratings.len()
+        let count = ratings.len();
+        header.push_str(&format!("\n{} **{average:.1}**/5 ", stars(average)));
+        header.push_str(&lang.pick(
+            format!("sunucu ortalaması · {count} puan"),
+            format!(
+                "server average · {count} rating{}",
+                if count == 1 { "" } else { "s" }
+            ),
         ));
     }
 
@@ -2022,7 +2109,11 @@ pub fn who_watched_card(
             line.push_str(&EMOJI_LIKE.tag());
         }
         if used + line.chars().count() + 40 > WHO_WATCHED_TEXT_LIMIT {
-            list.push_str(&format!("-# … ve {} kişi daha\n", watched.len() - index));
+            let rest = watched.len() - index;
+            list.push_str(&lang.pick(
+                format!("-# … ve {rest} kişi daha\n"),
+                format!("-# … and {rest} more\n"),
+            ));
             break;
         }
         used += line.chars().count() + 1;
@@ -2030,16 +2121,20 @@ pub fn who_watched_card(
         list.push('\n');
     }
     // Footer: how many watched it (and unreadable accounts) on a dimmed line below the list.
-    let mut footer = match watched.len() {
-        0 => format!("Takip edilen {total} hesaptan kimse izlemedi"),
-        count => format!("Takip edilen {total} hesaptan {count} kişi izledi"),
+    let mut footer = match (watched.len(), lang) {
+        (0, Lang::Tr) => format!("Takip edilen {total} hesaptan kimse izlemedi"),
+        (count, Lang::Tr) => format!("Takip edilen {total} hesaptan {count} kişi izledi"),
+        (count, Lang::En) => format!("{count} of {total} followed accounts watched it"),
     };
     if failed > 0 {
-        footer.push_str(&format!(" · {failed} hesap şu an okunamadı"));
+        footer.push_str(&lang.pick(
+            format!(" · {failed} hesap şu an okunamadı"),
+            format!(" · {failed} could not be read right now"),
+        ));
     }
     list.push_str(&format!("-# {footer}"));
 
-    let alt = format!("{} posteri", film.title);
+    let alt = poster_alt(&film.title, lang);
     json!({
         "flags": COMPONENTS_V2_FLAG,
         "allowed_mentions": { "parse": [] },
@@ -2425,7 +2520,7 @@ mod tests {
             }
         );
         assert_eq!(
-            profile.stats.line().as_deref(),
+            profile.stats.line(Lang::Tr).as_deref(),
             Some(
                 "**2.6K** film · **64** bu yıl izlenen · **14** liste\n**16.7K** takipçi · **396** takip ediyor"
             )
@@ -2453,7 +2548,7 @@ mod tests {
     #[test]
     fn profile_card_shows_stats_bio_favourites_and_activity() {
         let profile = parse_profile(PROFILE_HTML, &profile_target()).unwrap();
-        let card = profile_card(&profile);
+        let card = profile_card(&profile, Lang::Tr);
         assert_eq!(card.accent_color, Some(LETTERBOXD_BLUE));
         assert_eq!(card.components[0]["type"], components::SECTION);
         assert_eq!(
@@ -2528,10 +2623,10 @@ mod tests {
         assert_eq!(profile.name, "New Member");
         assert!(profile.badge.is_none());
         assert!(profile.bio.is_none());
-        assert!(profile.stats.line().is_none());
+        assert!(profile.stats.line(Lang::Tr).is_none());
         assert!(profile.favorites.is_empty());
         assert!(profile.recent.is_empty());
-        let card = profile_card(&profile);
+        let card = profile_card(&profile, Lang::Tr);
         assert!(
             contents(&card).contains("### [New Member](https://letterboxd.com/newmember/)"),
             "{}",
@@ -2578,7 +2673,7 @@ mod tests {
         profile.name = "Bad](https://evil.test)".into();
         profile.bio = Some("bio ](https://evil.test) | after".into());
         profile.favorites[0].title = "Film](https://evil.test)".into();
-        let text = contents(&profile_card(&profile));
+        let text = contents(&profile_card(&profile, Lang::Tr));
         assert!(!text.contains("[Bad](https://evil.test)"), "{text}");
         assert!(!text.contains("[Film](https://evil.test)"), "{text}");
         assert!(!text.contains("bio ](https://evil.test)"), "{text}");
@@ -2622,7 +2717,7 @@ mod tests {
     #[test]
     fn film_card_shows_rating_poster_synopsis_and_links() {
         let film = parse_film(FILM_HTML, "https://letterboxd.com/film/parasite-2019/").unwrap();
-        let card = film_card(&film, None);
+        let card = film_card(&film, None, Lang::Tr);
         assert_eq!(card.accent_color, Some(LETTERBOXD_GREEN));
         assert_eq!(card.components[0]["type"], components::SECTION);
         assert_eq!(
@@ -2682,6 +2777,7 @@ mod tests {
             ],
             5,
             1,
+            Lang::Tr,
         );
         assert_eq!(card["flags"], COMPONENTS_V2_FLAG);
         assert_eq!(card["allowed_mentions"]["parse"], json!([]));
@@ -2731,7 +2827,7 @@ mod tests {
                 )
             })
             .collect();
-        let card = who_watched_card(&batman(), watched, 50, 0);
+        let card = who_watched_card(&batman(), watched, 50, 0, Lang::Tr);
         let texts = card["components"][0]["components"]
             .as_array()
             .unwrap()
@@ -2754,7 +2850,7 @@ mod tests {
             "{list}"
         );
 
-        let empty = who_watched_card(&batman(), Vec::new(), 3, 0);
+        let empty = who_watched_card(&batman(), Vec::new(), 3, 0, Lang::Tr);
         assert_eq!(
             empty["components"][0]["components"][2]["content"],
             "-# Takip edilen 3 hesaptan kimse izlemedi"
@@ -2880,7 +2976,7 @@ mod tests {
     #[test]
     fn review_card_hides_spoilers_in_one_short_block() {
         let review = parse_review(REVIEW_HTML, &review_target()).unwrap();
-        let card = review_card(&review);
+        let card = review_card(&review, Lang::Tr);
         assert_eq!(card.accent_color, Some(LETTERBOXD_ORANGE));
         let text = contents(&card);
         assert!(
@@ -2922,7 +3018,7 @@ mod tests {
 
         let mut plain = review.clone();
         plain.spoiler = false;
-        let plain_text = contents(&review_card(&plain));
+        let plain_text = contents(&review_card(&plain, Lang::Tr));
         assert!(!plain_text.contains("||"));
         assert!(
             plain_text.contains("walked\n\nso"),
@@ -2931,7 +3027,7 @@ mod tests {
 
         let mut long = review.clone();
         long.body = Some("words ".repeat(200));
-        let long_text = contents(&review_card(&long));
+        let long_text = contents(&review_card(&long, Lang::Tr));
         assert!(
             long_text.contains(
                 "…|| [Devamını oku](https://letterboxd.com/hollieamanda/film/parasite-2019/)"
@@ -2941,7 +3037,7 @@ mod tests {
 
         let mut heart_only = review;
         heart_only.rating = None;
-        let heart_text = contents(&review_card(&heart_only));
+        let heart_text = contents(&review_card(&heart_only, Lang::Tr));
         assert!(!heart_text.contains("### ★"), "{heart_text}");
         assert!(heart_text.contains("parasite-2019/)** ♥"), "{heart_text}");
     }
@@ -2953,7 +3049,7 @@ mod tests {
             user: "someone".into(),
             url: "https://letterboxd.com/someone/film/parasite-2019/2/".into(),
         };
-        let post = film_post(&film, Some(&link));
+        let post = film_post(&film, Some(&link), Lang::Tr);
         assert_eq!(
             post.url,
             "https://letterboxd.com/someone/film/parasite-2019/2/"
@@ -3019,13 +3115,13 @@ mod tests {
         assert_eq!(iso_minutes("PT95M"), Some(95));
         assert_eq!(iso_minutes("PT2H"), Some(120));
         assert_eq!(iso_minutes("2 hours"), None);
-        assert_eq!(runtime_label(133), "2 sa 13 dk");
-        assert_eq!(runtime_label(45), "45 dk");
-        assert_eq!(runtime_label(120), "2 sa");
-        assert_eq!(date_label((2019, 8, 9)), "9 Ağu 2019");
-        assert_eq!(bounded("a\r\n\r\n\r\nb", 100), "a\n\nb");
-        assert!(bounded(&"x".repeat(50), 10).ends_with(" *(devamı Letterboxd'da)*"));
-        assert_eq!(bounded("*a*", 100), r"\*a\*");
+        assert_eq!(runtime_label(133, Lang::Tr), "2 sa 13 dk");
+        assert_eq!(runtime_label(45, Lang::Tr), "45 dk");
+        assert_eq!(runtime_label(120, Lang::Tr), "2 sa");
+        assert_eq!(date_label((2019, 8, 9), Lang::Tr), "9 Ağu 2019");
+        assert_eq!(bounded("a\r\n\r\n\r\nb", 100, Lang::Tr), "a\n\nb");
+        assert!(bounded(&"x".repeat(50), 10, Lang::Tr).ends_with(" *(devamı Letterboxd'da)*"));
+        assert_eq!(bounded("*a*", 100, Lang::Tr), r"\*a\*");
     }
 
     #[test]
@@ -3034,7 +3130,7 @@ mod tests {
         review.spoiler = true;
         review.body = Some("end || open [link](https://evil.test)".into());
         review.film_title = "Film](https://evil.test)".into();
-        let text = contents(&review_card(&review));
+        let text = contents(&review_card(&review, Lang::Tr));
         assert!(
             !text.contains("son ||"),
             "the spoiler must not close early: {text}"
@@ -3061,6 +3157,7 @@ mod tests {
         let film = fetch(
             &client,
             &parsed("https://letterboxd.com/film/parasite-2019/"),
+            Lang::Tr,
         )
         .await
         .expect("a film card must be produced");
@@ -3069,14 +3166,19 @@ mod tests {
         let review = fetch(
             &client,
             &parsed("https://letterboxd.com/hollieamanda/film/parasite-2019/"),
+            Lang::Tr,
         )
         .await
         .expect("a review card must be produced");
         assert_eq!(review.author.name, "hollie amanda");
 
-        let profile = fetch(&client, &parsed("https://letterboxd.com/hollieamanda/"))
-            .await
-            .expect("a profile card must be produced");
+        let profile = fetch(
+            &client,
+            &parsed("https://letterboxd.com/hollieamanda/"),
+            Lang::Tr,
+        )
+        .await
+        .expect("a profile card must be produced");
         assert_eq!(profile.author.name, "hollie amanda");
         assert_eq!(
             profile.author.profile_url.as_deref(),
@@ -3085,13 +3187,13 @@ mod tests {
         let profile_text = contents(profile.custom_card.as_ref().unwrap());
         assert!(profile_text.contains("takipçi"), "{profile_text}");
 
-        let short = fetch(&client, &parsed("https://boxd.it/2bg8"))
+        let short = fetch(&client, &parsed("https://boxd.it/2bg8"), Lang::Tr)
             .await
             .expect("the short link must resolve");
         assert!(short.url.starts_with("https://letterboxd.com/film/"));
 
         // A short link can resolve to a profile too.
-        let short_profile = fetch(&client, &parsed("https://boxd.it/7GEH"))
+        let short_profile = fetch(&client, &parsed("https://boxd.it/7GEH"), Lang::Tr)
             .await
             .expect("the profile short link must resolve");
         assert_eq!(
@@ -3103,6 +3205,7 @@ mod tests {
         let rewatch = fetch(
             &client,
             &parsed("https://letterboxd.com/demiadejuyigbe/film/parasite-2019/2/"),
+            Lang::Tr,
         )
         .await
         .expect("a numbered review card must be produced");
@@ -3118,6 +3221,7 @@ mod tests {
         let custom = fetch(
             &client,
             &parsed("https://letterboxd.com/ashonfilm/film/poor-things-2023/"),
+            Lang::Tr,
         )
         .await
         .expect("a review card with a custom poster must be produced");
@@ -3146,7 +3250,7 @@ mod tests {
             vec![1590626713, 1589250929]
         );
 
-        let review = &review_post(&entries[0].review);
+        let review = &review_post(&entries[0].review, Lang::Tr);
         assert_eq!(review.url, "https://letterboxd.com/ana/film/hershey/");
         assert_eq!(review.author.name, "Ana B");
         assert_eq!(review.text, "First paragraph.\n\nSecond.");
@@ -3156,7 +3260,7 @@ mod tests {
         assert!(json.contains("Spoiler içerir"), "{json}");
         assert!(json.contains("1-hershey-0-1000-0-1500-crop.jpg"), "{json}");
 
-        let watch = &review_post(&entries[1].review);
+        let watch = &review_post(&entries[1].review, Lang::Tr);
         assert!(watch.text.is_empty(), "a watch entry has no text");
         let card = watch.custom_card.as_ref().expect("card");
         let json = serde_json::to_string(&card.components).unwrap();
@@ -3164,14 +3268,14 @@ mod tests {
         assert!(json.contains("** izledi"), "{json}");
         assert_eq!(buttons(card)[0].0, "Kaydı aç");
 
-        let message = review_embed_message(&entries[0].review);
+        let message = review_embed_message(&entries[0].review, Lang::Tr);
         let embed = &message["embeds"][0];
         assert_eq!(embed["author"]["name"], "Ana B inceledi");
         assert_eq!(embed["title"], "Hershey & Co (2026)");
         let mut mash = entries[1].review.clone();
         mash.film_title = "M*A*S*H".to_string();
         assert_eq!(
-            review_embed_message(&mash)["embeds"][0]["title"],
+            review_embed_message(&mash, Lang::Tr)["embeds"][0]["title"],
             r"M\*A\*S\*H (2025)"
         );
         assert!(
@@ -3187,12 +3291,75 @@ mod tests {
                 .contains("Spoiler içerir")
         );
         assert!(message.get("flags").is_none(), "classic embed: no V2 flag");
-        let watch = review_embed_message(&entries[1].review);
+        let watch = review_embed_message(&entries[1].review, Lang::Tr);
         assert_eq!(watch["embeds"][0]["author"]["name"], "Ana B izledi");
         assert!(
             watch.get("components").is_none(),
             "no buttons on a feed card"
         );
+    }
+
+    #[test]
+    fn english_cards_have_no_turkish_labels() {
+        let film = parse_film(FILM_HTML, "https://letterboxd.com/film/parasite-2019/").unwrap();
+        let review = parse_review(REVIEW_HTML, &review_target()).unwrap();
+        let profile = parse_profile(PROFILE_HTML, &profile_target()).unwrap();
+        let link = ReviewLink {
+            user: "ana".into(),
+            url: "https://letterboxd.com/ana/film/parasite-2019/".into(),
+        };
+        let cards = [
+            film_card(&film, Some(&link), Lang::En),
+            review_card(&review, Lang::En),
+            profile_card(&profile, Lang::En),
+        ];
+        let mut all = who_watched_card(&batman(), Vec::new(), 3, 1, Lang::En).to_string();
+        all.push_str(&review_embed_message(&review, Lang::En).to_string());
+        for card in &cards {
+            all.push_str(&json!([card.components, card.buttons]).to_string());
+        }
+        for label in [
+            "ratings",
+            "Directed by Bong Joon Ho",
+            "Cast: Song",
+            "Thriller · Comedy · Drama · 2 h 13 min · South Korea",
+            "Review by [ana]",
+            "Parasite poster",
+            "Trailer",
+            "reviewed",
+            "9 Aug 2019",
+            "Contains spoilers",
+            "43.6K likes",
+            "Open review",
+            "Open film",
+            "**64** watched this year",
+            "**16.7K** followers · **396** following",
+            "hollie amanda's avatar",
+            "Favorite films",
+            "Recent activity",
+            "rewatched",
+            "Diary",
+            "0 of 3 followed accounts watched it · 1 could not be read right now",
+        ] {
+            assert!(all.contains(label), "{label}: {all}");
+        }
+        for turkish in [
+            "ı",
+            "ğ",
+            "ş",
+            "Ağu",
+            " oy",
+            "Oyuncular",
+            "inceledi",
+            "film kart",
+            "Fragman",
+            "liste",
+            "Favori ",
+            "Filmler",
+            "posteri",
+        ] {
+            assert!(!all.contains(turkish), "{turkish}: {all}");
+        }
     }
 }
 

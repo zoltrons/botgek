@@ -262,7 +262,11 @@ fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     let missing = |post: &BuiltinPost| {
         post.translation.is_none()
             && !post.text.trim().is_empty()
-            && needs_translation(post.language.as_deref(), &engine.translation_target)
+            && needs_translation(
+                post.language.as_deref(),
+                &engine.translation_target,
+                &engine.translation_skip,
+            )
     };
     engine.auto_translate
         && (missing(post) || (engine.show_quote && post.quote.as_deref().is_some_and(missing)))
@@ -705,7 +709,11 @@ fn apply_translation(
         .map(str::trim)
         .filter(|text| !text.is_empty() && *text != post.text.trim());
     if let Some(text) = text
-        && needs_translation(post.language.as_deref(), &engine.translation_target)
+        && needs_translation(
+            post.language.as_deref(),
+            &engine.translation_target,
+            &engine.translation_skip,
+        )
     {
         post.text = strip_trailing_media_links(text);
         post.translation = Some(Translation {

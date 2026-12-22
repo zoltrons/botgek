@@ -4,10 +4,9 @@ use serenity::all::{
     Permissions, Ready, UserId, async_trait,
 };
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 static AI_COOLDOWNS: LazyLock<Mutex<HashMap<UserId, Instant>>> =
@@ -88,12 +87,13 @@ async fn consume_ai_budget(guild_id: Option<GuildId>) -> bool {
 
 use crate::config::Config;
 use crate::converters;
-use crate::settings::{AppSettings, GuildSettings};
+use crate::locale::Lang;
+use crate::settings::{GuildSettings, SharedSettings};
 use crate::utils::{DISCORD_CONTENT_LIMIT, truncate_chars};
 
 pub struct Handler {
     pub config: Config,
-    pub settings: Arc<RwLock<AppSettings>>,
+    pub settings: SharedSettings,
     pub http_client: reqwest::Client,
 }
 
@@ -114,7 +114,6 @@ impl EventHandler for Handler {
         info!("===========================================");
         info!("Botgek connected successfully!");
         info!("Logged in as: {}", ready.user.tag());
-        info!("WebUI: http://localhost:{}", self.config.web_port);
         info!("Conversion: native cards for all platforms (no proxy)");
         info!(
             "Instagram session cookie: {}",
@@ -137,7 +136,7 @@ impl EventHandler for Handler {
             }
         );
         info!(
-            "Delete original message (master switch; server/channel setting in the panel): {}",
+            "Delete original message (master switch; server/channel setting in /settings): {}",
             self.config.delete_original
         );
         info!("===========================================");
@@ -174,21 +173,24 @@ impl EventHandler for Handler {
             return;
         }
 
-        // An ordinary chat message without a link, bot mention or reply triggers nothing: skip
+        // An ordinary chat message without a link, bot mention or reply (where the AI is allowed)
+        // triggers nothing: skip
         // resolving the settings (a full copy) and the channel query.
         let could_convert = msg.content.contains("://");
         let could_chat =
             msg.message_reference.is_some() || msg.mentions.iter().any(|u| u.id == current_user_id);
-        if !could_convert && !could_chat {
+        if !could_convert && (!could_chat || !self.settings.read().await.ai_allowed(msg.guild_id)) {
             return;
         }
 
-        let parent_id = discord_thread_parent(&ctx, msg.guild_id, msg.channel_id).await;
-        let current_settings = self.settings.read().await.get_message_settings(
+        let current_settings = crate::locale::resolve(
+            &ctx,
+            &self.settings,
             msg.guild_id,
             msg.channel_id,
-            parent_id,
-        );
+            Some(msg.author.id),
+        )
+        .await;
 
         // Bot sources can only enter an explicitly enabled conversion. The AI flow below never runs
         // for bot input, and impersonation is forced off for bots.
@@ -219,6 +221,39 @@ impl EventHandler for Handler {
         if current_settings.enabled(crate::settings::Module::AiChat) {
             self.reply_with_ai(&ctx, &msg, current_user_id, &current_settings)
                 .await;
+        }
+    }
+
+    /// Greets a new server with the setup message. The event also fires for every known server at
+    /// startup and after an outage; `joined_at` tells a real join apart.
+    async fn guild_create(&self, ctx: Context, guild: serenity::all::Guild, is_new: Option<bool>) {
+        let age = crate::utils::unix_secs() as i64 - guild.joined_at.unix_timestamp();
+        if is_new == Some(true) && age < 600 {
+            info!(guild = %guild.id, "Joined a server");
+            crate::commands::settings::welcome(&ctx, &guild, &self.http_client, &self.config).await;
+        }
+    }
+
+    /// The bot was removed from a server: its settings and follows are deleted. An outage also
+    /// sends this event, marked as `unavailable`.
+    async fn guild_delete(
+        &self,
+        _ctx: Context,
+        incomplete: serenity::all::UnavailableGuild,
+        _full: Option<serenity::all::Guild>,
+    ) {
+        if incomplete.unavailable {
+            return;
+        }
+        let id = incomplete.id;
+        info!(guild = %id, "Left a server; deleting its data");
+        crate::store::blocking(move || crate::store::forget_guild(id)).await;
+        let cleared = crate::settings::update_guild(&self.settings, id, |_, guild| {
+            *guild = crate::settings::GuildOverride::default();
+        })
+        .await;
+        if let Err(err) = cleared {
+            error!(guild = %id, "Settings of the left server could not be deleted: {err:?}");
         }
     }
 
@@ -371,7 +406,7 @@ impl Handler {
                 // The details go only to the log: Discord users must not learn about the server
                 // configuration (.env, API key).
                 error!("Error while producing the AI reply: {e}");
-                ai_error_notice(&e).to_string()
+                ai_error_notice(&e, settings.engine.lang).to_string()
             }
         };
         // Safety: @everyone, role or user mentions in LLM output do not notify anyone.
@@ -429,30 +464,45 @@ async fn claim_ai_cooldown(user: UserId) -> bool {
 }
 
 /// Turns a provider error into a user-facing notice without secrets.
-fn ai_error_notice(error: &crate::ai::AiError) -> &'static str {
+fn ai_error_notice(error: &crate::ai::AiError, lang: Lang) -> &'static str {
     use crate::ai::AiError;
     match error {
         AiError::Busy | AiError::RateLimited(_) => {
-            "Model sağlayıcısı şu an yoğunluk veya hız sınırı nedeniyle yanıt veremedi. Birkaç saniye sonra tekrar dene."
+            lang.pick(
+                "Model sağlayıcısı şu an yoğunluk veya hız sınırı nedeniyle yanıt veremedi. Birkaç saniye sonra tekrar dene.",
+                "The model provider is too busy or hit a rate limit and could not reply. Try again in a few seconds.",
+            )
         }
         AiError::Auth(_)
         | AiError::BadRequest(_)
         | AiError::InvalidModel(_)
         | AiError::NoProvider(_) => {
-            "AI servisinin yapılandırmasında bir sorun var; bot sahibinin bakması gerekiyor."
+            lang.pick(
+                "AI servisinin yapılandırmasında bir sorun var; bot sahibinin bakması gerekiyor.",
+                "The AI service is not set up correctly; the bot owner needs to take a look.",
+            )
         }
         AiError::Blocked(_) => {
-            "Bu mesaja yanıt veremiyorum; model sağlayıcısının içerik filtresine takıldı."
+            lang.pick(
+                "Bu mesaja yanıt veremiyorum; model sağlayıcısının içerik filtresine takıldı.",
+                "I can't reply to this message; the model provider's content filter blocked it.",
+            )
         }
         AiError::Truncated => {
-            "Model uzun uzun düşündü ama bir cevaba varamadı 🤔 Soruyu biraz daha kısa sorar mısın?"
+            lang.pick(
+                "Model uzun uzun düşündü ama bir cevaba varamadı 🤔 Soruyu biraz daha kısa sorar mısın?",
+                "The model thought long and hard but never got to an answer 🤔 Could you ask a shorter question?",
+            )
         }
         AiError::Network(_)
         | AiError::Timeout
         | AiError::Unavailable(_)
         | AiError::Empty
         | AiError::Malformed(_) => {
-            "AI servisi şu an geçici olarak yanıt veremedi. Biraz sonra tekrar dene."
+            lang.pick(
+                "AI servisi şu an geçici olarak yanıt veremedi. Biraz sonra tekrar dene.",
+                "The AI service is temporarily unavailable. Try again in a bit.",
+            )
         }
     }
 }
@@ -595,11 +645,16 @@ mod tests {
     #[test]
     fn ai_error_notice_never_leaks_provider_details() {
         use crate::ai::AiError;
-        let notice = ai_error_notice(&AiError::Auth("invalid API key gsk_123".into()));
+        let notice = ai_error_notice(&AiError::Auth("invalid API key gsk_123".into()), Lang::Tr);
         assert!(!notice.contains("gsk_") && !notice.contains("401"));
-        let notice = ai_error_notice(&AiError::NoProvider("model nope not found".into()));
+        let notice = ai_error_notice(
+            &AiError::NoProvider("model nope not found".into()),
+            Lang::En,
+        );
         assert!(!notice.contains("nope") && !notice.contains("404"));
-        assert!(ai_error_notice(&AiError::RateLimited(String::new())).contains("hız sınırı"));
+        let limited = AiError::RateLimited(String::new());
+        assert!(ai_error_notice(&limited, Lang::Tr).contains("hız sınırı"));
+        assert!(ai_error_notice(&limited, Lang::En).contains("rate limit"));
     }
 
     #[test]

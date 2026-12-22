@@ -2,7 +2,7 @@
 //!
 //! A single type ([`Metric`]) in a single table; the label set is limited by enums and Discord ids
 //! are never labels. Names derive from the variants (`Cache(Webhook, Hit)` → `cache.webhook.hit`).
-//! JSON is produced only when MCP/WebUI asks; counters reset on restart.
+//! JSON is produced only when MCP asks; counters reset on restart.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -122,10 +122,14 @@ pub enum DbOp {
     Prune,
     Query,
     Healthy,
-    /// Letterboxd takip tablosu.
+    /// Letterboxd follow table.
     Follow,
     /// X avatar emoji share counter (accounts to keep permanently).
     Avatar,
+    /// Server settings.
+    Settings,
+    /// Client language of users.
+    Locale,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

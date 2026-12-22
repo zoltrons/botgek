@@ -18,6 +18,7 @@
 //! sending; if that fails the card goes out with the silent remote video. `secure_media` is
 //! supported too (some posts have their media only there).
 
+use crate::locale::Lang;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -224,6 +225,7 @@ pub async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
     client_id: &str,
+    lang: Lang,
 ) -> Result<BuiltinPost, String> {
     // A share link can lead to a comment: the comment id is read from the resolved permalink too.
     let url = resolve_permalink(client, &parsed.original_url).await?;
@@ -242,10 +244,10 @@ pub async fn fetch(
     if let Some(token) = oauth_token(client, client_id).await {
         let url = by_id_url(&id);
         match get_json_with_bearer::<RedditListing>(client, &url, &token).await {
-            Ok(listing) => match listings_to_post(&[listing], None) {
+            Ok(listing) => match listings_to_post(&[listing], None, lang) {
                 Ok(mut post) => {
                     if let Some(comment_id) = comment_id {
-                        post = graph_reply_card(client, post, &token, &id, comment_id).await;
+                        post = graph_reply_card(client, post, &token, &id, comment_id, lang).await;
                     }
                     prefill_link_preview(&mut post);
                     return Ok(post);
@@ -259,7 +261,7 @@ pub async fn fetch(
     // 2) Unauthenticated path: works on IPs that are not blocked (e.g. a home connection).
     let url = format!("https://www.reddit.com/comments/{id}.json?{query}");
     let listings: Vec<RedditListing> = get_reddit_json(client, &url).await?;
-    let mut post = listings_to_post(&listings, comment_id)?;
+    let mut post = listings_to_post(&listings, comment_id, lang)?;
     prefill_link_preview(&mut post);
     Ok(post)
 }
@@ -281,6 +283,7 @@ async fn graph_reply_card(
     token: &str,
     post_id: &str,
     comment_id: &str,
+    lang: Lang,
 ) -> BuiltinPost {
     let comments =
         reddit_gql::comments(client, token, REDDIT_USER_AGENT, post_id, Some(comment_id)).await;
@@ -301,7 +304,7 @@ async fn graph_reply_card(
     );
     let comment = gql_comment(comment, media);
     let parent = parent.map(|parent| gql_comment(parent, parent_media));
-    reply_card(&comment, parent.as_ref(), post)
+    reply_card(&comment, parent.as_ref(), post, lang)
 }
 
 fn gql_comment(comment: &reddit_gql::Comment, inline_media: Vec<Media>) -> RedditPost {
@@ -335,6 +338,7 @@ fn comments_query(comment_id: Option<&str>) -> String {
 fn listings_to_post(
     listings: &[RedditListing],
     comment_id: Option<&str>,
+    lang: Lang,
 ) -> Result<BuiltinPost, String> {
     let post = listings
         .first()
@@ -348,9 +352,9 @@ fn listings_to_post(
         .and_then(|parents| parents.first())
         .unwrap_or(post);
 
-    let built = reddit_to_post(post, content);
+    let built = reddit_to_post(post, content, lang);
     Ok(match comment_id.and_then(|id| find_comment(listings, id)) {
-        Some(comment) => reply_card(comment, None, built),
+        Some(comment) => reply_card(comment, None, built, lang),
         None => built,
     })
 }
@@ -456,8 +460,13 @@ fn find_comment_in_post<'a>(
 /// Reply card for a comment link: the card is the comment itself, the quote holds the replied-to
 /// comment and below it the post (with its title). Without comment text (deleted) the post card is
 /// returned.
-fn reply_card(comment: &RedditPost, parent: Option<&RedditPost>, post: BuiltinPost) -> BuiltinPost {
-    let Some(mut card) = comment_post(comment) else {
+fn reply_card(
+    comment: &RedditPost,
+    parent: Option<&RedditPost>,
+    post: BuiltinPost,
+    lang: Lang,
+) -> BuiltinPost {
+    let Some(mut card) = comment_post(comment, lang) else {
         return post;
     };
     // The quote shows only the post's title (its media goes to the gallery), so the body does not
@@ -471,7 +480,7 @@ fn reply_card(comment: &RedditPost, parent: Option<&RedditPost>, post: BuiltinPo
         .unwrap_or_default();
     card.sensitive = post.sensitive;
     card.source_spoiler = post.source_spoiler;
-    let replied = match parent.and_then(comment_post) {
+    let replied = match parent.and_then(|parent| comment_post(parent, lang)) {
         Some(mut parent) => {
             parent.sensitive = post.sensitive;
             parent.source_spoiler = post.source_spoiler;
@@ -480,19 +489,23 @@ fn reply_card(comment: &RedditPost, parent: Option<&RedditPost>, post: BuiltinPo
         }
         None => post,
     };
-    card.extra_label = Some(format!("Yanıt • {}", replied.author.name));
+    card.extra_label = Some(format!(
+        "{} • {}",
+        lang.pick("Yanıt", "Reply"),
+        replied.author.name
+    ));
     card.quote = Some(Box::new(replied));
     card
 }
 
 /// Turns a comment into the card model; `None` for a deleted/removed comment.
-fn comment_post(comment: &RedditPost) -> Option<BuiltinPost> {
+fn comment_post(comment: &RedditPost, lang: Lang) -> Option<BuiltinPost> {
     let body = comment
         .body
         .as_deref()
         .map(str::trim)
         .filter(|body| !body.is_empty() && *body != "[removed]" && *body != "[deleted]")?;
-    let mut card = reddit_to_post(comment, comment);
+    let mut card = reddit_to_post(comment, comment, lang);
     card.text = reddit_text(body);
     // The placeholder is removed only if the media went into the card; the unauthenticated JSON
     // path has none.
@@ -586,7 +599,7 @@ async fn read_json_response<T: DeserializeOwned>(
     serde_json::from_str(&text).map_err(|e| format!("JSON parsing failed ({url}): {e}"))
 }
 
-fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
+fn reddit_to_post(post: &RedditPost, content: &RedditPost, lang: Lang) -> BuiltinPost {
     // Deleted accounts arrive as `[deleted]` (or not at all): no profile link is built, or the card
     // would point at a broken address like `reddit.com/user/[deleted]`.
     let author_name = content
@@ -635,7 +648,8 @@ fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
         if !built.text.is_empty() {
             built.text.push_str("\n\n");
         }
-        built.text.push_str("**Görsel açıklamaları**");
+        let heading = lang.pick("Görsel açıklamaları", "Image captions");
+        built.text.push_str(&format!("**{heading}**"));
         for (index, caption) in captions.iter().enumerate() {
             if caption.is_empty() {
                 continue;
@@ -1250,7 +1264,7 @@ mod tests {
             .as_deref()
             .and_then(|parents| parents.first())
             .unwrap_or(post);
-        reddit_to_post(post, content)
+        reddit_to_post(post, content, Lang::Tr)
     }
 
     #[test]
@@ -1530,6 +1544,10 @@ mod tests {
         let post = parse(json);
 
         // `gallery_data.items[*].caption` takes precedence; the order matches the media.
+        let listings: Vec<RedditListing> = serde_json::from_str(json).unwrap();
+        let english = listings_to_post(&listings, None, Lang::En).unwrap();
+        assert!(english.text.contains("**Image captions**"));
+        assert!(!english.text.contains("Görsel"), "{}", english.text);
         assert!(
             post.text.contains("**Görsel açıklamaları**"),
             "the caption heading must be added: {}",
@@ -1681,10 +1699,10 @@ mod tests {
             ..Default::default()
         };
         for (post, content) in [(&marked, &plain), (&plain, &marked)] {
-            let built = reddit_to_post(post, content);
+            let built = reddit_to_post(post, content, Lang::Tr);
             assert!(built.sensitive && built.source_spoiler);
         }
-        let built = reddit_to_post(&plain, &plain);
+        let built = reddit_to_post(&plain, &plain, Lang::Tr);
         assert!(!built.sensitive && !built.source_spoiler);
     }
 
@@ -1753,7 +1771,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let card = comment_post(&comment).unwrap();
+        let card = comment_post(&comment, Lang::Tr).unwrap();
         assert_eq!(card.text, "be bolder  OP");
         assert_eq!(card.media.len(), 1);
 
@@ -1763,7 +1781,7 @@ mod tests {
             inline_media: Vec::new(),
             ..comment
         };
-        let card = comment_post(&bare).unwrap();
+        let card = comment_post(&bare, Lang::Tr).unwrap();
         assert!(card.text.starts_with("![video](hnvft7osm54i1)"));
         assert!(card.media.is_empty());
     }
@@ -1884,6 +1902,7 @@ mod tests {
         let post = listings_to_post(
             &serde_json::from_str::<Vec<RedditListing>>(json).expect("the listing must be valid"),
             Some("comment1"),
+            Lang::Tr,
         )
         .expect("the post must convert");
         assert_eq!(post.text, "comment text");
@@ -1901,6 +1920,7 @@ mod tests {
         let deleted = listings_to_post(
             &serde_json::from_str::<Vec<RedditListing>>(json).expect("the listing must be valid"),
             Some("deleted"),
+            Lang::Tr,
         )
         .expect("a deleted comment does not break the card");
         assert_eq!(deleted.title.as_deref(), Some("Post"));
@@ -1923,7 +1943,12 @@ mod tests {
             body: Some("parent".to_string()),
             ..Default::default()
         };
-        let card = reply_card(&comment, Some(&parent), post);
+        let card = reply_card(&comment, Some(&parent), post.clone(), Lang::Tr);
+        let english = reply_card(&comment, Some(&parent), post, Lang::En);
+        assert_eq!(
+            english.extra_label.as_deref(),
+            Some("Reply • u/parent_commenter")
+        );
         assert_eq!(
             card.extra_label.as_deref(),
             Some("Yanıt • u/parent_commenter")
@@ -1945,6 +1970,7 @@ mod tests {
         let post = listings_to_post(
             &serde_json::from_str::<Vec<RedditListing>>(json).expect("the listing must be valid"),
             Some("c1"),
+            Lang::Tr,
         )
         .expect("a negative score must not break the response");
         assert_eq!(post.stats.likes, 0, "a negative score is clamped to zero");
@@ -2084,7 +2110,7 @@ mod tests {
             user_comment: None,
             original_url: format!("https://www.reddit.com/comments/{id}"),
         };
-        let post = fetch(&client, &parsed, DEFAULT_CLIENT_ID)
+        let post = fetch(&client, &parsed, DEFAULT_CLIENT_ID, Lang::Tr)
             .await
             .expect("the Reddit post must be fetched");
 
@@ -2108,7 +2134,7 @@ mod tests {
             user_comment: None,
             original_url: format!("https://www.reddit.com/comments/{id}/_/{}/", comment.id),
         };
-        let post = fetch(&client, &parsed, DEFAULT_CLIENT_ID)
+        let post = fetch(&client, &parsed, DEFAULT_CLIENT_ID, Lang::Tr)
             .await
             .expect("the Reddit comment link must be fetched");
         assert_eq!(
