@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Ajanlar ve geliştiriciler için hızlı kod gezinme aracı. Büyük dosyayı baştan sona okumak yerine
-# önce çatısına bakılır, sonra yalnızca gereken aralık okunur.
+# Fast code navigation for agents and developers: look at the outline of a large file first, then read
+# only the range you need.
 #
-#   scripts/outline.sh --tree            # her kaynak dosya: satır sayısı + ilk //! satırı
-#   scripts/outline.sh FILE|DIR ...      # öğe çatısı (fn/struct/enum/...) satır numaralarıyla
-#   scripts/outline.sh --find ADI        # bir tanımın nerede olduğu (fn/struct/enum/trait/const/...)
-#   scripts/outline.sh --refs ADI        # ADI'nın kullanıldığı dosyalar ve sayıları
-#   scripts/outline.sh --check           # docs/agents/MAP.md depoyla ayrışmış mı
+#   scripts/outline.sh --tree            # every source file: line count + first //! line
+#   scripts/outline.sh FILE|DIR ...      # item outline (fn/struct/enum/...) with line numbers
+#   scripts/outline.sh --find NAME       # where a definition is (fn/struct/enum/trait/const/...)
+#   scripts/outline.sh --refs NAME       # files that use NAME, with counts
+#   scripts/outline.sh --check           # does docs/agents/MAP.md match the repository?
 #
-# Çıktı her zaman çalışma ağacının o anki hâlidir; satır numaraları bu yüzden güvenilirdir ve
-# hiçbir yere kaydedilmez.
+# The output always reflects the current working tree, so the line numbers are reliable; they are not
+# stored anywhere.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# `cut -c` Türkçe karakteri ortadan bölmesin diye UTF-8 yerel ayarı seçilir.
+# Pick a UTF-8 locale so that `cut -c` does not split a multi-byte character.
 for loc in C.UTF-8 C.utf8 en_US.UTF-8; do
   if locale -a 2>/dev/null | grep -qix "$loc"; then export LC_ALL=$loc; break; fi
 done
@@ -24,37 +24,37 @@ ITEM='^[[:space:]]{0,4}(pub(\([a-z]+\))? )?(async )?(unsafe )?(fn|struct|enum|tr
 
 src_files() { git ls-files --cached --others --exclude-standard 'src/*' | grep -E '\.(rs|js|css|html)$'; }
 
-# Test modülleri (`#[cfg(test)] mod ... { }`) atlanır, yalnızca konumları ve test sayıları yazılır;
-# dosya ortasındaki test modülünden sonra gelen üretim kodu da çatıya girer.
+# Test modules (`#[cfg(test)] mod ... { }`) are skipped except for their position and test count;
+# production code after a test module in the middle of a file is still listed.
 outline_rs() {
   local f=$1
-  echo "== $f ($(wc -l <"$f" | tr -d ' ') satır)"
+  echo "== $f ($(wc -l <"$f" | tr -d ' ') lines)"
   awk '
     /^#\[cfg\(test\)\]/ { pend = 1; next }
     pend && /^mod [A-Za-z_0-9]+ *\{/ { intest = 1; start = NR; nt = 0; pend = 0; next }
     { pend = 0 }
     intest {
       if ($0 ~ /^[[:space:]]*#\[(tokio::)?test\]/) nt++
-      if ($0 ~ /^\}/) { intest = 0; printf "@testler %d-%d (%d test)\n", start, NR, nt }
+      if ($0 ~ /^\}/) { intest = 0; printf "@tests %d-%d (%d tests)\n", start, NR, nt }
       next
     }
     { printf "%d:%s\n", NR, $0 }
   ' "$f" |
-    grep -E "^@testler|^[0-9]+:${ITEM#^}" |
+    grep -E "^@tests|^[0-9]+:${ITEM#^}" |
     sed -E 's/[[:space:]]*\{[[:space:]]*$//; s/[[:space:]]+/ /g' | cut -c1-110 || true
 }
 
 outline_js() {
   local f=$1
-  echo "== $f ($(wc -l <"$f" | tr -d ' ') satır)"
-  grep -nE '^(async )?function |^(const|let) [A-Za-z_$]+ = (async )?(\(|function)|^// ──' "$f" |
+  echo "== $f ($(wc -l <"$f" | tr -d ' ') lines)"
+  grep -nE '^(async )?function |^(const|let) [A-Za-z_$]+ = (async )?(\(|function)|^/\* [^.:]+ \*/$' "$f" |
     sed -E 's/[[:space:]]*\{[[:space:]]*$//' | cut -c1-110
 }
 
 outline_other() {
   local f=$1
-  echo "== $f ($(wc -l <"$f" | tr -d ' ') satır)"
-  grep -nE '^(/\* ──|<!-- ──|  <(section|template) |<section )' "$f" | cut -c1-110 || true
+  echo "== $f ($(wc -l <"$f" | tr -d ' ') lines)"
+  grep -nE '^(/\* [^.:]+ \*/$|<!-- |  <(section|template) |<section )' "$f" | cut -c1-110 || true
 }
 
 outline() {
@@ -63,7 +63,7 @@ outline() {
     git ls-files "$target" | grep -E '\.(rs|js)$' | while read -r f; do outline "$f"; done
     return
   fi
-  [ -f "$target" ] || { echo "yok: $target" >&2; return 1; }
+  [ -f "$target" ] || { echo "not found: $target" >&2; return 1; }
   case "$target" in
     *.rs) outline_rs "$target" ;;
     *.js) outline_js "$target" ;;
@@ -93,48 +93,48 @@ refs() {
 
 check() {
   local bad=0 f p
-  [ -f "$MAP" ] || { echo "$MAP yok" >&2; exit 1; }
-  # 1) Her kaynak dosya haritada geçmeli.
+  [ -f "$MAP" ] || { echo "$MAP not found" >&2; exit 1; }
+  # 1) Every source file must be on the map.
   for f in $(git ls-files --cached --others --exclude-standard 'src/*.rs' 'tests/*.cjs'); do
     if ! grep -qF "$f" "$MAP"; then
-      echo "haritada yok: $f"
+      echo "not on the map: $f"
       bad=1
     fi
   done
-  # 2) Her modül belgesi modül dizininde (docs/modules/README.md) listelenmeli; harita oraya yönlendirir.
+  # 2) Every module doc must be in the module index (docs/modules/README.md), which the map points to.
   for f in $(git ls-files --cached --others --exclude-standard 'docs/modules/*.md' 'docs/modules/platforms/*.md'); do
     [ "$f" = docs/modules/README.md ] && continue
     if ! grep -qF "${f#docs/modules/}" docs/modules/README.md; then
-      echo "modül dizininde yok: $f"
+      echo "not in the module index: $f"
       bad=1
     fi
   done
-  # 3) Haritadaki her yol var olmalı.
+  # 3) Every path on the map must exist.
   for p in $(grep -oE '`(src|docs|tests|scripts)/[A-Za-z0-9_./-]+`' "$MAP" | tr -d '`' | sort -u); do
     if [ ! -e "$p" ] && ! git ls-files --error-unmatch "$p" >/dev/null 2>&1; then
-      echo "haritada olan yol yok: $p"
+      echo "path on the map does not exist: $p"
       bad=1
     fi
   done
-  # 4) Haritadaki çıplak belge adları (converters.md gibi) docs/ altında bulunmalı.
+  # 4) Bare doc names on the map (such as converters.md) must exist under docs/.
   for p in $(grep -oE '[A-Za-z_-]+\.md' "$MAP" | sort -u); do
     if ! git ls-files --cached --others --exclude-standard 'docs/*' '*.md' | grep -qE "(^|/)${p}$"; then
-      echo "haritadaki belge yok: $p"
+      echo "doc on the map does not exist: $p"
       bad=1
     fi
   done
   if [ "$bad" -eq 0 ]; then
-    echo "harita güncel"
+    echo "map is up to date"
   else
-    echo "-> $MAP dosyasını güncelleyin" >&2
+    echo "-> update $MAP" >&2
     exit 1
   fi
 }
 
 case "${1:-}" in
   --tree) tree ;;
-  --find) [ -n "${2:-}" ] || { echo "kullanım: --find ADI" >&2; exit 2; }; find_def "$2" ;;
-  --refs) [ -n "${2:-}" ] || { echo "kullanım: --refs ADI" >&2; exit 2; }; refs "$2" ;;
+  --find) [ -n "${2:-}" ] || { echo "usage: --find NAME" >&2; exit 2; }; find_def "$2" ;;
+  --refs) [ -n "${2:-}" ] || { echo "usage: --refs NAME" >&2; exit 2; }; refs "$2" ;;
   --check) check ;;
   ""|-h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) for t in "$@"; do outline "$t"; done ;;

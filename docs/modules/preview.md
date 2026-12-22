@@ -1,73 +1,69 @@
-# Önizleme ve güvenli HTTP
+# Preview and safe HTTP
 
-## Görev
+## Purpose
 
-Kullanıcıdan gelen ya da sayfalardan çıkan URL'leri güvenle çekmek, sayfaların OpenGraph etiketlerini
-okumak ve API'si olmayan platformlar için genel önizleme kartı üretmek.
+Fetch URLs from users or web pages safely, read OpenGraph tags and make a generic preview card for platforms
+without an API.
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `builtin/safe_http.rs` | `public_get`: DNS ve yönlendirmeleri doğrulayan, adresi sabitleyen HTTP istemcisi. |
-| `builtin/preview.rs` | Beş OG-tabanlı platformun ortak önizleme sınırı. |
-| `builtin/opengraph.rs` | `og:` ve `twitter:` meta etiketi çözümleyicisi. |
+| `builtin/safe_http.rs` | `public_get`: HTTP client that verifies DNS and redirects and pins the address. |
+| `builtin/preview.rs` | Preview boundary shared by the OG-based adapters. |
+| `builtin/opengraph.rs` | Parser of `og:` and `twitter:` meta tags. |
 
-## Girdi ve çıktı
+## Input and output
 
-- `safe_http::public_get(...)`: güvenli GET, sınırlı gövde.
-- `preview::fetch(parsed, platform) -> Result<BuiltinPost, String>`: genel önizleme gönderisi.
-- `preview::from_external_html(url, platform, html)`: HTML elde olan çağıranlar için (Tumblr).
-- `opengraph`: meta etiketlerini anahtar/değer olarak döner.
+- `safe_http::public_get(...)`: safe GET with a bounded body.
+- `preview::fetch(parsed, platform) -> Result<BuiltinPost, String>`: generic preview post.
+- `preview::from_external_html(url, platform, html)`: for callers that already have the HTML (Tumblr).
 
-## Nasıl çalışır
+## How it works
 
 ### `safe_http`
 
-Amaç SSRF'yi önlemektir. İstek öncesi ve her yönlendirmede:
+The purpose is to prevent SSRF. Before the request and on every redirect:
 
-- Uç nokta `allowed_endpoint` denetiminden geçer: herkese açık HTTP(S), yalnızca 80 ve 443 portları.
-- Ana makine çözülür; sonuç boş olmamalı, 16 adresi aşmamalı ve **tüm** adresler herkese açık olmalı. Loopback, özel, link-local, paylaşılan,
-  belgeleme, çok noktaya yayın ve IPv6 geçiş aralıkları reddedilir (`public_v4`, IPv6 eşdeğeri).
-- Bağlantı doğrulanan adrese **sabitlenir**: aynı ana makine için DNS ikinci kez çözülmez (DNS rebinding
-  engeli). Sabitlenmiş istemciler 90 sn ve en fazla 32 girdiyle önbelleklenir ve yalnızca aynı doğrulanmış
-  adres kümesi için yeniden kullanılır.
-- En fazla 3 yönlendirme izlenir, her yönlendirme baştan doğrulanır. İstek başına zaman aşımı çağıran tarafça verilir.
-- `public_get_with` her adımda ek başlık gönderebilir. `cookie` başlığı yalnızca
-  ilk adresin sitesinde (Public Suffix List'e göre kayıtlı alan adı, `psl`) gönderilir; başka siteye yönlendirmede düşürülür.
+- `allowed_endpoint`: public HTTP(S) on ports 80 and 443 only, without credentials.
+- The host is resolved; the result must not be empty or exceed 16 addresses, and **all** addresses must be
+  public. Loopback, private, link-local, shared, documentation, multicast and IPv6 transition ranges are
+  rejected.
+- The connection is **pinned** to the verified addresses: DNS is not queried again (DNS rebinding protection).
+  Pinned clients are cached for 90 s (at most 32) and reused only for the same address set.
+- At most 3 redirects, each verified from scratch. The caller supplies the timeout.
+- `public_get_with` sends extra headers on every hop. A `cookie` header goes only to the site of the first
+  address (registrable domain by the Public Suffix List, `psl`) and is dropped on a redirect to another site.
 
 ### `preview`
 
-Facebook, Pixiv, Tumblr ve YouTube adaptörleri kendi veri yolu okunamadığında buraya düşer (kaynak yorumu
-"yalnızca OG kullanan adaptörler" der). Toplam süre `REQUEST_TIMEOUT` (6 sn) ile sınırlıdır. Sayfa taşıması DNS'i her yönlendirmede doğrular.
+Facebook, Pixiv, Tumblr, Twitch and YouTube fall back to this when their own data path cannot be read. Total
+time `REQUEST_TIMEOUT` (6 s).
 
-Reddedilen sayfalar: yalnızca giriş isteyen, genel "bu içeriği görmek için giriş yapın" sayfaları
-(`generic`), farklı ana makineye yönlenenler, kimlik bilgisi ya da `javascript:` içerenler. Medya
-adresinin yalnızca sözdizimi ve DNS'i yayından önce denetlenir. Bu, medyanın sonra oynatılabileceğinin
-garantisi değildir. Medya indirilmez.
+Rejected pages: login-only and generic "log in to see this" pages (`generic`), redirects to another host, and
+addresses with credentials or `javascript:`. Only the syntax and DNS of a media address are checked before
+publishing, which does not guarantee that it stays playable. Media are not downloaded.
 
-Önizleme metni ortak markdown sözleşmesini izler (`escape_preview_markdown`), kullanıcı adı yoksa yazar
-nötr kalır.
+Preview text follows the shared markdown contract (`escape_preview_markdown`).
 
 ### `opengraph`
 
-HTML'de `<meta property="og:*">` ve `twitter:*` etiketlerini okur. Tırnak karakteri içeren değerler,
-kaçak tırnaklar ve önek benzeri öznitelik adları (`data-og:title` gibi) doğru işlenir. `og:title` yoksa
-`<title>` kullanılır.
+Reads `<meta property="og:*">` and `twitter:*` tags. Values with quote characters, stray quotes and attribute
+names with a similar prefix (such as `data-og:title`) are handled correctly. Without `og:title` the `<title>`
+is used.
 
-## Değişmezler
+## Invariants
 
-- Kullanıcı kaynaklı her URL `safe_http` üzerinden gider. Doğrudan `reqwest` çağırmayın.
-- `og:url` güvenilmez. `LinkPreview.url` yalnızca DNS ve yönlendirme doğrulamasından geçen son URL'dir.
-- Önizleme görseli indirilmez.
-- Loopback test sunucuları normal akışta reddedilir. Testler fixture için ayrı yol kullanır.
+- Every URL from a user goes through `safe_http`. Do not call `reqwest` directly.
+- `og:url` is not trusted. `LinkPreview.url` is only the final URL after DNS and redirect checks.
+- The preview image is not downloaded.
+- Loopback test servers are rejected in the normal flow; tests use a separate path for fixtures.
 
-## Değiştirirken
+## When changing
 
-Yeni OG tabanlı platform: `preview::fetch(parsed, Platform::X)` çağıran küçük bir adaptör yazın. Genel
-sayfa filtresini (`generic`) gevşetmeyin, yanlış önizlemeler buradan sızar.
+New OG-based platform: a small adapter that calls `preview::fetch(parsed, Platform::X)`. Do not loosen the
+`generic` filter; wrong previews slip in through it.
 
-## Testler
+## Tests
 
-`cargo test --locked safe_http`, `cargo test --locked preview`, `cargo test --locked opengraph`. Özel ve
-ayrılmış adres reddi, yönlendirme doğrulaması ve istemci yeniden kullanımı için testler vardır.
+`cargo test --locked safe_http`, `cargo test --locked preview`, `cargo test --locked opengraph`.

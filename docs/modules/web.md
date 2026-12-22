@@ -1,93 +1,95 @@
-# Web paneli
+# Web panel
 
-## Görev
+## Purpose
 
-Axum ile servis edilen yönetim paneli: ayarları okur ve kaydeder, Discord rol ve kanal listelerini verir,
-sağlık ve metrik uçlarını sunar. Panel statik dosyalardan oluşur ve ikiliye gömülüdür. MCP uç noktası da
-aynı sunucuda çalışır (bkz. [mcp.md](mcp.md)).
+The admin panel served with Axum: reads and saves settings, lists Discord roles and channels and offers health
+and metrics endpoints. The panel consists of static files embedded in the binary. The MCP endpoint runs on the
+same server (see [mcp.md](mcp.md)).
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `src/web/mod.rs` | Router, güvenlik başlıkları, ayar okuma ve kaydetme, Discord rol ve kanal uçları, varlık servisi. |
-| `src/web/auth.rs` | Oturum, giriş, çıkış, CSRF başlığı kontrolü. Ana token bu dosyanın dışına çıkmaz. |
-| `src/web/ui/index.html`, `app.css`, `app.js` | Panel arayüzü (derleme anında `include_str!` ile gömülür). |
-| `src/web/ui/login.html`, `login.js` | Giriş sayfası. |
-| `tests/web-ui.test.cjs` | Panel testleri (Node, bağımlılıksız). |
-| `tests/fixtures/settings-resolution.json` | Rust ve JS çözümlemesinin ortak sözleşmesi. |
+| `src/web/mod.rs` | Router, security headers, reading and saving settings, Discord role and channel endpoints, assets. |
+| `src/web/auth.rs` | Session, login, logout, CSRF header check. The master token never leaves this file. |
+| `src/web/ui/index.html`, `app.css`, `app.js` | Panel interface (embedded with `include_str!`). |
+| `src/web/ui/login.html`, `login.js` | Login page. |
+| `tests/web-ui.test.cjs` | Panel tests (Node, no dependencies). |
+| `tests/fixtures/settings-resolution.json` | Shared contract of the Rust and JS resolution. |
 
-## Uç noktalar
+## Endpoints
 
-Korumasız: `GET /login`, `/login.js`, `/app.css`, `POST /api/auth/login`, `GET /api/health`, `GET /api/ready` (yalnızca iki boolean; Docker `HEALTHCHECK` okur).
-Oturum gerektirir:
+Public: `GET /login`, `/login.js`, `/app.css`, `POST /api/auth/login`, `GET /api/health`, `GET /api/ready`
+(two booleans only; read by the Docker `HEALTHCHECK`). With a session:
 
-| Uç | Ne yapar |
+| Endpoint | What it does |
 | --- | --- |
-| `GET /` , `/app.js` | Panel. Oturum yoksa `/` giriş sayfasına yönlenir, diğerleri 401 döner. |
-| `GET /api/settings` | Etkin global ayarlar. `ETag` başlığı ayar revizyonunu taşır. |
-| `POST /api/settings` | Ayarları kaydeder. `If-Match` zorunludur (yoksa 428); revizyon uyuşmazsa 412 ve `conflict: true`. |
-| `GET /api/info` | Sürüm ve port bilgisi. |
-| `GET /api/discord/roles`, `/api/discord/channels` | Sunucu rolleri ve kanalları (Discord önbelleğinden). |
-| `GET /api/metrics` | Telemetri anlık görüntüsü. |
-| `GET /api/logs` | Bellek içi log halkasının en yeni 200 `info`+ girdisi; panelin "Son olaylar" bölümü okur. |
-| `POST /api/auth/logout` | Oturumu kapatır. |
+| `GET /`, `/app.js` | The panel. Without a session `/` redirects to the login page, the others return 401. |
+| `GET /api/settings` | Current settings. The `ETag` header carries the settings revision. |
+| `POST /api/settings` | Saves the settings. `If-Match` is mandatory (otherwise 428); a different revision gives 412 and `conflict: true`. |
+| `GET /api/info` | Version and port. |
+| `GET /api/discord/roles`, `/api/discord/channels` | Server roles and channels (from the Discord cache). |
+| `GET /api/metrics` | Telemetry snapshot. |
+| `GET /api/logs` | The newest 200 `info`+ entries of the in-memory log ring, for the panel's "Recent events". |
+| `POST /api/auth/logout` | Ends the session. |
 
-`/mcp` aynı router içinde, kendi Bearer kimlik doğrulamasıyla gelir.
+`/mcp` is on the same server with its own Bearer authentication.
 
-## Nasıl çalışır
+## How it works
 
-### Kimlik doğrulama
+### Authentication
 
-- Giriş `ADMIN_TOKEN` ile yapılır. Token 32 ile 512 karakter olmalı ve sabit zamanlı karşılaştırılır
-  (`utils::secret_matches`). Token yoksa panel açılmaz, bot çalışmaya devam eder.
-- Oturum 8 saat sürer, çerez adı `botgek_session`, `HttpOnly` ve `SameSite=Strict`. `WEB_SECURE_COOKIE=true`
-  `Secure` ekler. En fazla 64 eşzamanlı oturum.
-- Giriş hız sınırı: istemci adresi başına 60 sn içinde 20 başarısız deneme, izlenen adres tablosu en fazla
-  1024 girdi. IPv6 adresler /64 önekine, IPv4'e eşlenmiş adresler IPv4'e indirgenir (`rate_key`).
-  Bağlantı güvenilen proxy'den geliyorsa adres `X-Forwarded-For`'un son girdisinden alınır (`client_ip`):
-  `WEB_TRUSTED_PROXIES` tanımlıysa yalnızca listedeki adresler, tanımsızsa her yerel/özel adres.
-- `auth::csrf`: GET, HEAD ve OPTIONS dışındaki her istek `X-Botgek-Request: 1` başlığını taşımalıdır.
-  Yoksa 403.
+- Login uses `ADMIN_TOKEN` (32 to 512 characters), compared in constant time (`utils::secret_matches`).
+  Without a token the panel stays closed and the bot keeps running.
+- A session lasts 8 hours; cookie `botgek_session`, `HttpOnly`, `SameSite=Strict`, plus `Secure` with
+  `WEB_SECURE_COOKIE=true`. At most 64 concurrent sessions. A restart ends all of them.
+- Login rate limit: 20 failed attempts per client address within 60 s; the table tracks at most 1024
+  addresses. IPv6 addresses are reduced to their /64 prefix, IPv4-mapped ones to IPv4 (`rate_key`). On a
+  connection from a trusted proxy the address is the last entry of `X-Forwarded-For` (`client_ip`): only the
+  addresses in `WEB_TRUSTED_PROXIES` if set, otherwise any local/private address.
+- `auth::csrf`: every request except GET, HEAD and OPTIONS needs the header
+  `X-Botgek-Request: 1`, or it is rejected (403). CORS is not enabled.
 
-### Ayar kaydetme
+### Saving settings
 
-Panel (`POST /api/settings`) ve MCP (`settings_patch`) tek yoldan kaydeder: `web::commit_settings`.
+The panel (`POST /api/settings`) and MCP (`settings_patch`) save through the same path,
+`web::commit_settings`:
 
-1. Kilit altında beklenen revizyon (panelde `If-Match`) mevcut ayarın hash'iyle karşılaştırılır. İki sekme
-   aynı anda kaydederse yalnızca ilki geçer.
-2. Yeni ayar kurulur (panel: gövdenin kendisi; MCP: güncel ayar + yama), `schema_version` sunucudaki değerde
-   tutulur ve `AppSettings::sanitize` uygulanır.
-3. Dosya atomik yazılır, sonra bellekteki ayar değiştirilir. İş HTTP istemcisi koparsa bile tamamlanır.
+1. Under the lock the expected revision (`If-Match` from the panel) is compared with the hash of the current
+   settings. If two tabs save at once only the first passes.
+2. The new settings are built (panel: the body itself; MCP: current settings + patch), `schema_version` keeps
+   the server's value and `AppSettings::sanitize` runs.
+3. The file is written atomically, then memory is replaced. The work completes even if the HTTP client
+   disconnects.
 
-### Güvenlik başlıkları
+### Security headers
 
-`add_security_headers` her yanıta ekler: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
-`Referrer-Policy`, `Permissions-Policy` ve katı bir `Content-Security-Policy` (`script-src 'self'`, satır içi
-betik yok, `frame-ancestors 'none'`). Statik varlıklar `ETag` ile yeniden doğrulanır, diğer yanıtlar
+`add_security_headers` adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`,
+`Permissions-Policy` and a strict `Content-Security-Policy` (`script-src 'self'`, no inline scripts,
+`frame-ancestors 'none'`) to every response. Static assets are revalidated with an `ETag`; other responses are
 `no-store`.
 
-### Arayüz
+### Interface
 
-`app.js` ayarları yükler, global, sunucu ve kanal kapsamlarını çözer (Rust ile aynı mantık), düzenlemeleri
-toplar ve `POST /api/settings` ile gönderir. Satır içi olay yöneticisi kullanılmaz, CSP buna dayanır.
+`app.js` loads the settings, resolves the global, server and channel scopes (same logic as Rust), collects
+edits and posts them. No inline event handlers are used; the CSP relies on this.
 
-## Değişmezler
+## Invariants
 
-- Panel, kimlik bilgisini tarayıcı depolamasına yazmaz.
-- Yeni durum değiştiren uç `csrf` katmanı arkasında olmalı.
-- Rust ve JS çözümleme mantığı aynı fixture ile test edilir. Birini değiştiren ikisini de günceller.
-- `index.html`, `app.js` ve `app.css` arasındaki kimlik, sınıf ve rota uyumu Rust testinde kontrol edilir
+- The panel never writes credentials to browser storage.
+- A new state-changing endpoint must be behind the `csrf` layer.
+- Rust and JS resolution are tested with the same fixture. Whoever changes one updates both.
+- A Rust test checks that ids, classes and routes in `index.html`, `app.js` and `app.css` match
   (`panel_assets_agree_on_ids_classes_controls_and_routes`).
-- Yanıtlarda sır yoktur. Sistem istemi ve rol kimlikleri hassas sayıldığı için önbelleğe alınmaz.
+- Responses contain no secrets. The system prompt and role ids are considered sensitive and are not cached.
 
-## Değiştirirken
+## When changing
 
-- Yeni ayar alanı: [settings.md](settings.md) kontrol listesi, sonra `index.html`, `app.js` ve testler.
-- Yeni uç: `build_router` içinde doğru gruba (korumalı ya da korumasız) ekleyin.
-- Yeni statik varlık: `include_str!` sabiti, `asset_etag` ve router kaydı.
+- New setting: checklist in [settings.md](settings.md), then `index.html`, `app.js` and tests.
+- New endpoint: add it to the right group (protected or public) in `build_router`.
+- New static asset: `include_str!` constant, `asset_etag` and router entry.
 
-## Testler
+## Tests
 
 ```sh
 cargo test --locked web

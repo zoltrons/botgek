@@ -1,107 +1,100 @@
-# Ayarlar ve rol politikası
+# Settings and role policy
 
-## Görev
+## Purpose
 
-`settings.json` şemasını tanımlar, global, sunucu ve kanal katmanlarını tek bir etkin ayara çözer,
-doğrular, atomik yazar ve eski dosyaları göç ettirir. `policy.rs` rol filtresi kararını verir.
+Defines the `settings.json` schema, resolves the global, server and channel layers into one effective setting,
+validates and writes atomically. `policy.rs` decides the role filter.
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `src/settings.rs` | `AppSettings`, `GuildSettings`, `GuildOverride`, `Overrides`, `Module`, `PerModule`, `EngineSettings`, `AiSettings`, `EmojiSettings`, `RoleFilterSettings`, çözümleme, yükleme ve kaydetme. |
-| `src/policy.rs` | `allows(...)`: rol filtresinin tek karar noktası. Dönüşüm ve AI sohbeti aynı fonksiyonu kullanır. |
-| `tests/fixtures/settings-resolution.json` | Rust ve panelin JS kodunun paylaştığı çözümleme sözleşmesi. |
+| `src/settings.rs` | `AppSettings`, `GuildSettings`, `GuildOverride`, `Overrides`, `Module`, `PerModule`, `EngineSettings`, `AiSettings`, `EmojiSettings`, `RoleFilterSettings`, resolution, loading and saving. |
+| `src/policy.rs` | `allows(...)`: the single decision point of the role filter, used by conversions and AI chat. |
+| `tests/fixtures/settings-resolution.json` | Resolution contract shared by Rust and the panel's JS. |
 
-## Girdi ve çıktı
+## Input and output
 
-- Girdi: `settings.json` dosyası, panelden gelen `POST /api/settings`, MCP `settings_patch`.
-- Çıktı: `GuildSettings`, yani bir mesaj için çözümlenmiş etkin ayar.
+- Input: `settings.json`, `POST /api/settings` from the panel, MCP `settings_patch`.
+- Output: `GuildSettings`, the effective settings resolved for one message.
 
-## Nasıl çalışır
+## How it works
 
-### Şema
+### Schema
 
-`AppSettings` alanları: `schema_version`, `modules`, `role_filters`, `ai`, `engine`, `guilds`.
-`SETTINGS_SCHEMA_VERSION` şu an 3'tür.
+`AppSettings` fields: `schema_version`, `modules`, `role_filters`, `ai`, `engine`, `guilds`.
+`SETTINGS_SCHEMA_VERSION` is 3.
 
-- `modules` (`PlatformModules = PerModule<bool>`): `Module` enum'unun her değeri için bir anahtar (`ai_chat` dahil).
-  Hepsi varsayılan açıktır. Bilinmeyen anahtar okunurken atlanır, eksik anahtar varsayılanı alır.
-- `role_filters` (`PerModule<RoleFilterSettings>`): modül başına `RoleFilterSettings` (`mode`: `disabled`, `blacklist` ya da `allowlist`; en fazla 200 rol kimliği).
-- `engine` (`EngineSettings`): `respond_to_bots`, `sensitive_mode`, `max_video_mb`
-  (1 ile 100), `show_metrics`, `show_timestamp`, `show_community_note`, `show_quote`, `auto_translate`,
-  `translation_target`, `impersonate_user`, `impersonate_skip_replies`, `delete_original`, `emojis`.
-- `ai` (`AiSettings`): model ve sistem istemi (persona).
-- `guilds`: sunucu kimliğine göre seyrek override. `GuildOverride` = düzleştirilmiş `Overrides` + `channels` (kanal kimliği → `Overrides`).
+- `modules` (`PerModule<bool>`): one key per `Module` value (including `ai_chat`), all on by default. Unknown
+  keys are skipped when reading, missing ones get the default.
+- `role_filters` (`PerModule<RoleFilterSettings>`): `mode` (`disabled`, `blacklist` or `allowlist`) and at
+  most 200 role ids per module.
+- `engine` (`EngineSettings`) and `ai` (`AiSettings`): fields and limits in
+  [CONFIGURATION.md](../CONFIGURATION.md).
+- `guilds`: sparse overrides by server id. `GuildOverride` = flattened `Overrides` + `channels` (channel id →
+  `Overrides`).
 
-`x_alternative_source` `#[serde(skip)]` alandır. Dosyaya yazılmaz, yalnızca `/dönüştür kaynak:vx` çalışma
-zamanında türetir.
+`x_alternative_source` is a `#[serde(skip)]` field: never written to the file, only derived at runtime by
+`/dönüştür kaynak:vx`.
 
-### Kapsam çözümleme
+### Scope resolution
 
-Tek çözümleyici `AppSettings::layered(&[&Overrides])`: her bölüm en dar katmandan alınır, AI'ın boş alanları
-üst kapsamdan dolar. `get_guild_settings(guild)` yalnız sunucu katmanını verir.
-Mesaj için giriş noktası `AppSettings::get_message_settings(guild, channel, thread_parent)`:
+The single resolver is `AppSettings::layered(&[&Overrides])`: each section comes from the narrowest layer and
+empty AI fields are filled from the parent scope. `get_guild_settings(guild)` returns only the server layer.
+The entry point for a message is `AppSettings::get_message_settings(guild, channel, thread_parent)`:
 
-1. Global ayar.
-2. Sunucu override (varsa) global üzerine biner.
-3. Kanal override (varsa) sunucu sonucunun üzerine biner. Thread kendi override'ı yoksa üst kanalınkini alır.
-4. Kategori kapsamı yoktur.
+1. Global settings.
+2. The server override, if any.
+3. The channel override, if any. A thread without its own takes its parent channel's.
 
-Override seyrektir: yalnızca bilerek değiştirilen bölümler yazılır, kaydın kendisi yoksa üst katman geçerlidir.
-Bu mantık `src/web/ui/app.js` içinde de uygulanır. İkisi aynı fixture ile test edildiği için ayrışmamalıdır.
+There is no category scope. The same logic exists in `src/web/ui/app.js`; both are tested with the same
+fixture and must not diverge.
 
-### Doğrulama ve kayıt
+### Validation and saving
 
-- `sanitize` yöntemleri değerleri sınırlara çeker (görsel sayısı, video MB, emoji biçimi, ID biçimi).
-  Yükleme, panel kaydı ve MCP `settings_patch` tek `AppSettings::sanitize` kullanır; boş kayıtlar atılır.
-- `save_to` rastgele adlı geçici dosyaya yazar, `fsync` eder ve `rename` ile atomik değiştirir. Geçersiz dosya
-  yüklemede hata verir, bozuk ayarla başlanmaz.
-- Eksik alanlar varsayılana düşer.
-- Dosya yolu: `BOTGEK_SETTINGS_PATH`, yoksa kalıcı veritabanının dizini, yoksa `settings.json`.
+- Loading, saving from the panel and MCP `settings_patch` use one `AppSettings::sanitize`, which clamps values
+  (video MB, emoji form, id form) and drops empty records.
+- `save_to` writes a randomly named temporary file, calls `fsync` and replaces the target atomically with
+  `rename`. An invalid file is an error when loading; the bot does not start with broken settings.
+- File path: `BOTGEK_SETTINGS_PATH`, otherwise the directory of the persistent database, otherwise
+  `settings.json`.
+- A file with `schema_version < 2` (including an empty `{}`) or the single `role_filter` field is not loaded:
+  it is kept and startup stops. A schema 2 file is stamped as 3 and saved.
 
-### Göç
+### Role policy
 
-- Eski göçler kaldırıldı: `schema_version < 2` (boş `{}` dahil) ya da tek `role_filter` alanı taşıyan dosya
-  yüklenmez, dosya korunur ve açılış durur. Şema 2 dosyası 3'e damgalanıp kaydedilir.
-- Kaldırılan `twitter_source` ve `max_images` anahtarları eski dosyalarda bulunabilir; okunurken yok sayılır.
+`policy::allows` and `RoleFilterSettings::allows_role_ids`:
 
-### Rol politikası
+- A disabled filter allows everyone.
+- Allowlist: only the listed roles. An empty allowlist grants nobody access.
+- Blacklist: anyone with a listed role is denied.
+- If the role lookup fails an active filter denies access (fail closed).
+- `sanitize` turns role ids into numbers, drops zero and invalid ones, sorts and deduplicates.
+- If the caller has no member roles, `policy::allows` asks the server for the member. In a DM the role list is
+  empty.
 
-`policy::allows` ve `RoleFilterSettings::allows_role_ids`:
+### Emoji settings
 
-- Kapalı filtre herkese izin verir.
-- Allowlist: yalnızca listedeki roller. Boş allowlist kimseye erişim vermez.
-- Blacklist: listedeki rollerden birine sahip olan reddedilir, diğerleri geçer.
-- Rol sorgusu başarısız olursa etkin filtre erişimi reddeder (kapalı başarısızlık).
-- Rol kimlikleri `sanitize` ile sayıya çevrilir, sıfır ve geçersizler atılır, sıralanıp tekilleştirilir.
-- Üye rolleri çağıran taraftan gelmediyse `policy::allows` sunucudan üyeyi sorar. DM'de rol listesi boştur.
+`EmojiSettings` holds the custom emojis of the card. An invalid value falls back to Unicode; a bare name (such
+as `verified`) maps to the bot's own emoji. The defaults are constants in the source.
 
-### Emoji ayarları
+## Invariants
 
-`EmojiSettings` kart metriklerindeki özel emojileri taşır. Geçersiz değer Unicode karşılığa düşer. Yalnızca
-ad verilirse (`verified` gibi) botun kendi emojisine bağlanır. Varsayılan emojiler kaynakta sabittir.
+- Read effective settings only through `get_guild_settings` / `get_message_settings`. Code that looks at the
+  global `engine` directly ignores server and channel overrides.
+- If `schema_version` changes add a loading test.
+- An uncertain state in the role filter denies access.
+- Secrets (`ADMIN_TOKEN`, `INSTAGRAM_SESSIONID`) never go into `settings.json`.
 
-## Değişmezler
+## When changing
 
-- Etkin ayarı okumanın tek yolu `get_guild_settings` / `get_message_settings` olmalı. Doğrudan `engine`
-  alanına global üzerinden bakan kod sunucu ve kanal override'ını yok sayar.
-- `schema_version` değişirse yükleme testi eklenmeli. Yeni dosya güncel sürümle doğar.
-- Rol filtresinde belirsiz durum erişimi reddeder.
-- Gizli değerler (`ADMIN_TOKEN`, `INSTAGRAM_SESSIONID`) `settings.json`'a girmez.
+New platform module key: `Module` variant and `Module::ALL`, the `From<Platform>` mapping,
+`builtin::platform_key`, the panel (`index.html`, `app.js`) and `tests/web-ui.test.cjs`.
 
-## Değiştirirken
-
-Yeni platform modülü anahtarı:
-
-1. `Module` varyantı ve `Module::ALL`; platform ise `From<Platform>` eşlemesi.
-2. `builtin::platform_key` ve `converters` içindeki modül kontrolü.
-3. Panel: `src/web/ui/index.html` ve `app.js` anahtarları, `tests/web-ui.test.cjs`.
-
-Yeni motor ayarı: `EngineSettings` alanı, `Default`, `sanitize`, panel alanı, fixture ve
+New engine setting: `EngineSettings` field, `Default`, `sanitize`, panel field, fixture and
 [CONFIGURATION.md](../CONFIGURATION.md).
 
-## Testler
+## Tests
 
 ```sh
 cargo test --locked settings

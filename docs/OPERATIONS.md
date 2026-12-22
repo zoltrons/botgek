@@ -1,32 +1,32 @@
-# İşletim
+# Operations
 
-Bu belge dağıtım, güncelleme, yedekleme, izleme ve performans ölçümü pratiklerini kapsar. Yapılandırma
-anahtarları için [CONFIGURATION.md](CONFIGURATION.md) dosyasına bakın.
+Deployment, updates, backups, monitoring and performance measurements. For configuration keys see
+[CONFIGURATION.md](CONFIGURATION.md).
 
-## Docker ile dağıtım
+## Deploying with Docker
 
-Depodaki `docker-compose.yml` GHCR'deki hazır imajı (linux/arm64) çeker ve şu güvenlik önlemlerini uygular:
+`docker-compose.yml` pulls the ready-made image (linux/arm64) from GHCR and applies these safeguards:
 
-- Container root olmayan `1000:1000` kullanıcısıyla çalışır.
-- Kök dosya sistemi salt okunurdur; yalnızca `/app/data` volume'u yazılabilir. `/tmp` 16 MB'lık tmpfs'tir.
-- Tüm Linux yetenekleri bırakılır (`cap_drop: ALL`) ve `no-new-privileges` açıktır.
-- Panel portu yalnızca **host 127.0.0.1** üzerinde yayınlanır; container içinde `WEB_BIND=0.0.0.0`
-  kullanılır.
-- Bellek sınırı 256 MB'tır; `local` sürücülü loglar 10 MB × 3 dosya ile döndürülür.
-- `restart: unless-stopped` etkindir.
+- The container runs as the non-root user `1000:1000`.
+- The root file system is read-only; only the `/app/data` volume is writable. `/tmp` is a 16 MB tmpfs.
+- All Linux capabilities are dropped (`cap_drop: ALL`) and `no-new-privileges` is on.
+- The panel port is published only on the **host's 127.0.0.1**; inside the container `WEB_BIND=0.0.0.0` is used.
+- The memory limit is 256 MB; logs use the `local` driver and rotate at 10 MB × 3 files.
+- `restart: unless-stopped` is set.
 
-Uzak makinede panele erişmek için SSH tüneli kullanın:
+Reach the panel of a remote machine through an SSH tunnel:
 
 ```sh
-ssh -L 3000:127.0.0.1:3000 kullanici@sunucu
+ssh -L 3000:127.0.0.1:3000 user@server
 ```
 
-Üretimde HTTPS için bir ters proxy (Caddy, Nginx, Traefik) koyun ve `WEB_SECURE_COOKIE=true` ayarlayın.
-Proxy `X-Forwarded-For` başlığını eklemelidir: giriş hız sınırı istemci adresini oradan okur; başlık yoksa
-tüm ziyaretçiler tek adres sayılır. Panel yerel ağa da açıksa proxy adresini `WEB_TRUSTED_PROXIES`'e yazın;
-yoksa ağdaki bir istemci başlığı sahteleyip sınırı aşabilir.
+For HTTPS in production put a reverse proxy (Caddy, Nginx, Traefik) in front and set `WEB_SECURE_COOKIE=true`.
+The proxy must add `X-Forwarded-For`: the login rate limit reads the client address from it, and without the
+header all visitors count as one address. If the panel is also open to the local network, put the proxy's
+address into `WEB_TRUSTED_PROXIES`; otherwise a client on the network could forge the header and bypass the
+limit.
 
-### Güncelleme
+### Updating
 
 ```sh
 git pull
@@ -34,143 +34,126 @@ docker compose pull
 docker compose up -d
 ```
 
-Kaynaktan derlemek için `docker compose up -d --build` çalıştırın; Raspberry Pi'de uzun sürer.
+To build from source run `docker compose up -d --build`; this takes long on a Raspberry Pi.
 
-### Mevcut kurulumdan geçiş
+### Moving an existing installation
 
-- Kök dizindeki `settings.json`, salt okunur `/app/settings.legacy.json` olarak bağlanır.
-- İlk açılışta `/app/data/settings.json` yoksa bu dosya içe aktarılır.
-- Sonraki panel kayıtları `botgek-data` volume'undaki dosyaya gider; hosttaki eski dosya artık
-  güncellenmez.
-- Güncellemeden önce ayar ve SQLite dosyalarının yedeğini alın.
-- `docker compose down -v` kalıcı volume'u siler; normal güncellemede kullanmayın.
+- The `settings.json` in the root directory is mounted read-only as `/app/settings.legacy.json`.
+- On first start it is imported if `/app/data/settings.json` does not exist.
+- Later panel saves go to the file in the `botgek-data` volume; the old file on the host is no longer updated.
+- Back up the settings and SQLite files before updating.
+- `docker compose down -v` deletes the persistent volume; do not use it for normal updates.
 
-Volume adı varsayılan olarak `botgek_botgek-data`'dır ve proje dizini değişse bile sabit kalır. Başka bir
-mevcut volume kullanıyorsanız `.env` içine `BOTGEK_DATA_VOLUME=<gerçek-volume-adı>` yazın. Bot
-kullanıcısına (Docker: UID/GID 1000) dizin yazma izni verin; `chmod 666` kullanmayın.
+The volume name defaults to `botgek_botgek-data` and stays the same if the project directory changes. For
+another existing volume set `BOTGEK_DATA_VOLUME=<volume-name>` in `.env`. Give the bot user (Docker: UID/GID
+1000) write access to the directory; do not use `chmod 666`.
 
-### Yedekleme ve geri yükleme
+### Backup and restore
 
 ```sh
-# Ayar dosyası (host kurulumu; yol BOTGEK_SETTINGS_PATH ile değiştiyse onu yazın)
+# Settings file (host install; use your BOTGEK_SETTINGS_PATH if you changed it)
 cp -p settings.json "settings.json.bak-$(date +%Y%m%d-%H%M%S)"
 
 # Docker
 docker compose exec botgek cat /app/data/settings.json > settings.json.bak
 
-# SQLite (tutarlı kopya için container'ı kısa süre durdurun)
+# SQLite (stop the container briefly for a consistent copy)
 docker compose stop botgek
 docker run --rm -v botgek_botgek-data:/data -v "$PWD":/backup alpine \
   tar czf /backup/botgek-data.tar.gz -C /data .
 docker compose start botgek
 ```
 
-Geri yüklemede güncel ayar dosyasını `BOTGEK_SETTINGS_PATH` ile gösterilen yola koyun.
+To restore, put the settings file at the path given by `BOTGEK_SETTINGS_PATH`.
 
-## Sağlık uçları ve izleme
+## Health endpoints and monitoring
 
-| Uç | Kimlik doğrulama | Anlamı |
+| Endpoint | Authentication | Meaning |
 | --- | --- | --- |
-| `GET /api/health` | Yok | Public liveness; yalnızca HTTP sunucusunun ayakta olduğunu söyler. `OK` döner. |
-| `GET /api/ready` | Yok | Discord bağlantısını ve kalıcı SQLite erişimini kontrol eder; bozuk durumda `503`. Gövde yalnızca iki boolean içerir. |
-| `GET /api/metrics` | Gerekir | Platform bazlı native başarı/hata, kümülatif gecikme histogramı, cache-hit ve kapasite aşımı; ayrıca Discord REST rota/status/429/retry, dönüşüm fazları, upstream hostları, önbellek, SQLite, gateway ve süreç/kaynak metrikleri. MCP `bot_diagnostics` bölüm bazında okur. Süreç yeniden başlayınca sıfırlanır; kullanıcı/veri/token içermez. |
-| `GET /api/logs` | Gerekir | Bellek içi log halkasının en yeni 200 `info` ve üstü girdisi; panelde "Son olaylar". Gönderi URL'leri içerebilir. |
-| `POST /mcp` | `MCP_TOKEN` (Bearer) | Geliştirme/teşhis MCP endpoint'i; token boşsa `503`. Ayrıntılar: [MCP.md](MCP.md). |
+| `GET /api/health` | None | Liveness: only says that the HTTP server is up. Returns `OK`. |
+| `GET /api/ready` | None | Checks the Discord connection and persistent SQLite access; `503` if broken. The body has only two booleans. |
+| `GET /api/metrics` | Required | Success/error per platform, latency histogram, cache hits, overloads, Discord REST, conversion phases, upstream hosts, SQLite, gateway and process metrics. MCP `bot_diagnostics` reads it by section. Reset on restart; contains no users, data or tokens. |
+| `GET /api/logs` | Required | The newest 200 entries at `info` and above in the in-memory log ring; "Recent events" in the panel. May contain post URLs. |
+| `POST /mcp` | `MCP_TOKEN` (Bearer) | Development/diagnostics MCP endpoint; `503` without a token. See [MCP.md](MCP.md). |
 
-`/api/health` tek başına botun Discord'a bağlı olduğunu kanıtlamaz; orkestrasyon readiness için
-`/api/ready` kullanmalıdır. İmajdaki `HEALTHCHECK` bunu `botgek --healthcheck` ile yapar: WebUI açıksa
-`WEB_BIND` adresindeki (`0.0.0.0` ise `127.0.0.1`) `WEB_PORT/api/ready` yoklanır. WebUI açılmıyorsa
-(`ADMIN_TOKEN` boş ya da geçersiz, `WEB_BIND` bozuk) container sağlıklı sayılır.
-Durum `docker ps`'te görünür; `restart: unless-stopped` sağlıksız container'ı kendiliğinden yeniden başlatmaz.
+`/api/health` alone does not prove that the bot is connected to Discord; orchestration should use `/api/ready`.
+The image's `HEALTHCHECK` does so with `botgek --healthcheck`: if the WebUI is on, it polls
+`WEB_PORT/api/ready` at the `WEB_BIND` address (`127.0.0.1` for `0.0.0.0`). If the WebUI does not start
+(`ADMIN_TOKEN` empty or invalid, broken `WEB_BIND`) the container counts as healthy. The state is shown by
+`docker ps`; `restart: unless-stopped` does not restart an unhealthy container by itself.
 
-### Loglama
+### Logging
 
-`RUST_LOG=botgek=debug,serenity=warn` ile veri/medya/gönderim süreleri görünür. Loglar gönderi URL'leri
-içerebilir; özel tutun. Discord 429 rate limit ve 2 saniyeyi aşan REST çağrıları `warn` seviyesinde
-ayrıca loglanır.
+`RUST_LOG=botgek=debug,serenity=warn` shows data/media/send durations. Logs may contain post URLs; keep them
+private. Discord 429s and REST calls over 2 seconds are logged separately at `warn`.
 
-Dönüşüm satırı `toplam … ms — hedef 1 sn aşıldı` ekiyle biter. Veri fazı gönderim payını aştığında
-`Veri fazı … ms sürdü (veri …, medya …)` uyarısı, taklit webhook'u zamanında hazır olmadığında
-`Taklit webhook'u … ms içinde hazır olmadı` bilgisi yazılır. Bu üç satır yavaş bir kartın hangi fazda
-geciktiğini (kaynak / medya / webhook / Discord POST) gösterir.
+These lines show in which phase (source / media / webhook / Discord POST) a slow card was delayed:
 
-## Performans ölçümü
+- the conversion line ends with `total … ms — missed the 1 s target`,
+- `Data phase took … ms (data …, media …)` when the data phase used up the send budget,
+- `Impersonation webhook not ready within … ms` when the webhook was late.
 
-Tekrarlanabilir offline CPU başlangıç ölçümü:
+## Measuring performance
+
+Reproducible offline CPU baseline:
 
 ```sh
 cargo test --release --locked offline_card_baseline -- --ignored --nocapture
 ```
 
-Bu test 10.000 örnekte parse+render p50/p95 ölçer; **ağ, toplam Discord gecikmesi veya RSS ölçmez**.
+It measures parse+render p50/p95 over 10,000 samples and does **not measure network, total Discord latency or
+RSS**.
 
-Gerçek Raspberry Pi üzerinde aynı sürüm ve derleyiciyle şu senaryoları ayrıca ölçün:
+On the real Raspberry Pi measure these scenarios with the same version and compiler: warm and cold cache, a
+large Reddit video, concurrent load on the same and on different URLs, a slow upstream, and a 429 response.
+Compare RSS/CPU, upstream request count, active work after a timeout and p95 before and after a change. No
+percentage of speedup or memory savings is claimed without a measurement on the hardware.
 
-- sıcak ve soğuk önbellek,
-- büyük Reddit videosu,
-- aynı ve farklı URL'lerde eşzamanlı yük,
-- yavaş upstream,
-- 429 yanıtı.
-
-RSS/CPU, upstream istek sayısı, timeout sonrası aktif iş ve p95 değerlerini değişiklik öncesi/sonrası
-karşılaştırın. Donanım üzerinde ölçülmeden hızlanma veya bellek tasarrufu yüzdesi iddia edilmez.
-
-X kaynak birleştirmesinin (Fx önceliği, vxTwitter yedeği, çeviri bütçesi) kararlarını ve canlı
-gecikmesini tekrarlamak için:
+To repeat the decisions and live latency of merging the X sources:
 
 ```sh
 cargo test --locked converters::builtin::twitter
 cargo test --locked live_fetch_main_and_alternative_sources -- --ignored --nocapture
 ```
 
-Birleştirme testleri ağa çıkmaz, sahte gecikmeli yanıtlarla çalışır. Canlı testler salt okunurdur,
-Discord'a mesaj göndermez; upstream cache/konum/ağ etkileri nedeniyle süreleri kontrollü
-karşılaştırmadan ayrı tutulmalıdır.
+The first uses fake delayed responses without a network. The live test is read-only and sends nothing to
+Discord; its timings depend on upstream cache, location and network.
 
 ## CI/CD
 
-| Workflow | Ne zaman | Ne yapar |
+| Workflow | When | What it does |
 | --- | --- | --- |
-| `build-release.yml` | `main` push, `v*` etiketi, PR, elle | Test, fmt, Clippy, panel testleri; ardından arm64 paket ve Docker imajı. PR'lar yalnızca derler. |
-| `quality.yml` | Kod değiştiren PR/push | RustSec `cargo audit`; ana dalda ve elle başlatmada bilgi amaçlı LCOV kapsam raporu (eşik yok). |
-| `release.yml` | Elle | Sürüm bump'ı, `Cargo.toml`/`Cargo.lock` güncellemesi, testler, `chore(release): vX.Y.Z` commit'i, annotated tag ve yayın zinciri. |
+| `build-release.yml` | push to `main`, `v*` tag, PR, manual | Tests, fmt, Clippy, panel tests; then the arm64 package and Docker image. PRs only build. |
+| `quality.yml` | PRs/pushes that change code | RustSec `cargo audit`; an informational LCOV coverage report (no threshold) on the main branch and manual runs. |
+| `release.yml` | Manual | Version bump, `Cargo.toml`/`Cargo.lock`, tests, `chore(release): vX.Y.Z` commit, annotated tag and the release chain. |
 
-- `main` push'u ve `main` dalından elle başlatma `latest` imajını; `vX.Y.Z` etiketi `X.Y.Z` + `latest`
-  etiketlerini yayınlar. Özellik dalından elle başlatma yalnızca derler, imajı yayınlamaz.
-- Sürüm `build.rs` ile git etiketinden gömülür; `SOURCE_DATE_EPOCH` tekrar üretilebilir tarih içindir.
-- Kaynak imaj derlemesinde `.git` bulunmaz. Sürüm künyesini `BOTGEK_VERSION` ve `BOTGEK_SHA` build
-  argümanlarıyla verin.
-- Runtime imajı root olmayan kullanıcıdır; ffmpeg kurulmaz ve kullanılmaz.
-- Depo public olduğu için Actions artefakt/cache ve public GHCR depolaması ücretsizdir. Artefaktlar
-  1 gün saklanır; cache'ler GitHub tarafından 10 GB sınırında en eski girdiler atılarak budanır.
+- A push to `main` and a manual run from `main` publish the `latest` image; a `vX.Y.Z` tag publishes `X.Y.Z` +
+  `latest`. A manual run from a feature branch only builds.
+- `build.rs` embeds the version from the git tag; `SOURCE_DATE_EPOCH` makes the date reproducible.
+- A source image build has no `.git`. Pass the version details with the build arguments `BOTGEK_VERSION` and
+  `BOTGEK_SHA`.
+- The runtime image uses a non-root user and contains no ffmpeg.
+- Artifacts are kept for 1 day; GitHub prunes the oldest caches at its 10 GB limit.
 
-Yerel sürüm akışı:
+For a local release run `./release.sh patch` or `./release.sh minor --push` on a clean working tree.
 
-```sh
-./release.sh patch
-./release.sh minor --push
-```
+## TLS and dependencies
 
-Temiz bir çalışma ağacı gerekir.
+Serenity 0.12's Rustls gateway backend pins the old `rustls-webpki 0.102`, so its supported **native-TLS**
+backend is used instead. On Linux/ARM OpenSSL is built vendored (needs a C toolchain, Perl and make); Windows
+uses the OS TLS. The bot's own HTTP clients use **Rustls 0.23**.
 
-## TLS ve bağımlılık notu
+`RUSTSEC-2026-0049/0098/0099/0104` are not silenced with exceptions. Reconsider this choice when the upstream
+gateway is updated, and do not assume the dependency audit passes without its CI result.
 
-Serenity 0.12'nin Rustls gateway arka ucu eski `rustls-webpki 0.102` sürümünü sabitlediği için
-Serenity'nin desteklenen **native-TLS** arka ucu kullanılır; Linux/ARM'da OpenSSL vendored derlenir
-(build ortamında C toolchain, Perl ve make gerekir), Windows'ta OS TLS kullanılır. Botun kendi HTTP
-istemcileri **Rustls 0.23** kullanmayı sürdürür.
+## Troubleshooting
 
-`RUSTSEC-2026-0049/0098/0099/0104` istisnayla susturulmaz. Upstream gateway güncellendiğinde bu uyumluluk
-tercihi yeniden değerlendirilmelidir. Bağımlılık denetiminin gerçekten geçtiğini ilgili CI sonucu olmadan
-varsaymayın.
-
-## Sorun giderme
-
-| Belirti | Olası neden | Çözüm |
+| Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| Panel açılmıyor | `ADMIN_TOKEN` yok, 32 karakterden kısa veya geçersiz `WEB_BIND` | `.env` değerini düzeltin, botu yeniden başlatın; logdaki `WebUI disabled` satırına bakın. |
-| `/api/ready` 503 | SQLite açılamıyor veya Discord bağlantısı kopuk | Volume izinlerini ve logları kontrol edin; bellek içi fallback kalıcı değildir. |
-| Kart gönderilmiyor | Message Content Intent kapalı, eksik izin veya kapasite dolu | Portal izinlerini ve `kapasite` loglarını kontrol edin. |
-| Orijinal mesaj silinmiyor | **Manage Messages** yok veya `DELETE_ORIGINAL=false` | İzni verin veya ayarı açın. |
-| Reels videosu kart içinde oynamıyor | `INSTAGRAM_SESSIONID` boş veya süresi dolmuş | Yeni `sessionid` çerezi girin; süre dolduğunda logda oturum hatası görünür. |
-| Komutlar görünmüyor | Davet bağlantısında `applications.commands` yok | Botu doğru kapsamla yeniden davet edin. |
+| Panel does not open | `ADMIN_TOKEN` missing or shorter than 32 characters, or invalid `WEB_BIND` | Fix `.env` and restart; look for `WebUI disabled` in the log. |
+| Bot does not start | SQLite cannot be opened, or a broken settings file | Check volume permissions and the log. |
+| `/api/ready` returns 503 | SQLite not accessible or Discord disconnected | Check volume permissions and logs. |
+| No card is sent | Message Content Intent off, missing permission, or capacity full | Check the portal and permissions, and the logs. |
+| Original message is not deleted | No **Manage Messages**, `DELETE_ORIGINAL=false`, or the panel setting is off | Grant the permission or change the setting. |
+| Reels do not play on the card | `INSTAGRAM_SESSIONID` empty or expired | Set a new `sessionid` cookie; the log shows a session error when it expires. |
+| Commands are missing | No `applications.commands` in the invite link | Invite the bot again with the right scope. |

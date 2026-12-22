@@ -1,46 +1,46 @@
-# Telemetri
+# Telemetry
 
-## Görev
+## Purpose
 
-Süreç içi sayaçlar ve gecikme dağılımları. Panelin `/api/metrics` ucu ve MCP araçları bunları okur. Dış
-bir metrik sistemi yoktur.
+In-process counters and latency distributions, read by the panel's `/api/metrics` endpoint and the MCP tools.
+There is no external metrics system.
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `src/telemetry.rs` | `Metric` tablosu, yardımcı kayıt fonksiyonları, dönüşüm izleri, süreç özeti. |
-| `src/benchmarks.rs` | Çevrimdışı kart üretimi karşılaştırması (`#[ignore]`). |
+| `src/telemetry.rs` | `Metric` table, recording helpers, conversion traces, process summary. |
+| `src/benchmarks.rs` | Offline card production baseline (`#[ignore]`). |
 
-## Nasıl çalışır
+## How it works
 
-- Tek tür: `Metric` (ayrık birleşim): `Conversion(platform_key)`, `Phase(Phase)`,
-  `Rest(RouteClass, Rest)`, `Http(HttpHost)`, `Cache(CacheKind, Cache)`, `Db(DbOp)`,
-  `Gateway(GatewayEvent)`. Hepsi tek `Mutex<BTreeMap<Metric, Stat>>` içinde tutulur.
-- `Stat`: sayı, hata, bayt ve 12 kovalı gecikme dağılımı (avg/p50/p95/p99/max, kova üst sınırından
-  yaklaşık; en büyük gözlemle sınırlı).
-- Adlar varyantlardan türetilir: `Cache(Webhook, NegativeHit)` → `cache.webhook.negative_hit`. Anlık
-  görüntü ilk parçaya göre gruplanır: `{"cache": {"webhook.negative_hit": {...}}}`.
-- Kayıt: `count(metric)`, `observe(metric, elapsed, ok)`; kısa yollar `record`, `record_phase`,
-  `cache`, `db_op`, `rest`, `rest_time`, `rest_attempt`, `gateway_event`. `PhaseTimer` düşünce süreyi
-  kaydeder. `InFlight` upstream isteğini sonuçta kaydeder; sonuçsuz düşürülürse (iptal) sayılmaz.
-- Basit sayaçlar atomik kalır: `DISCORD_READY`, `CACHE_HITS`, `OVERLOADS`, `COMMAND_PANICS`,
+- A single type, `Metric`: `Conversion(platform_key)`, `Phase(Phase)`, `Rest(RouteClass, Rest)`,
+  `Http(HttpHost)`, `Cache(CacheKind, Cache)`, `Db(DbOp)`, `Gateway(GatewayEvent)`, all in one
+  `Mutex<BTreeMap<Metric, Stat>>`.
+- `Stat`: count, errors, bytes and a latency distribution of 12 buckets (avg/p50/p95/p99/max, approximated
+  from the bucket's upper bound and limited by the largest observation).
+- Names derive from the variants: `Cache(Webhook, NegativeHit)` → `cache.webhook.negative_hit`. The snapshot
+  is grouped by the first part: `{"cache": {"webhook.negative_hit": {...}}}`.
+- Recording: `count(metric)`, `observe(metric, elapsed, ok)` and the shortcuts `record`, `record_phase`,
+  `cache`, `db_op`, `rest`, `rest_time`, `rest_attempt`, `gateway_event`. `PhaseTimer` records on drop.
+  `InFlight` records an upstream request with its result; dropped without one (cancelled) it is not counted.
+- Simple counters stay atomic: `DISCORD_READY`, `CACHE_HITS`, `OVERLOADS`, `COMMAND_PANICS`,
   `CONVERSION_QUEUE_*`.
-- Sayaçlar yeniden başlatmada sıfırlanır.
+- Counters reset on restart.
 
-## Değişmezler
+## Invariants
 
-- Etiket olarak kullanıcıdan gelen ya da sınırsız bir değer kullanmayın: yalnızca enum varyantları
-  (ve `Rest::Status` için gerçek HTTP durum kodu).
-- Dönüşüm izi (`trace`) task-local'dır: `tokio::spawn` edilen görevdeki istek ize girmez.
+- Never use a user-supplied or unbounded value as a label: only enum variants (and the real HTTP status code
+  in `Rest::Status`).
+- A conversion trace (`trace`) is task-local: requests in a task started with `tokio::spawn` are not traced.
 
-## Değiştirirken
+## When changing
 
-Yeni ölçüm: ilgili enum'a varyant ekleyin ya da `Metric`'e yeni aile ekleyin; ad ve anlık görüntü
-otomatik gelir. Upstream istekleri `track_http` ya da `InFlight` ile sarın, aksi hâlde host sayaçlarında
-ve izlerde görünmezler.
+New measurement: add a variant to the enum or a new family to `Metric`; name and snapshot follow
+automatically. Wrap upstream requests in `track_http` or `InFlight`, or they are missing from host counters
+and traces.
 
-## Testler
+## Tests
 
 ```sh
 cargo test --locked telemetry

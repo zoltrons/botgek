@@ -1,33 +1,26 @@
-# Geliştirme
+# Development
 
-## Gereksinimler
+## Requirements
 
-| Araç | Sürüm / not |
+| Tool | Version / note |
 | --- | --- |
-| Rust | `rust-toolchain.toml` **1.99.1** sürümünü sabitler; kaynak dil tabanı **1.89** (edition 2024). |
-| C derleyicisi / linker | Linux'ta gerekir; SQLite bundled olarak derlenir. |
-| Node.js | Yalnızca panel sözdizimi ve panel testleri için. |
-| Docker + Compose v2 | Yalnızca container ile çalıştırmak için (isteğe bağlı). |
+| Rust | `rust-toolchain.toml` pins **1.99.1**; the source needs at least **1.89** (edition 2024). |
+| C compiler / linker | Needed on Linux; SQLite is compiled from the bundled source. |
+| Node.js | Only for the panel's syntax check and tests. |
+| Docker + Compose v2 | Only for running in a container (optional). |
 
-## Yerel çalıştırma
+## Running locally
 
 ```sh
 cp .env.example .env
-# DISCORD_TOKEN ve (panel için) ADMIN_TOKEN doldurun
+# set DISCORD_TOKEN and (for the panel) ADMIN_TOKEN
 cargo run --locked
 ```
 
-Sürüm ve kullanım:
+`cargo run --locked -- --version` prints version, git SHA, build date, target and tag, embedded by `build.rs`;
+`--help` prints the usage.
 
-```sh
-cargo run --locked -- --version
-cargo run --locked -- --help
-```
-
-`--version` çıktısı sürüm, git SHA, derleme tarihi, hedef ve etiket bilgisini içerir; künye `build.rs`
-tarafından gömülür.
-
-## Testler
+## Tests
 
 ```sh
 cargo fmt --all --check
@@ -39,121 +32,72 @@ node --check src/web/ui/login.js
 node --test tests/web-ui.test.cjs
 ```
 
-Normal test koşusu **ağdaki sosyal medya servislerine bağlanmaz**. Yerel HTTP testleri yalnızca loopback
-üzerinde fixture sunucuları açar; dosya testleri geçici dosyalar kullanır. Rust ve JavaScript ayar
-çözümleme testleri `tests/fixtures/settings-resolution.json` sözleşmesini paylaşır.
+A normal test run **does not connect to social media services**. Local HTTP tests open fixture servers on
+loopback only; file tests use temporary files. The Rust and JavaScript settings tests share the contract
+`tests/fixtures/settings-resolution.json`.
 
-Rust panel testleri gömülü varlıkları ve API uçlarını gerçek HTTP isteğiyle doğrular; panelin yalnızca
-sunucuda tanımlı API yollarını çağırdığını da kontrol eder. Node testleri ise panelin ayar çözümleme
-mantığını ve kayıt/yarış davranışını tarayıcı bağlamında çalıştırır.
+The Rust panel tests check the embedded assets and API endpoints with real HTTP requests, and that the panel
+calls only API paths defined on the server. The Node tests run the panel's settings resolution and its
+save/race behavior in a browser-like context.
 
-MCP endpoint'inin kimlik doğrulama, `tools/list`, `tools/call`, `settings_patch` ve eski `initialize`
-akışını kapsayan entegrasyon testi:
+### Live tests
 
-```sh
-cargo test --locked web::tests::mcp_endpoint_authenticates_and_serves_tools
-```
-
-MCP kurulumu, araçlar ve sınırlar: [MCP.md](MCP.md).
-
-### Canlı testler
-
-Canlı testler açıkça ignore edilir ve yalnızca bilerek çalıştırılır:
+Live tests are ignored and run only on purpose:
 
 ```sh
 cargo test --locked live_ -- --ignored --nocapture
 ```
 
-Bu komut gerçek upstream erişimi ister; Instagram oturum testi ayrıca özel çerez ister. Eksik önkoşul
-veya başarısız birleştirme **başarılı test gibi gösterilmez**. Üretim sırlarını public PR testlerine
-aktarmayın.
+They need real upstream access; the Instagram session test also needs a private cookie. A missing prerequisite
+or a failed merge is **never reported as a passed test**. Do not pass production secrets to public PR tests.
 
-### Performans ve karşılaştırma testleri
+Performance measurements: [OPERATIONS.md](OPERATIONS.md#measuring-performance).
 
-```sh
-cargo test --release --locked offline_card_baseline -- --ignored --nocapture
-cargo test --locked twitter::benchmarks -- --ignored --nocapture
-cargo test --locked live_fetch_main_and_alternative_sources -- --ignored --nocapture
-```
+## Project structure
 
-`twitter::benchmarks` gerçek gönderilerde X veri süresini, görüntülenme/çeviri varlığını ve sonucun
-önbelleğe uygunluğunu yazdırır. Ayrıntılar: [OPERATIONS.md](OPERATIONS.md#performans-ölçümü).
+The file map with the purpose of every file is in [agents/MAP.md](agents/MAP.md); module internals are in
+[modules/README.md](modules/README.md).
 
-## Proje yapısı
+## Adding a platform
 
-```text
-src/
-├── main.rs            # süreç başlangıcı
-├── config.rs          # ortam değişkenleri
-├── handler.rs         # gateway olayları, AI tetikleme, silme
-├── commands/          # slash ve mesaj komutları
-├── converters/
-│   ├── parser.rs      # URL ayrıştırma ve kanonikleştirme
-│   └── builtin/       # platform dönüştürücüleri ve kart üretimi
-├── settings.rs        # şema, kapsam çözümleme, göç
-├── store.rs           # SQLite
-├── web/               # API + panel (gömülü HTML/CSS/JS)
-└── ai/                # Groq/Gemini istemcisi
-tests/
-├── web-ui.test.cjs    # panel testleri
-└── fixtures/          # Rust ve JS'in paylaştığı sözleşme
-```
+1. `src/converters/parser.rs`: URL patterns, `Platform` variant, canonicalization and spoiler support.
+2. `src/converters/builtin/`: platform module with `fetch`.
+3. `src/converters/builtin/mod.rs`: `fetch` dispatch and platform key.
+4. `src/settings.rs`: module key and role filter.
+5. `src/web/ui/` and `settings.json`: panel switches and defaults.
+6. Tests: parser unit tests, a loopback fixture if possible, and the panel contract.
+7. Docs: `docs/modules/platforms/<platform>.md`, the index in `docs/modules/README.md` and `docs/agents/MAP.md`.
 
-## Yeni platform ekleme
+New network access needs a timeout, a response size limit and defined error behavior; for URLs from user input
+follow the public address rules in [ARCHITECTURE.md](ARCHITECTURE.md#preview-safety).
 
-Bir platform eklerken tipik dokunuş noktaları:
+## Build profiles
 
-1. `src/converters/parser.rs`: URL kalıpları, `Platform` varyantı, kanonikleştirme ve spoiler desteği.
-2. `src/converters/builtin/`: platform modülü; `fetch` ve gerekirse `render` yolu.
-3. `src/converters/builtin/mod.rs`: `fetch` dağıtımı ve platform anahtarı.
-4. `src/settings.rs`: modül anahtarı ve rol filtresi.
-5. `src/web/ui/` ve `settings.json`: panel anahtarları ve varsayılanlar.
-6. Testler: parser birim testleri, mümkünse loopback fixture'ı ve panel sözleşmesi.
-
-Yeni ağ erişimi ekliyorsanız zaman aşımı, yanıt boyutu sınırı ve hata davranışını tanımlayın; kullanıcı
-girdisinden gelen URL'lerde [ARCHITECTURE.md](ARCHITECTURE.md#önizleme-güvenliği) içindeki public adres
-kurallarını uygulayın.
-
-## Derleme profilleri
-
-- `profile.dev`: hata ayıklama bilgisi yalnızca satır tablolarıyla sınırlıdır; geri izlemeler çalışır ama
-  `target/` hacmi ve link süresi küçülür.
-- `profile.release`: `opt-level = 3`, ince LTO, 16 codegen unit, `strip = true`. Panik = unwind; harici
-  bir yanıttaki tek bir panik yalnızca o tokio görevini düşürür, tüm süreci öldürmez.
-- Docker derlemesinde `RUSTFLAGS="-C link-arg=-fuse-ld=lld"` kullanılır.
+- `profile.dev`: debug info is limited to line tables; backtraces work while `target/` and link times shrink.
+- `profile.release`: `opt-level = 3`, thin LTO, 16 codegen units, `strip = true`. Panics unwind: a panic on an
+  external response loses only that tokio task, not the whole process.
+- Docker builds use `RUSTFLAGS="-C link-arg=-fuse-ld=lld"`.
 
 ## Windows
 
-MSVC toolchain için Visual C++ Build Tools ve Windows SDK gerekir. Önceden kurulu GNU/LLVM toolchain
-kullanıyorsanız aynı kontrolleri şu biçimde çalıştırabilirsiniz:
+The MSVC toolchain needs the Visual C++ Build Tools and the Windows SDK. With an installed GNU/LLVM toolchain
+the same checks run as:
 
 ```sh
 cargo +stable-x86_64-pc-windows-gnullvm test --locked
 ```
 
-Derleyici sürümünü `rustc +stable-x86_64-pc-windows-gnullvm --version` ile doğrulayın. Global rustup
-ayarını değiştirmeniz gerekmez.
+## Releases
 
-## Katkı akışı
-
-1. Değişiklik için bir GitHub issue açın veya mevcut issue'yu seçin.
-2. Küçük ve odaklı bir dal oluşturun.
-3. Kod ile birlikte test ekleyin; davranış değişikliğini ilgili belgede güncelleyin.
-4. `cargo fmt`, `cargo clippy -- -D warnings` ve ilgili testleri çalıştırın.
-5. Commit mesajlarında depo geleneğini izleyin: `fix(commands): …`, `feat(card): …`, `docs: …`.
-6. PR açıklamasında değişikliği, testleri ve varsa davranış/performans etkisini belirtin.
-
-Ayrıntılar: [CONTRIBUTING.md](../CONTRIBUTING.md).
-
-## Sürüm akışı
-
-Sürüm numarası `Cargo.toml` ve git etiketlerinden türetilir; elle iki yerde tutulmaz.
+The version comes from `Cargo.toml` and the git tags.
 
 ```sh
 ./release.sh patch
 ./release.sh minor --push
 ```
 
-`release.sh` temiz çalışma ağacı ister, `Cargo.toml`/`Cargo.lock` günceller, testleri çalıştırır ve
-annotated tag atar. GitHub Actions'ta aynı akış `release.yml` ile elle başlatılır. Paketleme ve imaj
-ayrıntıları: [OPERATIONS.md](OPERATIONS.md#cicd).
+`release.sh` needs a clean working tree, updates `Cargo.toml`/`Cargo.lock`, runs the tests and creates an
+annotated tag. In GitHub Actions `release.yml` starts the same flow by hand. Packaging and images:
+[OPERATIONS.md](OPERATIONS.md#cicd).
+
+Contribution rules: [CONTRIBUTING.md](../CONTRIBUTING.md).

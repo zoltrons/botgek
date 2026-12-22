@@ -4,11 +4,11 @@ This file holds the repo configuration consumed by the engineering skills.
 
 ## Start here (navigation, minimal tokens)
 
-The source is ~43k lines; do not explore it blind. In this order:
+The source is over 50k lines; do not explore it blind. In this order:
 
-1. [docs/agents/MAP.md](docs/agents/MAP.md): find your task in the "Görev ─► ilk bakılacak yer" table. It names the
+1. [docs/agents/MAP.md](docs/agents/MAP.md): find your task in the "Task ─► where to look first" table. It names the
    starting file, the module doc, a grep anchor, and the narrowest verify command.
-2. Read only the relevant section of that module doc (`Değişmezler`, `Değiştirirken`).
+2. Read only the relevant section of that module doc (`Invariants`, `When changing`).
 3. `scripts/outline.sh <file>` gives a file's item outline with line numbers. Then `Read` with `offset`/`limit`.
    Never read a file over ~1000 lines whole. Other modes: `--tree`, `--find NAME`, `--refs NAME`, `--check`.
 4. Working method, search recipes, verify matrix, pitfalls: [docs/agents/WORKFLOW.md](docs/agents/WORKFLOW.md).
@@ -41,6 +41,8 @@ The bot serves a development/debug MCP server at `/mcp` on the WebUI address, gu
 
 ## AI-assisted changes
 
+- Write code, comments, logs, docs and the panel in English. Text shown in Discord (cards, command names,
+  replies, owner DMs) and the AI prompts stay in Turkish, as do patterns and fixtures of Turkish pages.
 - Start with a concrete failure case and the behavior that must remain unchanged. Inspect the
   callers, the relevant module invariants and the existing test before editing.
 - Keep one behavioral change per commit. Stage named paths, inspect the staged diff and run

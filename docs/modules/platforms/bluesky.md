@@ -1,55 +1,51 @@
 # Bluesky
 
-## Görev
+## Purpose
 
-Bluesky (AT Protocol) gönderilerini, bağlantı ve görsel/video gömmelerini, alıntıyı ve cevap bağlamını
-`BuiltinPost`'a çevirir.
+Turns Bluesky (AT Protocol) posts with their links, image/video embeds, quote and reply context into a
+`BuiltinPost`.
 
-## Dosyalar
+## Files
 
 `builtin/bluesky.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
 `bluesky::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`.
 
-## Nasıl çalışır
+## How it works
 
-- Resmî AppView'ın herkese açık XRPC uçları kullanılır (`public.api.bsky.app/xrpc`). Önce handle DID'e
-  çözülür, sonra `getPostThread` ile gönderi çekilir.
-- İplik sınırlıdır: derinlik 2 (`THREAD_DEPTH`), üst gönderi yüksekliği 1 (`THREAD_PARENT_HEIGHT`).
-- Metindeki bağlantılar `facets` ile işaretlenir (`apply_link_facets`). Çakışan ya da çok baytlı karakterli
-  facet'ler panik çıkarmaz.
-- Gömme türleri: görseller (`images` ve `gallery#view` `items`), video, harici bağlantı kartı
-  (`link_preview`: başlık, açıklama, site, küçük görsel), alıntı kaydı (`quote_from_embed_record`,
-  `quote_from_post_view`), gönderi olmayan kayıtlar (başlangıç paketi, akış, liste: `graph_record_card`,
-  bağlantı kartı olur).
-- Video: API yalnızca HLS (`.m3u8`) verir ve alanlar gömmenin kendisinde durur (iç içe `video` nesnesi
-  yoktur). Discord HLS oynatamadığı için oynatma listesindeki DID ve CID'den özgün MP4'ün blob adresi kurulur
-  (`video_blob_url`, xsky.app/FxBluesky yöntemi): `bsky.social/xrpc/com.atproto.sync.getBlob`, kullanıcının
-  PDS'ine yönlendirir ve `video/mp4` döner.
-- Yanıtsa üst gönderi `reply_to`'ya konur (alıntı yuvasını işgal etmez); kart onu iplik bağlamı olarak çizer.
-- Yalnızca yazarın kendi gönderisine yanıt (thread'in devamı) `thread_lookup` işaretlenir; yanıt olmayan
-  gönderi (thread'in ilki dahil) hiç düzenlenmez. Kart gönderildikten sonra `enrich`,
-  `app.bsky.unspecced.getPostThreadV2` yanıtındaki `opThread` işaretlerinden konumu (`🧵 4/5`) çıkarır ve
-  kart güncellenir. İstek başarısızsa işaret açık kalır, sonraki paylaşım yeniden dener.
-- Yetişkin içerik etiketi (`has_adult_label`) `sensitive` işaretler.
-- Repost edilmişse karta `Repost • {kullanıcı}` etiketi eklenir. Cevap ilişkisi iplikteki üst gönderiden
-  okunur; üst gönderi gelmediyse alt bilgide `Yanıt` etiketi kalır.
-- Sayılar `Stats` içine: yanıt, repost, beğeni, alıntı. `replyCount` yoksa yanıt sayısı iplikte dönen
-  yanıtlardan sayılır; alt bilgiye ayrıca `+N yanıt` yazılmaz.
-- Görsel ve videonun `alt` metni `Media::alt`'a taşınır.
+- Uses the public XRPC endpoints of the official AppView (`public.api.bsky.app/xrpc`). `getPostThread`
+  resolves the handle itself, so no separate DID lookup is needed.
+- The thread is limited: depth 2 (`THREAD_DEPTH`), parent height 1 (`THREAD_PARENT_HEIGHT`).
+- Links in the text come from `facets` (`apply_link_facets`). Overlapping facets or multi-byte characters do
+  not panic.
+- Embeds: images (`images` and `gallery#view` `items`), video, external link card (`link_preview`), quote
+  (`quote_from_embed_record`, `quote_from_post_view`), and records that are not posts (starter pack, feed,
+  list: `graph_record_card`, shown as a link card).
+- Video: the API offers only HLS (`.m3u8`), which Discord cannot play. The blob address of the original MP4 is
+  built from the DID and CID in the playlist (`video_blob_url`, as xsky.app/FxBluesky do):
+  `bsky.social/xrpc/com.atproto.sync.getBlob` redirects to the user's PDS and returns `video/mp4`.
+- For a reply the parent post goes into `reply_to`, not the quote slot; the card draws it as thread context.
+- Only a reply to the author's own post is marked `thread_lookup`; other posts are never edited later. After
+  the card is sent `enrich` derives the position (`🧵 4/5`) from the `opThread` marks of
+  `app.bsky.unspecced.getPostThreadV2`. If the request fails the mark stays on and the next share tries again.
+- An adult content label (`has_adult_label`) sets `sensitive`.
+- A repost gets the label `Repost • {user}`. If the parent of a reply is missing the footer keeps the label
+  `Yanıt`.
+- Without `replyCount` the replies returned in the thread are counted.
+- `alt` texts of images and videos go to `Media::alt`.
 
-## Değişmezler
+## Invariants
 
-- Kimliksiz herkese açık uçlar kullanılır, oturum gerekmez.
-- Alıntı zinciri tek seviyedir.
-- Facet işleme UTF-8 sınırlarına saygı gösterir.
+- Only public endpoints without authentication are used.
+- The quote chain has a single level.
+- Facet handling respects UTF-8 boundaries.
 
-## Değiştirirken
+## When changing
 
-Yeni gömme türü: `embed_to_parts` ve `EmbedView`. Yeni etiket kuralı: `has_adult_label`.
+New embed type: `embed_to_parts` and `EmbedView`. New label rule: `has_adult_label`.
 
-## Testler
+## Tests
 
-`cargo test --locked bluesky`. İplik fixture'ı ve facet testleri vardır.
+`cargo test --locked bluesky`.

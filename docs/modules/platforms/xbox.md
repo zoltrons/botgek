@@ -1,37 +1,41 @@
 # Xbox
 
-## Görev
+## Purpose
 
-Xbox oyun kliplerini (`xbox.com/play/media/{id}`, dil önekiyle ya da öneksiz) oyuncu etiketi, oyun ve
-tarihle karta çevirir; videoyu indirmeden doğrudan MP4 adresiyle kartın içinde oynatır. Discord'un kendi
-önizlemesi sayfada `og:video` olmadığı için klibi oynatamaz.
+Turns Xbox game clips (`xbox.com/play/media/{id}`, with or without a language prefix) into a card with
+gamertag, game and date, and plays the video from its direct MP4 address. Discord's own preview cannot play
+the clip because the page has no `og:video`.
 
-## Dosyalar
+## Files
 
 `builtin/xbox.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
-`xbox::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: genel kart, tek `MediaKind::Video`.
+`xbox::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: generic card with a single
+`MediaKind::Video`.
 
-## Nasıl çalışır
+## How it works
 
-- Kanonik adres `https://www.xbox.com/play/media/{id}`; sayfa oturumsuz çekilir. Sayfa doğrudan `/en-US/play/media/{id}` adresinden istenir: dil öneksiz adres 307 ile yönlenir ve bir gidiş-dönüş ekler.
-- `window.__PRELOADED_STATE__` nesnesi okunur. `xcloud.platform.xboxSocialClientReduxState` bir JSON
-  **dizesidir**; içindeki `feed.linkPreviews[id].data.item` klibin kendisidir.
-- `originalContentUri` imzalı (yaklaşık 45 dakika geçerli) MP4 adresidir ve medya olarak doğrudan kullanılır.
-  Video indirilmez; imza dolduktan sonra eski mesajlarda oynatma Discord'un medya önbelleğine kalır.
-- Klip bulunamazsa ya da öğe `GameClip` değilse hata döner (genel önizleme yedeği yoktur).
+- Canonical address `https://www.xbox.com/play/media/{id}`. The page is requested directly as
+  `/en-US/play/media/{id}` without a session, because an address without a language prefix costs an extra 307
+  redirect.
+- In `window.__PRELOADED_STATE__`, `xcloud.platform.xboxSocialClientReduxState` is a JSON **string**;
+  `feed.linkPreviews[id].data.item` inside it is the clip.
+- `originalContentUri` is a signed MP4 address (valid for about 45 min) used directly as media. The video is
+  not downloaded; after the signature expires playback in old messages depends on Discord's media cache.
+- If the first page request is slow a second one races with it and the first to succeed is used.
+- If the clip is not found or the item is not a `GameClip` an error is returned (no generic preview fallback).
 
-## Değişmezler
+## Invariants
 
-- Kimlik yalnızca kanonik URL'den alınır ve alfanümerik olmalıdır.
-- `http://` görsel adresleri `https://`'e çevrilir; başka şemalar atılır.
+- The id is taken only from the canonical URL and must be alphanumeric.
+- `http://` image addresses become `https://`; other schemes are dropped.
 
-## Değiştirirken
+## When changing
 
-Xbox sayfa durumunun yolu değişirse `find_clip` ve `Clip` tipleri birlikte güncellenir.
+If the path in the page state changes update `find_clip` and the `Clip` types together.
 
-## Testler
+## Tests
 
-`cargo test --locked xbox`; canlı: `cargo test xbox -- --ignored`.
+`cargo test --locked xbox`; live: `cargo test xbox -- --ignored`.

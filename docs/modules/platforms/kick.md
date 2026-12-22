@@ -1,33 +1,34 @@
 # Kick
 
-## Görev
+## Purpose
 
-Kick kliplerini başlık, yayıncı, kategori, izlenme, süre ve klipleyenle bir karta çevirir ve videoyu kartın
-içinde oynatır.
+Turns Kick clips into a card with title, broadcaster, category, views, duration and clipper, and plays the
+video on it.
 
-## Dosyalar
+## Files
 
-`builtin/kick.rs`; kart düzeni `builtin/twitch.rs` içindeki `clip_card` ile ortaktır.
+`builtin/kick.rs`; the card layout is shared with Twitch (`clip_card` in `builtin/twitch.rs`).
 
-## Girdi ve çıktı
+## Input and output
 
-`kick::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `custom_card` doludur.
+`kick::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>` with a `custom_card`.
 
-## Nasıl çalışır
+## How it works
 
-- `kick.com/{kanal}/clips/{kimlik}` ve `kick.com/{kanal}?clip={kimlik}` tanınır.
-- Veri `kick.com/api/v2/clips/{kimlik}` ucundan oturumsuz okunur. Okunamazsa hata dönülür ve özgün mesaj kalır.
-- Kick videoyu yalnızca HLS olarak ve tek kalitede verir; Discord bunu oynatamaz. Kart, aynı parçaları tek MP4
-  olarak sunan üçüncü taraf `clkick.com/clips/{kimlik}.mp4` adresini kullanır. Servis kapanırsa kart kalır,
-  dosyaya çevrilmemiş videolar oynamaz.
-- Video sınıra sığıyorsa sonradan karta dosya olarak eklenir (`keep_video`). Ölçülen (2026-12): 720p30'da 30 sn
-  ~9 MB; 1080p60'ta 24 sn ~25 MB, yani uzaktan oynamaya devam eder.
-- `is_mature` yayıncının genel işaretidir, klibi gizlemez.
+- Recognizes `kick.com/{channel}/clips/{id}` and `kick.com/{channel}?clip={id}`.
+- Data comes from `kick.com/api/v2/clips/{id}` without a session. If it cannot be read an error is returned
+  and the original message stays.
+- Kick offers videos only as HLS in a single quality, which Discord cannot play. The card uses the third-party
+  address `clkick.com/clips/{id}.mp4`, which serves the same segments as one MP4. If that service shuts down
+  the cards stay, but videos not yet turned into a file no longer play.
+- A video within the limit is attached to the card later (`keep_video`). Measured (2026-12): 30 s in 720p30 ~9
+  MB; 24 s in 1080p60 ~25 MB, which keeps playing remotely.
+- `is_mature` is the broadcaster's general flag and does not hide the clip.
 
-## Değişmezler
+## Invariants
 
-- Klip kimliği yalnızca harf, rakam ve `_` içerir (`clip_id`); API ve video adresi bundan kurulur.
+- A clip id has only letters, digits and `_` (`clip_id`); the API and video addresses are built from it.
 
-## Testler
+## Tests
 
-`cargo test --locked kick`; canlı: `cargo test kick -- --ignored`.
+`cargo test --locked kick`; live: `cargo test kick -- --ignored`.

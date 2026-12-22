@@ -1,67 +1,63 @@
 # Spotify
 
-## Görev
+## Purpose
 
-Spotify parça, albüm, çalma listesi, sanatçı, bölüm ve program bağlantılarını Spotify yeşili, butonlu bir
-karta çevirir. 30 saniyelik önizlemeyi kapak görseliyle sesli MP4'e çevirip kartta oynatır.
+Turns Spotify track, album, playlist, artist, episode and show links into a Spotify-green card with buttons.
+The 30 second preview becomes an MP4 with the cover and plays on the card.
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `builtin/spotify.rs` | Veri çekme, hedef çözümleme, `CustomCard` bileşenleri, parça listesi sayfalaması. |
-| `builtin/spotify_video.rs` | MP3 önizleme ve kapak görselinden MP4 üretimi. |
-| `commands/mod.rs` (`spotify_page`) | Sayfalama butonlarının etkileşim işleyicisi. |
+| `builtin/spotify.rs` | Fetching, target resolution, `CustomCard` components, track list paging. |
+| `builtin/spotify_video.rs` | Produces an MP4 from the MP3 preview and the cover. |
+| `commands/mod.rs` (`edit_card_component`) | Interaction handler of the page buttons. |
 
-## Girdi ve çıktı
+## Input and output
 
-- `spotify::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `custom_card` doludur.
-- `spotify_video`: önizleme MP3'ünü ve kapağı indirir, `spotify-preview.mp4` üretir.
+- `spotify::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>` with a `custom_card`.
+- `spotify_video` downloads preview and cover and produces `spotify-preview.mp4`.
 
-## Nasıl çalışır
+## How it works
 
-### Veri
+### Data
 
-- `open.spotify.com/embed/{tür}/{id}` HTML'indeki `__NEXT_DATA__` JSON'u okunur: ad, sanatçılar, 30 sn
-  `audioPreview.url`, albüm görseli, çıkış tarihi. API anahtarı gerekmez.
-- `spotify.link` kısa bağlantıları hedefe çözülür (`resolve_target`).
-- Zaman aşımı 8 sn.
+- Reads the `__NEXT_DATA__` JSON on `open.spotify.com/embed/{kind}/{id}`: name, artists, 30 s
+  `audioPreview.url`, cover, release date. No API key needed. Timeout 8 s.
+- `resolve_target` resolves `spotify.link` short links.
 
-### Kart
+### Card
 
-`CustomCard`: `accent_color` Spotify yeşili (`0x1DB954`), `Section` ve `Thumbnail`, `Separator`, Spotify / Apple
-Music / YouTube Music butonları bir `Action Row` içinde. Parça listesi olan türlerde (albüm, çalma listesi)
-liste sayfa başına 10 parçadır (`TRACKS_PER_PAGE`), başlık 60 karakterde kesilir. Sayfalama bileşen
-kimlikleri sabittir (`TRACK_LIST_COMPONENT_ID` 7301, `PAGER_COMPONENT_ID` 7302); sayfa göstergesi
-`spotify:noop` özel kimliğini taşır. Video varsa kapak videoda göründüğü için `video_components`
-kullanılır (küçük görselsiz, kompakt başlık).
+`CustomCard`: `accent_color` Spotify green (`0x1DB954`), `Section` and `Thumbnail`, `Separator`, and Spotify /
+Apple Music / YouTube Music buttons in an `Action Row`. Albums and playlists have a track list of 10 per page
+(`TRACKS_PER_PAGE`), names cut at 60 characters. The paging components have fixed ids
+(`TRACK_LIST_COMPONENT_ID` 7301, `PAGER_COMPONENT_ID` 7302); the page indicator uses the id `spotify:noop`.
+With a video `video_components` is used (compact title without thumbnail), because the video shows the cover.
 
-### Önizleme videosu (`spotify_video.rs`)
+### Preview video (`spotify_video.rs`)
 
-ffmpeg yerine saf Rust zinciri:
+A pure-Rust chain instead of ffmpeg:
 
-1. Kapak JPEG'i `zune-jpeg` ile çözülür, BT.601 YUV 4:2:0'a çevrilir. En fazla 1 megapiksel, 2 MiB.
-2. Görüntü `less-avc` ile tek kayıpsız I-kare (I_PCM, Baseline) olarak kodlanır. Karenin süresi sesin
-   tamamıdır.
-3. Ses `symphonia` ile çözülür ve `rusty_aac` ile AAC-LC'ye (128 kbps) kodlanır. MP4 içinde MP3 iOS Discord'da
-   sessiz kaldığı için AAC seçilmiştir. En fazla 60 sn, 2 MiB.
-4. `shiguredo_mp4` ile `moov` başta (faststart) MP4 üretilir.
+1. The cover JPEG is decoded with `zune-jpeg` and converted to BT.601 YUV 4:2:0. At most 1 megapixel, 2 MiB.
+2. `less-avc` encodes the picture as one lossless I-frame (I_PCM, Baseline) that lasts as long as the audio.
+3. `symphonia` decodes the audio and `rusty_aac` encodes it to AAC-LC (128 kbps), because MP3 in MP4 is silent
+   in Discord on iOS. At most 60 s, 2 MiB.
+4. `shiguredo_mp4` writes the MP4 with `moov` first (faststart).
 
-Üretim yalnızca kart gönderilirken (`render::resolve_media`) ve video bütçesi içinde yapılır. Başarısızsa
-kart videosuz, kapak küçük görseliyle gönderilir. Spotify `video_requires_download` listesindedir.
+It runs only while a card is being sent (`render::resolve_media`), within the video budget. On failure the
+card goes out with the cover thumbnail and no video.
 
-## Değişmezler
+## Invariants
 
-- Spotify kartı uzak video bağlantısı kullanmaz. Üretilemezse video yoktur.
-- Parça listesi sayfalaması bileşen kimliklerine bağlıdır. Kimlikleri değiştirirken `commands` içindeki
-  işleyiciyi de güncelleyin.
-- Önizleme dosyaları ve çözülen görüntü boyutları sınırlıdır (bellek).
+- A Spotify card never uses the remote preview link as a video.
+- Track list paging relies on the component ids. If you change them update the handler in `commands` too.
+- Preview files and decoded image sizes are bounded (memory).
 
-## Değiştirirken
+## When changing
 
-Yeni Spotify türü: `Target` çözümü ve veri ayrıştırma. Buton eklemek: `CustomCard` bileşenleri ve emoji
-sabitleri (`SPOTIFY_EMOJI` vb.).
+New Spotify kind: `Target` resolution and data parsing. New button: `CustomCard` components and emoji
+constants (`SPOTIFY_EMOJI` etc.).
 
-## Testler
+## Tests
 
-`cargo test --locked spotify`. `spotify_video` testleri `tests/fixtures/sine-440hz-0.5s.mp3` dosyasını kullanır.
+`cargo test --locked spotify`. The `spotify_video` tests use `tests/fixtures/sine-440hz-0.5s.mp3`.

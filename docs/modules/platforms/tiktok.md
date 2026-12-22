@@ -1,37 +1,36 @@
 # TikTok
 
-## Görev
+## Purpose
 
-TikTok video ve fotoğraf gönderilerinden yazar, açıklama, sayılar, tarih ve medyayı çıkarır. Videoyu fxTikTok
-adresiyle kartta uzaktan oynatır.
+Extracts author, description, counts, date and media from TikTok videos and photo posts. The video plays on
+the card remotely through fxTikTok.
 
-## Dosyalar
+## Files
 
 `builtin/tiktok.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
 `tiktok::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`.
 
-## Nasıl çalışır
+## How it works
 
-1. Gönderi sayfası alınır ve `__UNIVERSAL_DATA_FOR_REHYDRATION__` verisi okunur (`item_from_html`): yazar,
-   açıklama, sayılar, tarih, fotoğraflar, video boyutu ve kapak.
-2. Sayfadaki CDN adresleri yalnızca o isteğin `tt_chain_token` çereziyle açılır; Discord çerez
-   gönderemez. Kartta video adresi olarak fxTikTok'un `https://tnktok.com/generate/video/<kimlik>`
-   adresi kullanılır: çerezsiz, imzalı bir MP4'e 302 verir ve Discord videoyu uzaktan oynatır. Bot
-   videoyu indirmez ve yüklemez (önceden kart bu indirme+yükleme yüzünden saniyelerce bekliyordu).
-3. tnktok.com çalışmazsa kartta video oynamaz; dosya eki yedeği yoktur.
-4. Sayfa okunamazsa hata dönülür ve özgün mesaj kalır.
+1. The post page's `__UNIVERSAL_DATA_FOR_REHYDRATION__` data is read (`item_from_html`): author, description,
+   counts, date, photos, video size and cover.
+2. The CDN addresses on the page work only with that request's `tt_chain_token` cookie, which Discord cannot
+   send. The card uses `https://tnktok.com/generate/video/<id>` (fxTikTok), which returns a 302 to a signed
+   MP4. The bot does not download or upload the video.
+3. If tnktok.com is down the video does not play; there is no file fallback.
+4. If the page cannot be read an error is returned and the original message stays.
 
-## Değişmezler
+## Invariants
 
-- Video adresi her zaman `FXTIKTOK_VIDEO` + sayısal gönderi kimliğidir.
+- The video address is always `FXTIKTOK_VIDEO` + the numeric post id.
 
-## Değiştirirken
+## When changing
 
-TikTok sayfa yapısı değişirse `item_from_html` ve `Item` tiplerini güncelleyin, fixture HTML ile test edin.
+If TikTok's page structure changes update `item_from_html` and the `Item` types and test with fixture HTML.
 
-## Testler
+## Tests
 
 `cargo test --locked tiktok`.

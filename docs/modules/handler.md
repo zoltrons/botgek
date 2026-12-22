@@ -1,102 +1,101 @@
 # Handler
 
-## Görev
+## Purpose
 
-Discord gateway olaylarını karşılar: mesajlar, etkileşimler, tepkiler. Link dönüştürmeyi kuyruğa verir, AI
-sohbetini tetikler. Kart silme yetki kararı (`may_delete_card`, `can_manage_messages`) burada; Apps → Sil komutu kullanır.
+Receives the Discord gateway events: messages, edits, deletions and interactions. Queues link conversions and
+triggers the AI chat. The card delete permission (`may_delete_card`, `can_manage_messages`) is decided here
+and used by the Apps → Sil command.
 
-## Dosyalar
+## Files
 
-`src/handler.rs`: `Handler` yapısı ve serenity `EventHandler` uygulaması.
+`src/handler.rs`: the `Handler` struct and its serenity `EventHandler` implementation.
 
-## Girdi ve çıktı
+## Input and output
 
-- Girdi: serenity olayları (`ready`, `message`, `interaction_create`, `shard_stage_update`).
-- Çıktı: `converters::enqueue_message` çağrısı, AI yanıtı mesajı, silinen kart mesajı.
+- Input: serenity events (`ready`, `message`, `message_update`, `message_delete`, `interaction_create`, ...).
+- Output: calls to `converters::enqueue_message`, AI replies, deleted card messages.
 
-`Handler` şunları taşır: paylaşılan `AppSettings` (`Arc<RwLock<_>>`), `Config`, paylaşılan `reqwest::Client`
-ve `Http`.
+`Handler` carries the shared `AppSettings` (`Arc<RwLock<_>>`), `Config`, the shared `reqwest::Client` and
+`Http`.
 
-## Nasıl çalışır
+## How it works
 
 ### `message`
 
-1. Botun kendi mesajları, webhook mesajları ve `Regular`/`InlineReply` dışındaki türler atlanır.
-2. Mesajda `://` yok, bot etiketlenmemiş ve yanıt değilse hiçbir akış tetiklenemez. Ayar çözümleme atlanır.
-4. Etkin ayarlar `get_message_settings(guild, channel, thread_parent)` ile çözülür.
-5. Yazar botsa: `respond_to_bots` açık ve `claim_bot_source` (5 dk içinde
-   aynı mesaj bir kez) geçerse dönüşüm kuyruğa girer. Taklit zorla kapatılır ve AI hiç çalışmaz.
-6. Normal kullanıcı: önce `enqueue_message`, sonra `ai_chat` modülü açıksa `reply_with_ai`.
+1. The bot's own messages, webhook messages and types other than `Regular`/`InlineReply` are skipped.
+2. A message without `://`, bot mention or reply can trigger nothing; settings are not even resolved.
+3. Effective settings come from `get_message_settings(guild, channel, thread_parent)`.
+4. If the author is a bot: with `respond_to_bots` on and `claim_bot_source` passed (the same message once per
+   5 min) the conversion is queued. Impersonation is forced off and the AI never runs.
+5. For a normal user: first `enqueue_message`, then `reply_with_ai` if the `ai_chat` module is on.
 
-### AI tetikleme
+### AI trigger
 
-`should_trigger_ai_chat` kuralları sırayla:
+Rules of `should_trigger_ai_chat`, in order:
 
-1. Mesaj botun bir çıktısına (kart, embed, feed kaydı, komut yanıtı) yanıtsa tetiklenmez (etiket olsa bile).
-2. Botun AI sohbet yanıtına yanıtsa tetiklenir.
-3. Yanıt değilse ama bot etiketliyse tetiklenir.
-4. Diğer durumlar tetiklemez.
+1. A reply to a bot output (card, embed, feed entry, command response) never triggers, even with a mention.
+2. A reply to an AI chat reply of the bot triggers.
+3. A message that is not a reply to the bot but mentions it triggers.
+4. Nothing else triggers.
 
-Ucuz kontroller (rol, boş istem, kapasite yuvası) bekleme süresi ve bütçe tüketilmeden önce yapılır.
-Sınırlar:
+Cheap checks (role, empty prompt, free slot) run before the cooldown and budget are spent. Limits:
 
-| Sınır | Değer |
+| Limit | Value |
 | --- | --- |
-| Kullanıcı başına bekleme | 3 sn |
-| Bütçe penceresi | 10 sn |
-| Pencere başına global istek | 20 |
-| Pencere başına sunucu isteği | 5 |
-| Süreç genelinde eşzamanlı AI isteği | 2 (`ai::has_capacity`) |
+| Cooldown per user | 3 s |
+| Budget window | 10 s |
+| Global requests per window | 20 |
+| Requests per server and window | 5 |
+| Concurrent AI requests in the process | 2 (`ai::has_capacity`) |
 
-Model çıktısı gönderilmeden önce `sanitize_mentions` ile `@everyone`, `@here` ve rol etiketleri sıfır
-genişlikli boşlukla etkisizleştirilir. Sağlayıcı hataları `ai_error_notice` ile sır içermeyen sabit
-metinlere çevrilir.
+Before sending, `sanitize_mentions` neutralizes `@everyone`, `@here` and role mentions in model output with a
+zero-width space. `ai_error_notice` turns provider errors into fixed texts without secrets.
 
-### Kart silme yetkisi
+### Card delete permission
 
-Kartlar Apps → Sil mesaj komutuyla silinir (`commands::delete_card`); tepki dinlenmez, tepki intent'leri
-istenmez. Yetkili olanlar: kartı paylaşan kullanıcı (`store` kaydından) ya da kanalda mesaj yönetme izni
-olan üye. Thread izinleri üst kanaldan gelir; `can_manage_messages` thread'leri `guild.threads` içinde de arar.
+Cards are deleted with the Apps → Sil message command (`commands::delete_card`); reactions are not used.
+Allowed: the user who shared the card (from the `store` record) or a member who can manage messages in the
+channel. Threads inherit permissions from their parent; `can_manage_messages` also looks in `guild.threads`.
 
-### `message_update` ve `message_delete`
+### `message_update` and `message_delete`
 
-Kart, kaynağını `store` kaydındaki `source_id` ile tanır. Mantık `converters/tracking.rs` içindedir:
+A card knows its source through `source_id` in the `store` record. The logic is in `converters/tracking.rs`:
 
-- Kaynak silinirse (`message_delete`, `message_delete_bulk`) kart da silinir.
-- Kaynak düzenlenirse yalnızca gerçek düzenlemeler (`edited_timestamp` dolu) ve son 1 saatteki mesajlar
-  işlenir. Bağlantı değişmediyse hiçbir şey olmaz. Değiştiyse eski kart silinir, yeni bağlantı varsa
-  mesaj REST'ten alınıp normal kuyruktan dönüştürülür. AI sohbeti tetiklenmez.
-- Dönüşüm sürerken değişiklik işaretlenir. Olay, işin bitmesini bekler. Silme önceliklidir.
-  Güncel REST sürümüyle uyuşmayan düzenleme atlanır. Eski kart silinemezse yenisi gönderilmez.
-- Bot yalnızca düzenlenmemiş, eksiz ve çıkartmasız kaynağı yeniden doğrulayıp siler.
-  Bilerek silinen mesajın kartı korunur. Silme başarısızsa kaynak eşlemesi kaydedilir.
+- If the source is deleted (`message_delete`, `message_delete_bulk`) the card is deleted too.
+- For edits only real ones (`edited_timestamp` set) of messages from the last hour are handled. Nothing
+  happens if the link is unchanged. Otherwise the old card is deleted and a new link is converted through the
+  normal queue, with the message fetched through REST. AI chat is not triggered.
+- An edit during a conversion waits until the job ends. Deletion has priority. An edit that does not match the
+  current REST version is skipped. If the old card cannot be deleted, no new one is sent.
+- The bot deletes a source only after verifying again that it is unedited and has no attachments or stickers.
+  The card of a message deleted on purpose is kept. If the deletion fails the source mapping is recorded.
 
 ### `interaction_create`
 
-Slash, mesaj komutu, bileşen ve modal etkileşimleri `commands::handle`a verilir; o işleyiciyi ayrı görevde koşturur, panikleri yakalar. Bkz.
+Slash, message command, component and modal interactions go to `commands::handle`, see
 [commands.md](commands.md).
 
-## Değişmezler
+## Invariants
 
-- Bot çıktısına verilen yanıt AI sohbetini tetiklemez; kuralın tek yeri `builtin::is_bot_output`. Botun
-  sohbet mesajı yalnızca düz metin AI yanıtıdır: metinsiz her bot mesajı (V2 kart, embed, ek), komut
-  yanıtı ve bileşenli mesaj çıktıdır; taklit kartları kalıcı kayıttan tanınır. Bot adına yeni bir mesaj
-  türü çoğunlukla kendiliğinden kapsanır; yalnızca komut yanıtı olmayan, bileşensiz düz metin bir çıktı eklerseniz
-  onu kart kaydına yazın, yoksa AI yanıtı sayılır.
-- Yanıt referansı `soft_reply` ile kurulur: hedef mesaj silinmişse Discord isteği reddetmez, yanıt normal
-  mesaj olarak gider.
-- Bot kaynaklı dönüşümde taklit yoktur.
-- `discord_thread_parent` thread ayarlarının üst kanaldan miras alınmasını sağlar. Kategori kapsamı yoktur.
+- A reply to bot output never triggers the AI chat; the only place for the rule is `builtin::is_bot_output`.
+  The bot's only chat message is a plain-text AI reply: any message without text (V2 card, embed, attachment),
+  any command response and any message with components is output, and impersonated cards are recognized from
+  the persistent record. New message types are mostly covered by this; only a plain-text output without
+  components that is not a command response must be written to the card record, or it would count as an AI
+  reply.
+- Reply references are built with `soft_reply`: if the target message was deleted Discord sends a normal
+  message instead of rejecting the request.
+- A conversion from a bot source has no impersonation.
+- `discord_thread_parent` lets threads inherit their parent channel's settings. There is no category scope.
 
-## Değiştirirken
+## When changing
 
-- Yeni gateway olayı: `EventHandler` uygulamasına ekleyin, gerekirse `main.rs` içindeki intent listesini
-  genişletin.
-- AI sınırlarını değiştirirken [ai.md](ai.md) içindeki istemci sınırlarıyla çakışmadığına bakın.
-- Mesaj akışının ilk adımlarına pahalı iş koymayın. Sıradan sohbet mesajı için erken dönüş bilinçli bir
-  performans kararıdır.
+- New gateway event: add it to the `EventHandler` implementation and extend the intents in `main.rs` if
+  needed.
+- When changing AI limits check them against the client limits in [ai.md](ai.md).
+- Do not put expensive work into the first steps of the message flow; the early return for ordinary chat is a
+  deliberate performance decision.
 
-## Testler
+## Tests
 
-`cargo test --locked handler`: AI bekleme süresi, mention temizleme, dönüşüm mesajı tanıma, hata
-bildirimlerinin sızıntısız olması.
+`cargo test --locked handler`.

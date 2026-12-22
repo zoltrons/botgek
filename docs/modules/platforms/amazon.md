@@ -1,54 +1,55 @@
 # Amazon
 
-## Görev
+## Purpose
 
-Amazon ürün bağlantılarını (`amazon.com.tr` `/dp/{ASIN}` ve `/gp/product/{ASIN}`,
-`amzn.eu/d/…` ve `amzn.to/…` kısa linkleri) temiz bir ürün kartına çevirir. Discord'un kendi önizlemesi
-başlığı kırpar, fiyat göstermez ve küçük görsel olarak Amazon'un tanıtım şeridini koyar.
+Turns Amazon product links (`amazon.com.tr` `/dp/{ASIN}` and `/gp/product/{ASIN}`, short links `amzn.eu/d/…`
+and `amzn.to/…`) into a clean product card. Discord's own preview cuts the title, shows no price and uses
+Amazon's promo strip as the thumbnail.
 
-## Dosyalar
+## Files
 
-`builtin/amazon.rs`.
+`builtin/amazon.rs`; the card is in `builtin/shop.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
-`amazon::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (Components V2), medya yok.
+`amazon::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), no media.
 
-## Nasıl çalışır
+## How it works
 
-- Parser `/dp/ASIN` bağlantısını izleme parametresiz `https://www.{alan}/dp/{ASIN}` adresine indirger. Kısa
-  link olduğu gibi kalır; ASIN, yönlendirme sonrası sayfadan (künye tablosundaki `ASIN` satırı ya da marka
-  linkindeki `lp_asin`) okunur.
-- Amazon botun doğrudan isteğine 503 ya da captcha döner. Sayfa ortak `read_markdown` ile datacat vekilinden (önce tarayıcısız `x-render: off`, okunamazsa tarayıcıyla)
-  Markdown olarak çekilir (~100–450 KB; HTML seçeneği yok). Datacat önbellekte olmayan sayfayı
-  6,5–15 sn'de döndürdüğü için istek sınırı ortak 6 sn değil, 20 sn'dir (`DATACAT_TIMEOUT`). Captcha atlatılmaya çalışılmaz: `is_captcha`
-  açık hata döner, kart üretilmez ve özgün mesaj kalır.
-- Datacat iki biçim üretebilir (temiz Markdown ya da HTML artıklı); kalıplar satır başı boşluklarına ve
-  `*`/`_` farkına dayanıklıdır. Ürün başlığı sayfadaki ilk tek `# ` başlığıdır. Satın alma kutusu (teslimat,
-  stok, satıcı, ürün görseli) başlıktan önce, fiyat bloğu başlıktan sonra "Taksitler"e kadar gelir.
-- Ödenecek fiyat başlıktan sonraki ilk tutar satırıdır; indirimde satır "Yüzde 3 tasarruf ile 38.999,00 TL
-  \-%3 38.999,00TL" olur, son tutar alınır, indirim `-%N`'den. Eski fiyat "Önceki Fiyat:" satırı. Taksit
-  tablosu (dört sütunlu) ve öneri kartlarının fiyatları okunmaz.
-- Fırsat rozeti geri sayım şablonundan önceki metin ("Gülümseten Kasım fırsatı NO\_OF\_HOURS…").
-- Görsel: alt metni ürün adıyla başlayan ilk görsel; boyut eki atılır (`71l4M2y8zwL._AC_SX679_.jpg` →
-  `71l4M2y8zwL.jpg`, özgün tam boy).
-- Başlık ilk `, `'de bölünür: baş kısım ürün adı, kalan parçalar (en çok 4) künye satırı. Başlıkta künye
-  yoksa iki sütunlu künye tablolarından en çok 3 satır alınır; kesilmeden sığmayan satır atlanır.
-- Kart: ortak mağaza kartı (v1 embed), bkz. [shop.md](shop.md). Amazon'a özgü: turuncu `#FF9900`,
-  "Amazon'da aç" butonu (temiz `/dp/ASIN`), alt bilgide iade süresi.
+- The parser reduces a `/dp/ASIN` link to `https://www.{domain}/dp/{ASIN}` without tracking parameters. A
+  short link stays as is; its ASIN is read from the page (the `ASIN` row of the details table or `lp_asin` in
+  the brand link).
+- Amazon answers the bot's own requests with 503 or a captcha. The page comes as Markdown from the datacat
+  proxy through the shared `read_markdown` (first without a browser, `x-render: off`; with one if that cannot
+  be read). Datacat takes 6.5–15 s for an uncached page, so the limit is 20 s (`DATACAT_TIMEOUT`). There is no
+  attempt to bypass a captcha: `is_captcha` returns an error, no card is made and the original message stays.
+- Datacat has two output forms (clean Markdown, or with HTML leftovers); the patterns tolerate leading spaces
+  and `*`/`_`. The buy box (delivery, stock, seller, image) comes before the title, the price block after it,
+  up to "Taksitler".
+- The price to pay is the first amount line after the title. With a discount the line is "Yüzde 3 tasarruf ile
+  38.999,00 TL \-%3 38.999,00TL": the last amount counts and the discount comes from `-%N`. The old price is
+  in "Önceki Fiyat:". The instalment table and prices of recommended products are not read.
+- The deal badge is the text before the countdown template ("Gülümseten Kasım fırsatı NO\_OF\_HOURS…").
+- Image: the first one whose alt text starts with the product name; the size suffix is dropped
+  (`71l4M2y8zwL._AC_SX679_.jpg` → `71l4M2y8zwL.jpg`).
+- The title is split at the first `, `: the first part is the product name, the rest goes into the details,
+  completed from the two-column tables. At most 6 details (`MAX_SPECS`); a table row that does not fit uncut
+  is skipped.
+- Card: see [shop.md](shop.md). Specific to Amazon: orange `#FF9900`, the "Amazon'da aç" button (clean
+  `/dp/ASIN`) and the return period in the footer.
 
-## Değişmezler
+## Invariants
 
-- Sıradan "Stokta var" gösterilmez; yalnız az stok / tükendi. Stok yalnızca başlıktan önceki
-  satın alma kutusundan okunur (başlıktan sonraki öneri kartlarında başka ürünlerin stoğu yazar).
-- Eski fiyat ve indirim yalnızca Amazon sayfada gösterdiğinde çıkar; bot fiyat geçmişi tutmaz.
+- An ordinary "Stokta var" is not shown, only low stock / sold out. Stock is read only from the buy box before
+  the title, because recommended products after it show their own stock.
+- Old price and discount appear only if Amazon shows them; the bot keeps no price history.
 
-## Değiştirirken
+## When changing
 
-Kalıplar datacat'in Markdown çıktısına ve Amazon'un düzenine bağlıdır; düzen değişirse ilgili alan sessizce
-boş kalır, kart yine çıkar. Yeni kalıbı önce gerçek bir sayfanın datacat çıktısında deneyip testteki
-`SAMPLE`'ı güncelleyin (iki biçimi de deneyin).
+The patterns depend on datacat's Markdown and Amazon's layout. If the layout changes the field stays empty,
+the card is still made and `shop::product_post` logs a warning. Try a new pattern on datacat's output for a
+real page (in both forms) and update `SAMPLE` in the test.
 
-## Testler
+## Tests
 
-`cargo test --locked amazon` (parser ve kart). Ağ testi yoktur.
+`cargo test --locked amazon`. There is no network test.

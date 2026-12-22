@@ -1,44 +1,43 @@
 # Facebook
 
-## Görev
+## Purpose
 
-Facebook gönderi, video ve reel bağlantılarından metin, izlenme ve tepki sayıları, kapak ve oynatılabilir
-video çıkarır. Oturum gerekmez.
+Extracts text, view and reaction counts, cover and a playable video from Facebook post, video and reel links.
+No session needed.
 
-## Dosyalar
+## Files
 
 `builtin/facebook.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
 `facebook::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`.
 
-## Nasıl çalışır
+## How it works
 
-İki herkese açık sayfa okunur:
+Two public pages are read:
 
-- **Gönderi sayfası OpenGraph etiketleri:** metin (`og:description`), izlenme ve tepki sayıları (`og:title`
-  önekindeki `2.7M views · 66K reactions | ...`, `split_title`), kapak ve sayfa adresi (`og:url`, ör.
-  `/Marvel/videos/...`, `page_slug`).
-- **Gömme oynatıcı** (`/plugins/video.php`), yalnızca video ve reel için: sayfanın görünen adı ve
-  doğrudan MP4 adresi (`hd_src` / `sd_src`). Adres imzalıdır ve süresi dolar, bu yüzden video gönderimde dosya
-  olarak eklenir (`render::resolve_media`).
+- **OpenGraph tags of the post page:** text (`og:description`), view and reaction counts (prefix of
+  `og:title`, `2.7M views · 66K reactions | ...`, `split_title`), cover and page address (`og:url`,
+  `page_slug`).
+- **Embedded player** (`/plugins/video.php`), only for videos and reels: the page's display name and the
+  direct MP4 address (`hd_src` / `sd_src`). The address is signed and expires, so the video is attached as a
+  file when sending (`render::resolve_media`).
 
-Gönderi sayfası büyüktür (yaklaşık 450 KB) ve yavaş gelebilir. Genel önizlemenin sınırı yerine paylaşılan
-istemcinin süresi kullanılır. Tarayıcı User-Agent'ı 2 MB'ı aşan tam uygulamayı döndürdüğü için botun kendi
-User-Agent'ı kullanılır. Okunamazsa genel önizlemeye düşülür (`preview::fetch`). Video adresi yalnızca
-`fbcdn` alan adlarından kabul edilir (`fbcdn`).
+The post page is large (about 450 KB) and can be slow, so the shared client's timeout applies instead of the
+generic preview's. A browser User-Agent gets the full application of over 2 MB; the bot therefore uses its
+own. If the page is unreadable the generic preview is used (`preview::fetch`).
 
-## Değişmezler
+## Invariants
 
-- Medya adresi `fbcdn` doğrulamasından geçmeden kullanılmaz.
-- Metin markdown kaçışından geçer.
-- Uç noktalar belgelenmemiştir. Parse hatası kartı düşürmez, önizlemeye geri düşer.
+- A media address is used only after the `fbcdn` domain check.
+- Text is markdown-escaped.
+- The endpoints are undocumented. A parse error falls back to the preview instead of losing the card.
 
-## Değiştirirken
+## When changing
 
-`og:title` biçimi değişirse `split_title` ve testini güncelleyin.
+If the form of `og:title` changes update `split_title` and its test.
 
-## Testler
+## Tests
 
-`cargo test --locked facebook`. `live_facebook_reel` `#[ignore]` işaretlidir.
+`cargo test --locked facebook`. `live_facebook_reel` is `#[ignore]`.

@@ -1,44 +1,47 @@
 # Trendyol
 
-## Görev
+## Purpose
 
-Trendyol ürün bağlantılarını (`trendyol.com` / `m.trendyol.com` `/{marka}/{ad}-p-{id}`) ortak mağaza
-kartına ([shop.md](shop.md)) çevirir.
+Turns Trendyol product links (`trendyol.com` / `m.trendyol.com` `/{brand}/{name}-p-{id}`) into the shared shop
+card ([shop.md](shop.md)).
 
-## Dosyalar
+## Files
 
-`builtin/trendyol.rs`; kart `builtin/shop.rs`.
+`builtin/trendyol.rs`; the card is in `builtin/shop.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
-`trendyol::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), medya yok.
+`trendyol::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), no media.
 
-## Nasıl çalışır
+## How it works
 
-- Parser sorgu parametrelerini (`boutiqueId`, `merchantId`, izleme) atar.
-- Trendyol botun isteğine 403 döner. Sayfa ortak `read_markdown` ile datacat vekilinden (önce tarayıcısız `x-render: off`, okunamazsa tarayıcıyla)
-  (`https://datacat.2g8nbyrb.workers.dev/{url}`, Amazon da kullanır) Markdown olarak alınır; alanlar satır düzeninden okunur:
-  - Başlık `# [**Marka**](…) Ürün adı`, ilk ` | `'ye kadar (sonrası arama etiketi); başlık yoksa (silinmiş ürün, "Sayfa Bulunamadı") kart çıkmaz.
-  - Puan başlıktan sonraki ilk satır, değerlendirme `**N** Değerlendirme`.
-  - Fiyat: başlıktan "Ek Hizmetler" / "Şimdi Al"a kadar yalnız tutardan oluşan satırlar. İlk tutar ödenecek
-    fiyat, son tutar (daha yüksekse) eski fiyat; indirim oranı bu ikisinden hesaplanır. "Trendyol Plus'a Özel"
-    fiyat yalnız üyelere geçerli olduğu için atlanır. Taksit ve ek hizmet tutarları okunmaz.
-  - "Kampanyalı Fiyat" varsa fiyatın altındaki küçük satırda rozet; "Son N Ürün!" → **Son N adet**.
-  - Teslimat: "…kapında" satırı; "Ücretsiz Kargo" varsa ücretsiz, koşullu kargoda ("350 TL ve Üzeri") yalnız tarih.
-  - Satıcı ilk `/magaza/` linki; künye ilk "… Özellikleri" bölümünün anahtar/değer çiftleri (en çok 6, uzunlar atlanır).
-  - Görsel: ilk `/prod/` ürün görselinin (`tyN/prod/…` ya da `tyN/product/media/images/prod/…`) `mnresize/G/Y/` atılmış özgün boyutu.
-  - Buton adresi değerlendirme linkindeki ürün yoludur (eski id başka ürüne yönlenebilir).
-- Kart: ortak mağaza kartı, turuncu `#F27A1A`, "Trendyol'da aç" butonu. İade süresi sayfada yok.
+- The parser drops query parameters (`boutiqueId`, `merchantId`, tracking).
+- Trendyol answers the bot with 403. The page comes as Markdown from the datacat proxy through the shared
+  `read_markdown` and the fields are read from the line layout:
+  - Title `# [**Brand**](…) Product name`, up to the first ` | ` (search tags follow). Without a title
+    (deleted product, "Sayfa Bulunamadı") there is no card.
+  - Rating: first line after the title; reviews `**N** Değerlendirme`.
+  - Price: lines consisting only of an amount, from the title to "Ek Hizmetler" / "Şimdi Al". The first amount
+    is the price to pay, the last one (if higher) the old price; the discount is computed from both.
+    Instalments and extra services are not read.
+  - "Kampanyalı Fiyat" becomes a badge below the price; "Son N Ürün!" → **Son N adet**.
+  - Delivery: the "…kapında" line; free with "Ücretsiz Kargo", only the date with conditional shipping ("350
+    TL ve Üzeri").
+  - Seller: first `/magaza/` link. Details: key/value pairs of the first "… Özellikleri" section (at most 6,
+    long ones skipped).
+  - Image: first `/prod/` product image without `mnresize/W/H/`.
+  - The button address is the product path in the review link (an old id may redirect to another product).
+- Card: orange `#F27A1A`, "Trendyol'da aç" button. The page has no return period.
 
-## Değişmezler
+## Invariants
 
-- Plus üyelerine özel fiyat ana fiyat olarak gösterilmez.
+- A price only for members ("Trendyol Plus'a Özel") is never shown as the main price.
 
-## Değiştirirken
+## When changing
 
-Seçiciler datacat'in Markdown çıktısına bağlıdır. Yeni kural önce gerçek bir sayfanın datacat çıktısında
-denenip testteki `SAMPLE` güncellenir. `ty.gl` kısa linkleri desteklenmez (örnek yok).
+The selectors depend on datacat's Markdown. Try a new rule on datacat's output for a real page and update
+`SAMPLE` in the test. `ty.gl` short links are not supported (no sample).
 
-## Testler
+## Tests
 
-`cargo test --locked trendyol` (parser ve kart). Ağ testi yoktur.
+`cargo test --locked trendyol`. There is no network test.

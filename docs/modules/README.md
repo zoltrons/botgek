@@ -1,23 +1,13 @@
-# Modül belgeleri
+# Module docs
 
-Her modülün ne yaptığı, hangi dosyalarda durduğu, hangi kurallara uyduğu ve değiştirirken nelere dikkat
-edileceği burada. Sistem düzeyindeki anlatım için [ARCHITECTURE.md](../ARCHITECTURE.md), ayar ve işletim
-için [CONFIGURATION.md](../CONFIGURATION.md) ve [OPERATIONS.md](../OPERATIONS.md) okunur.
+What each module does, which files it lives in, which rules it follows and what to watch when changing it. For
+the system level read [ARCHITECTURE.md](../ARCHITECTURE.md), for settings and operations
+[CONFIGURATION.md](../CONFIGURATION.md) and [OPERATIONS.md](../OPERATIONS.md). The path of a message through
+the code is drawn in [agents/MAP.md](../agents/MAP.md#at-a-glance).
 
-## Bir mesajın yolu
+## Index
 
-```text
-handler ─► converters::enqueue_message ─► kuyruk (32) ─► builtin::handle
-              │ parser, ayar, rol filtresi        │
-              │                                   ├─ builtin::fetch ─► <platform>::fetch ─► BuiltinPost
-              │                                   ├─ render::plan_media / resolve_media
-              │                                   ├─ v2::build_payload ─► Components V2 JSON
-              │                                   └─ raw / transport ─► Discord REST ─► store (kart kaydı)
-```
-
-## Dizin
-
-| Belge | Kapsadığı kod |
+| Document | Code |
 | --- | --- |
 | [runtime.md](runtime.md) | `main.rs`, `config.rs`, `version.rs`, `utils/`, `logs.rs`, `alerts.rs` |
 | [handler.md](handler.md) | `handler.rs` |
@@ -26,17 +16,17 @@ handler ─► converters::enqueue_message ─► kuyruk (32) ─► builtin::ha
 | [telemetry.md](telemetry.md) | `telemetry.rs`, `benchmarks.rs` |
 | [commands.md](commands.md) | `commands/` |
 | [converters.md](converters.md) | `converters/mod.rs`, `converters/parser.rs` |
-| [pipeline.md](pipeline.md) | `builtin/mod.rs`, `model.rs`, `cache.rs`, `coordination.rs`, `transport.rs`, `raw.rs` |
-| [rendering.md](rendering.md) | `builtin/render.rs`, `v2.rs`, `media.rs` |
+| [pipeline.md](pipeline.md) | `builtin/mod.rs`, `model.rs`, `cache.rs`, `coordination.rs`, `transport.rs`, `raw.rs`, `webhook.rs` |
+| [rendering.md](rendering.md) | `builtin/render.rs`, `v2.rs`, `components.rs`, `media.rs`, `pager.rs` |
 | [preview.md](preview.md) | `builtin/preview.rs`, `opengraph.rs`, `safe_http.rs` |
 | [web.md](web.md) | `web/` |
 | [mcp.md](mcp.md) | `mcp.rs` |
 | [ai.md](ai.md) | `ai/` |
-| [platforms/](platforms/) | Platform başına bir dosya, aşağıya bakın |
+| [platforms/](platforms/) | One file per platform, see below |
 
-### Platformlar
+### Platforms
 
-| Platform | Belge | Kod |
+| Platform | Document | Code |
 | --- | --- | --- |
 | X (Twitter) | [twitter.md](platforms/twitter.md) | `twitter.rs`, `translate.rs` |
 | Reddit | [reddit.md](platforms/reddit.md) | `reddit.rs`, `reddit_gql.rs`, `reddit_video.rs` |
@@ -58,40 +48,31 @@ handler ─► converters::enqueue_message ─► kuyruk (32) ─► builtin::ha
 | Trendyol | [trendyol.md](platforms/trendyol.md) | `trendyol.rs` |
 | Hepsiburada | [hepsiburada.md](platforms/hepsiburada.md) | `hepsiburada.rs` |
 | Steam | [steam.md](platforms/steam.md) | `steam.rs`, `steam_news.rs`, `steam_players.rs` |
-| Mağaza kartı (ortak) | [shop.md](platforms/shop.md) | `shop.rs` |
+| Shop card (shared) | [shop.md](platforms/shop.md) | `shop.rs` |
 
-Platform dosyaları `src/converters/builtin/` altındadır.
+The platform files are under `src/converters/builtin/`.
 
-## Her belgenin yapısı
+## Structure of a document
 
-Belgeler aynı başlıkları kullanır, böylece bir ajan ya da geliştirici aradığı bilgiyi hep aynı yerde bulur.
+All documents use the same headings, so the same kind of information is always in the same place:
 
-- **Görev:** Modül ne yapar, tek paragraf.
-- **Dosyalar:** Hangi dosya neyi taşır.
-- **Girdi ve çıktı:** Dışarıdan ne alır, ne verir.
-- **Nasıl çalışır:** Akış, kararlar, sınırlar.
-- **Değişmezler:** Bozulursa hata çıkaran kurallar. Bir şeyi değiştirmeden önce bunlara bakın.
-- **Değiştirirken:** Sık yapılan değişikliklerde dokunulacak yerler.
-- **Testler:** İlgili testlerin yeri ve çalıştırma komutu.
+- **Purpose:** what the module does, in one paragraph.
+- **Files:** what is in which file.
+- **Input and output:** what it takes and returns.
+- **How it works:** flow, decisions, limits.
+- **Invariants:** rules that cause bugs when broken. Check them before changing anything.
+- **When changing:** places to touch for common changes.
+- **Tests:** where they are and how to run them.
 
-## Kod geleneği
+## Code conventions
 
-- Kod yorumları ve kullanıcıya dönen metinler Türkçedir. Yeni kod aynı dili kullanır.
-- Hatalar çoğunlukla `Result<_, String>` olarak taşınır. Kullanıcıya gösterilen metinler sır içermez,
-  ayrıntı yalnızca loga gider.
-- Platform anahtarı küçük harf bir dizedir (`twitter`, `reddit`, ...). `builtin::platform_key` üretir ve
-  ayarlar, telemetri ve loglar bunu kullanır.
-- Platform modülleri yalnızca veri çeker ve `BuiltinPost` döner. Discord, ayar ya da kart düzeni bilmezler.
-- Ağ erişimi olan her kod zaman aşımı, yanıt boyutu sınırı ve hata davranışı tanımlar.
-- Testler ağa çıkmaz. Canlı testler `live_` önekiyle `#[ignore]` işaretlidir ve `--ignored` ile çalışır.
+- Code, comments, logs and docs are in English; text shown in Discord and the AI prompts are in Turkish.
+- Errors mostly travel as `Result<_, String>`. Text shown to users contains no secrets; details go to the log.
+- The platform key is a lowercase string (`twitter`, `reddit`, ...) from `builtin::platform_key`, used by
+  settings, telemetry and logs.
+- Platform modules only fetch data and return `BuiltinPost`. They know nothing about Discord, settings or
+  layout.
+- All network code defines a timeout, a response size limit and its error behavior.
+- Tests use no network. Live tests have the `live_` prefix, are `#[ignore]` and run with `--ignored`.
 
-## Doğrulama
-
-```sh
-cargo fmt --all --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-node --test tests/web-ui.test.cjs
-```
-
-Küçük metin değişiklikleri için derleme ya da test çalıştırmak şart değildir.
+Verification commands: [DEVELOPMENT.md](../DEVELOPMENT.md#tests).

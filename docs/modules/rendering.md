@@ -1,113 +1,107 @@
-# Render: medya planı, kart düzeni, indirme
+# Rendering: media plan, card layout, downloads
 
-## Görev
+## Purpose
 
-`BuiltinPost`'tan Discord'a gidecek Components V2 gövdesini ve ekleri üretir. Tek istisna mağaza ürün
-kartıdır: `CustomCard.embed` doluysa gövde klasik embed + buton satırıdır ([shop.md](platforms/shop.md)).
+Turns a `BuiltinPost` into the Components V2 body and the attachments for Discord. The only exception is the
+shop product card: if `CustomCard.embed` is set the body is a classic embed + button row
+([shop.md](platforms/shop.md)).
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `builtin/render.rs` | `RenderOptions`, `plan_media`, `resolve_media`, görünürlük kararı (`apply_visibility`), sayı biçimleme, markdown kaçışı. |
-| `builtin/v2.rs` | `V2Card` ve bileşen ağacı: metin, ayraç, bölüm, küçük görsel, medya galerisi, konteyner. |
-| `builtin/media.rs` | Medya indirme, dosya adı ve MIME çıkarımı, Discord dosya sınırı, `is_twimg_mp4`. |
+| `builtin/render.rs` | `RenderOptions`, `plan_media`, `resolve_media`, visibility (`apply_visibility`), number formatting, markdown escaping. |
+| `builtin/v2.rs` | `V2Card` and the component tree of the card. |
+| `builtin/components.rs` | Components V2 type codes and shared parts. |
+| `builtin/pager.rs` | ◀ ▶ gallery pages and "Devamını oku" text pages. |
+| `builtin/media.rs` | Media downloads, file name and MIME, Discord file limit, `is_twimg_mp4`. |
 
-## Girdi ve çıktı
+## Input and output
 
-- `RenderOptions::from_engine(engine, platform_key)`: `video_requires_download`, `max_images`, `max_video_mb`,
-  `show_metrics`, `show_timestamp`, `show_community_note`, `show_quote`.
-- `plan_media(post, options) -> MediaPlan`, `resolve_media(...) -> ResolvedMedia`.
-- `v2::build_payload` Components V2 JSON'u döner.
+- `RenderOptions::from_engine(engine, platform_key)`
+- `plan_media(post, options) -> MediaPlan`, `resolve_media(...) -> ResolvedMedia`
+- `v2::build_payload` returns the Components V2 JSON.
 
-## Nasıl çalışır
+## How it works
 
-### Medya planı
+### Media plan
 
-`plan_media` ilk videoyu tutar, görselleri `max_images` ile sınırlar, GIF'leri videolardan ayrı planlar.
-Gönderide medya yoksa alıntının medyası kullanılır. Medyasız gönderide link önizleme görseli planlanır.
+`plan_media` keeps the first video, limits images to `max_images` and plans GIFs apart from videos. If the
+post has no media the quote's are used; without any media the link preview image is planned.
 
-Varsayılan olarak hiçbir medya indirilmez. Görseller ve GIF'ler CDN bağlantısıyla kartta gösterilir
-(`direct_media`). İndirme yalnızca şunlar için zorunludur (`video_requires_download`): Reddit ve Spotify
-(TikTok videosu fxTikTok adresiyle uzaktan oynar). Görseller hiçbir platformda indirilip yeniden yüklenmez. Facebook'un imzalı MP4'ü de dosya olarak eklenir.
-Twitch ve Kick klibi önce uzak adresle gönderilir, dosya sonradan eklenir (`keeps_video`).
+By default nothing is downloaded: images, GIFs and videos are shown from their remote links (`direct_media`).
+Downloads happen only for Reddit, Spotify and Facebook videos (`video_requires_download`). Twitch and Kick
+clips are sent with the remote address first and the file is added later (`keeps_video`).
 
-`resolve_media` indirmeleri bütçeyle paralel yürütür. Kartlar bellekte toplam 100 MiB'lik bütçeyi paylaşır
-(`MEDIA_BUDGET_MIB`); yer yoksa kart beklemeden uzak bağlantıya düşer. Bütçe dolarsa video kartta uzak bağlantıyla oynar
-ya da hiç gösterilmez (platforma göre). İndirilen dosyalar `attachment://ad` ile Media Gallery'ye bağlanır.
-Spoiler dosyaları `SPOILER_` önekiyle yüklenir ve referans adı eşleşmelidir.
+Cards share a memory budget of 100 MiB (`MEDIA_BUDGET_MIB`); without room a card falls back to the remote link
+instead of waiting. The same happens when the time budget runs out (or no video is shown, depending on the
+platform). Downloaded files are linked to the gallery as `attachment://name`; spoiler files get the `SPOILER_`
+prefix and the reference must match.
 
-Discord sınırı dosya başınadır: varsayılan `media::DISCORD_FILE_LIMIT` (20 MiB), boost 2. seviyede 50, 3. seviyede
-100 MiB (`guild_file_limit`). Etkileşim yanıtında Discord'un bildirdiği `attachment_size_limit` kullanılır.
-`max_video_mb` ayarı bu sınırı aşamaz. TikTok kalite seçimi önbelleğe girdiği için varsayılan sınıra göre yapılır.
+Discord's limit is per file: 20 MiB by default (`media::DISCORD_FILE_LIMIT`), 50 at boost level 2 and 100 MiB
+at level 3 (`guild_file_limit`). For an interaction response Discord's `attachment_size_limit` applies.
+`max_video_mb` cannot exceed it.
 
-### Görünürlük
+### Visibility
 
-`apply_visibility` hassas içerik, kaynak spoiler'ı, elle `||...||` ve NSFW kanal durumunu birleştirir.
-Kurallar:
+`apply_visibility` combines sensitive content, source spoiler, manual `||...||` and the channel's NSFW state:
 
-- Hassas içerik varsayılan olarak spoiler'dır, yalnızca NSFW kanalda ve ayar izin verirse açık gösterilir.
-- Kaynak spoiler'ı (`source_spoiler`) ve elle işaretlenen spoiler NSFW kanalda da gizli kalır.
-- Alıntıya da uygulanır, gizli alıntının medyası geri düşmez. Spoiler'a katlanan alıntı `> ` öneklerini
-  kaybeder: Discord `||...||` içinde blok alıntı çizmez.
+- Sensitive content is a spoiler by default and open only in an NSFW channel if the setting allows it.
+- A source spoiler (`source_spoiler`) and a manual spoiler stay hidden in NSFW channels too.
+- It applies to quotes as well. A quote folded into a spoiler loses its `> ` prefixes, because Discord draws
+  no block quote inside `||...||`.
 
-### Kart düzeni (`v2.rs`)
+### Card layout (`v2.rs`)
 
-Kullanıcının linkle yazdığı not kartın **dışında**, üstte düz metin olarak gider. Components V2 bayrağı
-`content` alanını yasakladığı için bu metin bir `Text Display` bileşenidir. Kartın içi sırayla:
+The user's note goes **outside** the card, on top, as a `Text Display` (the V2 flag forbids `content`). Inside
+the card, in order:
 
-0. (Yanıtsa) iplik bağlamı (`reply_context`): küçük gri `-#` satırlar ve ince ayraç. Kendi ipliğinin
-   devamında `╭ Thread'in devamı · [önceki gönderi]`, başkasına yanıtta `╭ [Yanıtlanan]: **Ad**
-   @kullanıcı`. Platform üst gönderinin metnini verdiyse (X, Bluesky) en çok 3 satır / 220 karakter altında
-   durur; gizli kartta metin gösterilmez. Veri `BuiltinPost::reply_to`'dan gelir, alıntı yuvasını kullanmaz.
-1. Yazar satırı: ad kalın, `@kullanıcı` normal ağırlıkta (`**Ad** ✓ [@kullanıcı](profil)`). Ad kullanıcı
-   adıyla aynıysa yalnızca bağlantılı ad yazılır; yazarı yalnızca platform adı olan (OG) gönderide satır
-   yoktur. Reddit'te üst satır küçük gridir: `-# **[r/alt](https://www.reddit.com/r/alt)** • flair • Posted by u/kullanıcı` (topluluk adı subreddit'e bağlantılı).
-2. Gönderi metni. Reddit başlığı `### Başlık` (gizliyken kalın), gövdesi `REDDIT_BODY_LIMIT` (700)
-   karakterde `… [Devamını oku]` ile kesilir. Düz metin kaynaklarında satır başındaki `>`, `#`, `-#`
-   kaçırılır (`escape_block_markers`); Reddit'in markdown'ı korunur.
-3. Gönderinin kendi medya galerisi (varsa) alıntının **üstünde** durur.
-4. Ayraç ve alıntı bloğu: `> **Ad** ✓ [@kullanıcı](alıntı linki) · <t:…:R>`, boş satırsız en çok
-   `QUOTE_LINES` (6) satır, fazlası `> …`. Gönderinin medyası yokken alıntının tek görseli alıntının
-   yanında küçük görsel (Section + Thumbnail) olur; video ve çoklu görsel galeride alıntının altında kalır.
-   Gönderinin kendi medyası varsa alıntının ilk medyası yine küçük görsel olur (videoda kapak, Thumbnail
-   video almaz) ve altında soluk etiket durur: `Video · 1:34`, `GIF`, `4 medya`. Alıntının topluluk notu
-   alıntıdan (ve galerideki medyasından) sonra gelir. Alıntıdan sonra metrikten önce çizgisiz küçük
-   boşluk (Separator `divider:false, spacing:1`) bulunur.
-5. Platformun verdiği alt metin (`Media::alt`, X/Bluesky/Instagram) galeri öğesinin `description`'ı
-   olur (en çok 1024 karakter); gizli kartta eklenmez. Bağlantı önizlemesinin açıklaması 200 karakterdir.
-6. Metrik satırı (`-#` küçük yazı): yanıt, repost, beğeni, görüntülenme. Reddit'te `1 upvote` / `N upvotes`.
-7. Alt bilgi: platform emojisi, etiket, göreli zaman, `[Link]`. Alıntı gösterilen kartta ana gönderinin zamanı alt bilgiden yazar satırına (`**Ad** ✓ @kullanıcı · <t:…:R>`) taşınır; iki zaman da adın yanında durur (`time_beside_author`).
+1. For a reply, the context (`reply_context`): small gray `-#` lines and a thin divider. `╭ Thread'in devamı ·
+   [önceki gönderi]` for the author's own thread, otherwise `╭ [Yanıtlanan]: **Name** @user`, followed by at
+   most 3 lines / 220 characters of the parent's text if the platform supplied it. A hidden card omits the
+   text.
+2. Author line: bold name, regular username (`**Name** ✓ [@user](profile)`). A name equal to the username is
+   written once. An OG-only post has no author line. Reddit's top line is small and gray: `-#
+   **[r/sub](subreddit)** • flair • Posted by u/user`.
+3. Post text. A Reddit title is `### Title` (bold when hidden). The first `REDDIT_PREVIEW_CHARS` (600)
+   characters of a Reddit body are visible and the rest sits in the collapsible "Devamını göster"; beyond
+   `REDDIT_BODY_LIMIT` (2500), or the remaining text budget, a "Devamını oku" button opens the pages. In
+   plain-text sources a line-start `>`, `#`, `-#` is escaped (`escape_block_markers`).
+4. The post's own media gallery, **above** the quote.
+5. Divider and quote block: `> **Name** ✓ [@user](quote link) · <t:…:R>` and at most `QUOTE_LINES` (6) lines
+   without blanks. If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
+   and several images go into the gallery below. If the post has media, the quote's first media is a thumbnail
+   (cover for a video) with a dimmed label (`Video · 1:34`, `GIF`, `4 medya`). The quote's community note
+   comes after it, then a small gap without a line.
+6. Metrics line (`-#`): replies, reposts, likes, views. On Reddit `N upvotes`.
+7. Footer: platform emoji, label, relative time, `[Link]`. On a card with a quote the post's time moves to the
+   author line (`time_beside_author`).
 
-Toplam sınır aşılırsa önce kartın metinleri kısalır. Kullanıcı notu `NOTE_SAFE_LIMIT` (3000) karaktere kadar hiç
-kesilmez; daha uzunsa özgün mesaj silinmez (`note_fits`).
+The platform's alt text (`Media::alt`) becomes the gallery item's `description` (at most 1024 characters),
+except on hidden cards.
 
-Sınırlar: `TEXT_DISPLAY_LIMIT` 4000, `CUMULATIVE_TEXT_LIMIT` 4000 (toplam), `MEDIA_GALLERY_LIMIT` 10.
-Discord kapsayıcı başına çocuk sınırını Nisan 2025'te kaldırdı; mesaj başına toplam 40 bileşen geçerlidir,
-kart üst düzeyde en çok `MAX_CONTAINER_CHILDREN` (30) çocuk taşır. Metin sığmazsa `truncate_chars` ile `…` eklenerek kısaltılır.
-`custom_card` (Spotify, Twitch, Kick, Letterboxd) varsa genel düzen yerine bu bileşenler kullanılır.
+Limits: `TEXT_DISPLAY_LIMIT` and `CUMULATIVE_TEXT_LIMIT` 4000, `MEDIA_GALLERY_LIMIT` 10, 40 components per
+message, of which the card uses at most `MAX_CONTAINER_CHILDREN` (30) at the top level. If the total is
+exceeded the card's texts shrink first. A user note up to `NOTE_SAFE_LIMIT` (3000) is never cut; with a longer
+one the original message is not deleted (`note_fits`).
 
-Özel emojiler `EmojiSettings`'ten gelir (bkz. [settings.md](settings.md)).
+If a `custom_card` is present its components replace the generic layout. Custom emojis come from
+`EmojiSettings` ([settings.md](settings.md)).
 
-## Değişmezler
+## Invariants
 
-- Toplam metin sınırı kartın tamamı içindir. Yeni metin bileşeni eklerken `enforce_cumulative_text_limit`
-  tarafından kesilmeyeceğini doğrulayın.
-- Markdown kaçışı (`escape_markdown`) kullanıcı ve platform metnine uygulanır. Ham metni doğrudan bileşene
-  koymayın.
-- Component tip numaraları `v2.rs` içinde sabittir (`TYPE_SECTION = 9`, `TYPE_TEXT_DISPLAY = 10`,
-  `TYPE_THUMBNAIL = 11`, `TYPE_MEDIA_GALLERY = 12`, `TYPE_SEPARATOR = 14`, `TYPE_CONTAINER = 17`).
-- Spoiler ek adı ile galeri referansı aynı olmalı.
-- İndirme zorunluluğu olan platformların listesi `video_requires_download` içindedir. Ekleme yaparken testi
-  (`only_reddit_and_spotify_require_a_video_download`) güncelleyin.
+- The total text limit covers the whole card. Check that `enforce_cumulative_text_limit` does not cut a new
+  text component.
+- User and platform text goes through `escape_markdown`; never put raw text into a component.
+- Component type numbers are written only in `components.rs`.
+- The name of a spoiler attachment and its gallery reference must match.
 
-## Değiştirirken
+## When changing
 
-- Yeni metrik ya da alt bilgi alanı: `metrics_line` / `meta_line` ve ilgili `RenderOptions` bayrağı. Bayrak
-  `EngineSettings`'ten gelir (bkz. [settings.md](settings.md)).
-- Yeni platforma özgü düzen: önce genel düzenin yetip yetmediğine bakın. Gerekirse platform modülü
-  `CustomCard` üretir, `v2.rs`'e özel dal eklemek son çaredir.
+- New metric or footer field: `metrics_line` / `meta_line` and a `RenderOptions` flag from `EngineSettings`.
+- Platform-specific layout: first check whether the generic one is enough. If not, let the platform module
+  produce a `CustomCard`; a special branch in `v2.rs` is the last resort.
 
-## Testler
+## Tests
 
 `cargo test --locked render`, `cargo test --locked v2`, `cargo test --locked media`.

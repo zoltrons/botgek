@@ -1,37 +1,39 @@
 # Pixiv
 
-## Görev
+## Purpose
 
-Pixiv eserlerini başlık, açıklama, etiketler, sanatçı, tarih, sayılar ve tüm sayfalarıyla karta çevirir.
+Turns Pixiv artworks into cards with title, description, tags, artist, date, counts and all pages.
 
-## Dosyalar
+## Files
 
 `builtin/pixiv.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
-- `pixiv::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`
+`pixiv::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`.
 
-## Nasıl çalışır
+## How it works
 
-- Veri sitenin web istemcisinin `/ajax/illust/{id}` ve `/pages` uçlarından, oturumsuz okunur.
-- Tüm sayfalar alınır (10'dan fazlası `pager.rs` ile sayfalanır), en fazla 6 etiket (`MAX_TAGS`) alınır. Açıklama HTML'den temizlenir
-  (`comment_text`).
-- R-18 eserler hassas (`sensitive`) işaretlenir.
-- `i.pximg.net` Pixiv `Referer`'ı olmadan 403 verir ve Discord'un medya vekili bu başlığı gönderemez. Görseller
-  indirilmez: datacat vekilinin `/pximg/` yolu dosyayı Pixiv'in `Referer`'ıyla çekip akıtır, kart o bağlantıyla gömülür (`mirror`). Yol yalnız `i.pximg.net`'e gider; kaynak `~/Documents/datacat/src/index.js` (`pximg`).
-  `i.pixiv.re` önbelleğinde olmayan görseli 15–25 sn'de verip Discord'da kırık kaldığı için bırakıldı.
-- Uç nokta belgelenmemiştir. Okunamazsa genel OG önizlemesine düşülür (`preview::fetch`).
+- Data comes from the web client's `/ajax/illust/{id}` and `/pages` endpoints without a session.
+- All pages are used (more than 10 are paged by `pager.rs`) and at most 6 tags (`MAX_TAGS`). `comment_text`
+  cleans the HTML of the description.
+- R-18 artworks are marked `sensitive`.
+- `i.pximg.net` returns 403 without Pixiv's `Referer`, which Discord's media proxy cannot send. The images are
+  not downloaded: the `/pximg/` path of the datacat proxy fetches the file with that `Referer` and streams it,
+  and the card embeds that link (`mirror`). The path serves only `i.pximg.net`. The public mirror `i.pixiv.re`
+  took 15–25 s for uncached images, which left them broken in Discord.
+- The endpoint is undocumented. If it cannot be read the generic OG preview is used (`preview::fetch`).
 
-## Değişmezler
+## Invariants
 
-- Yalnızca `i.pximg.net` adresleri aynaya çevrilir; başka adresli sayfa karta girmez.
-- Açıklama metni markdown kaçışından geçer (`preview::escape_preview_markdown`).
+- Only `i.pximg.net` addresses are mirrored; a page with another address does not go into the card.
+- The description is markdown-escaped (`preview::escape_preview_markdown`).
 
-## Değiştirirken
+## When changing
 
-Pixiv yanıt zarfı (`Envelope`, `unwrap`) değişirse hata iletisini koruyun, böylece önizleme yedeği devreye girer.
+If Pixiv's response envelope (`Envelope`, `unwrap`) changes keep the error message, so the preview fallback
+still works.
 
-## Testler
+## Tests
 
-`cargo test --locked pixiv`. `live_pixiv_artwork` `#[ignore]` işaretlidir.
+`cargo test --locked pixiv`. `live_pixiv_artwork` is `#[ignore]`.

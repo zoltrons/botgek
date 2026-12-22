@@ -1,40 +1,41 @@
 # Twitch
 
-## Görev
+## Purpose
 
-Twitch kliplerini başlık, yayıncı, oyun, izlenme, süre, klipleyen ve VOD anıyla bir karta çevirir ve
-videoyu kartın içinde oynatır.
+Turns Twitch clips into a card with title, broadcaster, game, views, duration, clipper and VOD moment, and
+plays the video on it.
 
-## Dosyalar
+## Files
 
 `builtin/twitch.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
-`twitch::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `custom_card` doludur.
+`twitch::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>` with a `custom_card`.
 
-## Nasıl çalışır
+## How it works
 
-- Resmî Helix API klip videosunun adresini vermez. Sitenin kendi herkese açık istemci kimliğiyle
-  `gql.twitch.tv/gql` adresine tek sorgu atılır (`CLIP_QUERY`). Sorgu klip bilgisini ve imzalı MP4 adresini
-  (`sig` ve `token`, yaklaşık 20 saat geçerli) birlikte döner.
-- En iyi kalite 720p ile sınırlıdır (`MAX_QUALITY`).
-- Kart Twitch moru (`0x9146FF`) vurgulu bir `CustomCard`'dır: bölüm, en küçük boyda (`size: 4`) avatar, ayraç, link butonları
-  (klip, kanal, varsa VOD anı).
-- Kart imzalı MP4 adresiyle hemen gönderilir. Adresin süresi dolduğu için video arka planda indirilir ve kart
-  dosyayla düzenlenir (`keep_video`). Sığmazsa ya da iki denemede eklenemezse video süre dolunca bozulur.
-- Uç nokta belgelenmemiştir. Sorgu başarısız olursa sayfanın genel OG önizlemesine düşülür.
+- The official Helix API does not return the clip's video address. A single query (`CLIP_QUERY`) goes to
+  `gql.twitch.tv/gql` with the site's public client id and returns the clip's details and a signed MP4 address
+  (`sig` and `token`, valid for about 20 h).
+- The quality is limited to 720p (`MAX_QUALITY`).
+- The card is a `CustomCard` with a Twitch purple accent (`0x9146FF`): section, smallest avatar (`size: 4`),
+  divider and link buttons (clip, channel, VOD moment if any).
+- The card goes out right away with the signed address. Because it expires the video is downloaded in the
+  background and the card edited with the file (`keep_video`). If it does not fit or fails twice the player
+  breaks when the address expires.
+- The endpoint is undocumented. If the query fails the page's generic OG preview is used.
 
-## Değişmezler
+## Invariants
 
-- Klip kimliği (`slug`) yalnızca URL'den çıkarılır (`clip_slug`).
-- Link butonları yalnızca `https` adreslerle kurulur (`https` yardımcısı).
-- İstemci kimliği sitenin herkese açık kimliğidir, sır değildir.
+- The clip id (`slug`) is taken only from the URL (`clip_slug`).
+- Link buttons use only `https` addresses (`https` helper).
+- The client id is the site's public id, not a secret.
 
-## Değiştirirken
+## When changing
 
-Twitch GraphQL şeması değişirse `CLIP_QUERY` ve `Clip` tipleri birlikte güncellenir.
+If Twitch's GraphQL schema changes update `CLIP_QUERY` and the `Clip` types together.
 
-## Testler
+## Tests
 
 `cargo test --locked twitch`.

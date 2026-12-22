@@ -1,95 +1,88 @@
 # Steam
 
-## Görev
+## Purpose
 
-Steam uygulama bağlantılarını (`store.steampowered.com`, `steamcommunity.com`, `steamdb.info` `/app/{id}`) ve
-`/steam` komutunun seçtiği oyunu Components V2 oyun kartına, haber/duyuru bağlantılarını haber kartına çevirir.
-Oyun kartı: inceleme özeti, şu an oynayan, künye,
-güncel fiyat ve indirim, SteamDB fiyat geçmişinden son indirim, indirim sıklığı ve en düşük fiyat.
-Küçük resim kareye en yakın `hero_capsule` (374×448; V2 aksesuarı kare kırpar), yoksa
-`library_capsule_2x` / `library_capsule` / `main_capsule`.
+Turns Steam app links (`store.steampowered.com`, `steamcommunity.com`, `steamdb.info` `/app/{id}`) and the
+game picked in `/steam` into a game card, and news/announcement links into a news card.
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `builtin/steam.rs` | Veri çekme, alım bilgisi (en düşük fiyat, son 12 aydaki indirimler), kart, mağaza araması. |
-| `builtin/steam_players.rs` | `/steamtop` ve `/steamoyuncu` kartları. |
-| `builtin/steam_news.rs` | Haber/duyuru kartı: olay verisi, BBCode → markdown, özet. |
-| `commands/steam.rs` | `/steam oyun:` (otomatik tamamlama + dönüştürme), `/steamtop`, `/steamoyuncu oyun:`. |
+| `builtin/steam.rs` | Fetching, buyer information (lowest price, discounts in the last 12 months), card, store search. |
+| `builtin/steam_players.rs` | Cards of `/steamtop` and `/steamoyuncu`. |
+| `builtin/steam_news.rs` | News/announcement card: event data, BBCode → markdown, excerpt. |
+| `commands/steam.rs` | `/steam oyun:` (autocomplete + conversion), `/steamtop`, `/steamoyuncu oyun:`. |
 
-## Girdi ve çıktı
+## Input and output
 
-`steam::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (V2). `post.text` oyunda geçmiş
-satırları (geçmiş yoksa boş), haberde gövdenin tamamıdır. `steam::search(client, term)`: mağaza araması.
+`steam::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (V2). `post.text` holds the
+history lines for a game (empty without a history) and the whole body for news. `steam::search(client, term)`
+searches the store.
 
-## Nasıl çalışır
+## How it works
 
-- Parser her üç alan adını `https://store.steampowered.com/app/{id}/` kanonik adresine indirger.
-- Üç istek paralel, Türkiye mağazası (`TR`, ABD doları) ve Türkçe:
-  - `IStoreBrowseService/GetItems` (anahtarsız): ad, Türkçe açıklama (varsa), geliştirici, çıkış, platform,
-    Steam Deck, inceleme özeti (Türkçe etiket), görseller, güncel fiyat, indirimin bitişi. Başarısızsa kart çıkmaz.
-  - `IStoreService/GetTagList`: etiket adları, süreç boyunca bir kez. İçerik uyarısı etiketleri (Çıplaklık,
-    Cinsel İçerik, Vahşet, Şiddet) tür satırına girmez.
-  - `ISteamUserStats/GetNumberOfCurrentPlayers`: şu an oynayan.
-- Fiyat geçmişi: SteamDB `api/GetPriceHistory/?appid=&cc=tr`, datacat vekiliyle (SteamDB doğrudan isteğe 403
-  döner). Yalnızca fiyatı olan oyunda istenir (ücretsiz/çıkmamış oyun vekilin paylaşımlı kotasından yemez).
-  Anonim geçmiş ~2 yıldır; kart "son 2 yılın en düşüğü" der, "tüm zamanlar" demez.
-  - SteamDB vekili dönem dönem engeller; datacat engellenen isteği tarayıcı kotası için **60 sn'ye kadar
-    sırada bekletir**. Bu yüzden istek tek seferdir (`x-render: off`, yeniden deneme yok: her deneme aynı
-    kotadan yer), zaman aşımı 75 sn'dir ve kartın beklemesinden bağımsız arka plan görevinde koşar (oyun başına
-    tek uçuş, `IN_FLIGHT`). Kısa zaman aşımı isteği yarıda keser; vekil logunda "Canceled" görünür.
-  - Kart geçmişi en çok 2,5 sn bekler. Gelmezse kart geçmiş satırları olmadan gider ve geçmiş gelince **aynı
-    mesaj düzenlenir** (`steam::needs_enrichment` / `steam::enrich`, ortak zenginleştirme akışı).
-  - Başarılı geçmiş 3 sa, başarısızlık 10 dk süreç içinde önbelleklenir. Önbellekteki geçmiş eskiyse Steam'in
-    güncel fiyatı son nokta olarak eklenir.
-- Kart: kapalı hâlinde yalnızca karar verdiren bilgi durur. Bölüm (`##` düz başlık; `-#` künye: geliştirici ·
-  çıkış · Erken Erişim; beğeni satırı: kalın Steam etiketi, yüzde, oynayan sayısı; sağda kütüphane kapağı),
-  açıklama (240 karaktere sığmıyorsa ilk 160'taki cümle sonuna dek), `#` fiyat, indirim satırı (üstü çizili eski
-  fiyat, yüzde, `<t:…:R> bitiyor`). Ayraç yoktur. "Ayrıntılar" açılır bölümünde önce geçmiş satırları durur:
-  "Son indirim: %70 (17 Ara 2026)", "Son 1 yılda: 9 kez indirime girdi", "En düşük fiyat: $13.49 (son 2 yılda)"
-  ya da tek satır "Son 2 yılda hiç indirime girmedi"; altında inceleme sayısı, tür (en çok 3), platform ve Steam
-  Deck. Altta "Steam'de aç" + "SteamDB"; başlık bağlantı değildir. Ücretsiz oyunda `# Ücretsiz`; çıkmamış oyunda
-  fiyat bölümü yok, künyede "Çıkış: …".
+### Game card
 
-## Haber ve duyurular
+- The parser reduces all three domains to `https://store.steampowered.com/app/{id}/`.
+- Three requests in parallel, for the Turkish store (`TR`, US dollars) in Turkish:
+  - `IStoreBrowseService/GetItems` (no key): name, description, developer, release, platform, Steam Deck,
+    review summary, images, current price, end of the discount. If it fails there is no card.
+  - `IStoreService/GetTagList`: tag names, once per process. Content warning tags (Çıplaklık, Cinsel İçerik,
+    Vahşet, Şiddet) stay out of the genre line.
+  - `ISteamUserStats/GetNumberOfCurrentPlayers`: players right now.
+- Thumbnail: `hero_capsule` (374×448, the closest to a square, which V2 crops to), otherwise
+  `library_capsule_2x` / `library_capsule` / `main_capsule`.
+- Price history: SteamDB `api/GetPriceHistory/?appid=&cc=tr` through the datacat proxy (SteamDB answers direct
+  requests with 403), only for games with a price. The anonymous history covers ~2 years, so the card says
+  "son 2 yılda" and never claims all time.
+  - SteamDB blocks the proxy at times, and datacat then queues a request for **up to 60 s** for its browser
+    quota. The request is therefore made once (every retry uses the same shared quota), with a 75 s timeout,
+    in a background task (one per game, `IN_FLIGHT`). A shorter timeout would cut it off and waste the quota.
+  - The card waits at most 2.5 s for the history. If it is late the card goes out without it and **the same
+    message is edited** when it arrives (`steam::needs_enrichment` / `steam::enrich`).
+  - A successful history is cached for 3 h, a failure for 10 min. If the cached history is stale Steam's
+    current price is appended.
+- Closed, the card shows only what helps to decide: title, dimmed details (developer · release · Erken
+  Erişim), rating line, description (240 characters, otherwise up to a sentence end near 160), `#` price and
+  the discount line. The collapsible "Ayrıntılar" has the history lines, review count, genres (at most 3),
+  platform and Steam Deck. Below: "Steam'de aç" + "SteamDB". A free game shows `# Ücretsiz`; an unreleased one
+  has no price section but "Çıkış: …".
 
-- Bağlantılar: mağaza haberi `store.steampowered.com/news/app/{id}/view/{olay}` ve topluluk duyurusu
-  `steamcommunity.com/games/{id}/announcements/detail/{duyuru}`; sorgu (`?l=english`) atılır.
-- `store.steampowered.com/events/ajaxgetpartnerevent/?appid=&event_gid=|announcement_gid=&lang_list=21_0`
-  (anahtarsız): Türkçe çeviri varsa o, yoksa İngilizce gelir. Oyunun adı paralel `GetItems`'tan.
-- Kart: `##` düz başlık (bağlantıyı buton taşır), `-#` künye (oyun · tür · tarih), kapak görseli
-  (`jsondata.localized_capsule_image`, Türkçe > İngilizce; yoksa gövdedeki ilk görsel), gövdenin ilk
-  ~400 karakteri, devamı "Devamını göster" açılır bölümünde, "Steam'de aç" + "Oyun sayfası". Gövde 3200 karakteri
-  aşarsa bölümün sonuna "Devamını oku" (`rtext:` + `steam_news::compact_path`) gelir: tamamı Reddit'teki gibi
-  yalnız tıklayana görünen sayfalarda okunur (`pager::text_page`, `post.text`).
-- Tür: 12 yama notları, 13 güncelleme, 14 büyük güncelleme, 28 haber, diğerleri duyuru.
-- BBCode: başlıklar kalın satır, `[b]/[i]/[u]/[strike]`, `[url]`, `[list]/[*]`, `[spoiler]`; görsel, video,
-  tablo atlanır; bilinmeyen köşeli parantez metin olarak kalır; düz metin kaçışlanır.
+### News and announcements
 
-## `/steam`
+- Links: `store.steampowered.com/news/app/{id}/view/{event}` and
+  `steamcommunity.com/games/{id}/announcements/detail/{announcement}`, without the query.
+- `store.steampowered.com/events/ajaxgetpartnerevent/?appid=&event_gid=|announcement_gid=&lang_list=21_0` (no
+  key) returns the Turkish translation, otherwise English.
+- Card: `##` plain title, `-#` details (game · type · date), cover (`jsondata.localized_capsule_image`,
+  otherwise the first image in the body), the first ~400 characters and the rest under "Devamını göster",
+  "Steam'de aç" + "Oyun sayfası". A body over 3200 characters ends with "Devamını oku" (`rtext:` +
+  `steam_news::compact_path`), which opens pages as on Reddit.
+- Types: 12 patch notes, 13 update, 14 major update, 28 news, anything else announcement.
+- BBCode: headings become bold lines; `[b]/[i]/[u]/[strike]`, `[url]`, `[list]/[*]` and `[spoiler]` are
+  converted; images, videos and tables skipped; unknown bracketed text stays; plain text is escaped.
 
-`oyun` seçeneği otomatik tamamlamalıdır: 2+ karakterde mağaza araması (2,2 sn bütçe) en çok 10 öneri verir,
-değer `app:{id}`. Öneri seçilmeden yazılan metin aranır, ilk sonuç kullanılır; yapıştırılan Steam bağlantısı
-doğrudan açılır. Kart `/dönüştür` ile aynı yoldan (`commands::convert_for_command`) gider. Otomatik
-tamamlama kanca/loga girmez.
+### Commands
 
-## `/steamtop` ve `/steamoyuncu`
+- `/steam`: from 2 characters on, autocomplete returns at most 10 store results (2.2 s budget) with the value
+  `app:{id}`. Text typed without picking one is searched and the first result used; a pasted Steam link opens
+  directly. The card takes the same path as `/dönüştür` (`commands::convert_for_command`). Autocomplete skips
+  hooks and logs.
+- `/steamtop`: top 10 of `ISteamChartsService/GetGamesByConcurrentPlayers` (official, no key) with current
+  players and `peak_in_game` (the 24-hour peak).
+- `/steamoyuncu oyun:`: current count from Steam, 24-hour and all-time peak from SteamDB `/app/{id}/charts/`
+  (datacat, `x-render: off`). One request per game runs in the background for up to 75 s; the command waits at
+  most 20 s. Results and failures are cached for 10 min. Without SteamDB the card has only the current count.
+  The page also has peaks of the same name for Twitch viewers: only the two items after "players right now"
+  are read.
 
-- `/steamtop`: `ISteamChartsService/GetGamesByConcurrentPlayers` (anahtarsız, resmî) ilk 10'u; oyun adı, anlık
-  oyuncu ve `peak_in_game` (SteamDB'nin 24 saatlik zirvesiyle aynı sayı).
-- `/steamoyuncu oyun:`: anlık sayı Steam'den, 24 saatlik ve tüm zamanların zirvesi SteamDB `/app/{id}/charts/`
-  sayfasından (datacat, `x-render: off`). İstek oyun başına tektir, arka planda 75 sn'ye kadar
-  sürer; komut en çok 20 sn bekler. Sonuç da başarısızlık da 10 dk önbellektedir. SteamDB gelmezse kart anlık sayıyla gider. Sayfada
-  Twitch izleyicilerinin de aynı adlı zirveleri vardır: yalnızca "players right now"ı izleyen iki madde okunur.
-- Seçenek ve otomatik tamamlama `/steam` ile ortaktır. Yanıt ertelenir, sonra V2 kartla düzenlenir.
+## When changing
 
-## Değiştirirken
+Steam's API fields are read in `read_item`, SteamDB's format in `read_history`; the test samples are shortened
+from real responses. After a change to the card's look run `live_steam_cards` with `STEAM_OUT=<folder>` and
+inspect the JSON.
 
-Steam API alanları `read_item`'da, SteamDB biçimi `read_history`'de okunur; örnekler testlerde gerçek
-yanıtlardan kısaltılmıştır. Kart görünümü değişince `live_steam_cards` testini `STEAM_OUT=<klasör>` ile
-çalıştırıp JSON'u Discord taklidinde inceleyin.
+## Tests
 
-## Testler
-
-`cargo test --locked steam` (parser, okuma, kart, haber, komut). Ağ: `cargo test --locked live_steam -- --ignored`.
+`cargo test --locked steam`. Network: `cargo test --locked live_steam -- --ignored`.

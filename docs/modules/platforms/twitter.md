@@ -1,89 +1,89 @@
 # X (Twitter)
 
-## Görev
+## Purpose
 
-X gönderisini, ilk seviye alıntısını, medyasını, metriklerini ve topluluk notunu `BuiltinPost`'a çevirir.
-İstenirse gönderiyi X'in kendi çevirisiyle hedef dile çevirir.
+Turns an X post, its first-level quote, media, metrics and community note into a `BuiltinPost`, optionally
+translated with X's own translation.
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `builtin/twitter.rs` | Kaynaklar, paralel çekim, birleştirme, bağlantı önizlemesi, `/gif-yap` kaynakları. |
-| `builtin/avatar_emoji.rs` | Yazar ve alıntı yazarlarının avatarını uygulama emojisi olarak yükler; kart adın önüne `<:xav_…:id>` yazar. |
-| `builtin/translate.rs` | Yalnızca "hangi gönderi çevrilir" kararı ve Türkçe çeviri notu. Ağ isteği yoktur. |
-| `builtin/twitter/tests.rs` | Tablo tabanlı testler; zaman `start_paused` ile sanal. |
+| `builtin/twitter.rs` | Sources, parallel fetching, merging, link preview, sources for `/gif-yap`. |
+| `builtin/avatar_emoji.rs` | Uploads the avatars of author and quoted author as application emojis; the card writes `<:xav_…:id>` before the name. |
+| `builtin/translate.rs` | Only decides which posts are translated, and the Turkish translation note. No network. |
+| `builtin/twitter/tests.rs` | Table-driven tests with virtual time (`start_paused`). |
 
-## Girdi ve çıktı
+## Input and output
 
 - `twitter::fetch(client, &ParsedPost, &EngineSettings) -> Result<Fetched, String>`
-- `Fetched { post: BuiltinPost, cacheable: bool }`. `cacheable` eksik sonuçta `false`'tur.
-- Yardımcılar: `find_tweet_url(text)`, `gif_sources_for(client, url)` (`/gif-yap` için kaynak MP4'ler).
+- `Fetched { post: BuiltinPost, cacheable: bool }`; `cacheable` is `false` for an incomplete result.
+- Helpers: `find_tweet_url(text)`, `gif_sources_for(client, url)`.
 
-## Nasıl çalışır
+## How it works
 
-Kaynaklar:
-
-| Kaynak | Uç | Rol |
+| Source | Endpoint | Role |
 | --- | --- | --- |
-| FxTwitter | `api.fxtwitter.com` | Ana kaynak. Tam metin, medya, alıntı, görüntülenme dahil metrikler, topluluk notu. |
-| vxTwitter | `api.vxtwitter.com` | Tek yedek, yalnızca veri (çevirisi kullanılmaz). Görüntülenme yok, uzun metin kesik. `/dönüştür kaynak:vxTwitter` ile ana kaynak olur (o zaman yedek FxTwitter'dır). |
+| FxTwitter | `api.fxtwitter.com` | Main source. Full text, media, quote, metrics with views, community note, translation. |
+| vxTwitter | `api.vxtwitter.com` | The only fallback, data only. No views, long text cut off. `/dönüştür kaynak:vxTwitter` makes it the main source (FxTwitter is then the fallback). |
 
-Akış (`fetch`, `first_data`, `fx_once`):
+Flow (`fetch`, `first_data`, `fx_once`):
 
-1. FxTwitter ve VxTwitter baştan **paralel** istenir. Bir tweet için **tek** Fx isteği atılır
-   (`fx_once`): çeviri açıksa dil ekli uç (`/tr` gibi, düz yanıtın üst kümesi), değilse düz uç. İstek
-   ayrı görevde yürür ve yanıt `FX_SHARE_TTL` (15 sn) boyunca tweet kimliği ve dile göre paylaşılır (hata paylaşılmaz); kart Vx ile önden gitse de
-   zenginleştirme aynı yanıtı bekler, ikinci Fx isteği atılmaz.
-2. Fx `PRIMARY_PATIENCE` (150 ms) içinde yanıt vermez ya da hata verirse Vx verisi kartı götürür ve
-   sonuç önbelleğe yazılmaz. Hedef: gönderim öncesi hazırlık ~300 ms, kart orijinal mesajın silinme
-   eşiğinden (1,2 sn) önce gitsin.
-3. Kart gittikten sonra (`enrich`, Fx yanıtı için `FX_TIMEOUT` 8 sn) aynı Fx yanıtından eksik çeviri ve Vx'in
-   boşlukları (görüntülenme, topluluk notu, kesilmiş uzun metin; `complete_from_fx`) tamamlanır. Kart
-   yalnızca görünen bir şey (metin, çeviri, not) değişirse düzenlenir.
-4. Çeviri yalnızca Fx'in (X/Grok) çevirisidir; Fx çeviri döndürmezse kart çevirisiz kalır. İngilizce ve
-   Türkçe gönderiler varsayılan akışta çevrilmez, `/dönüştür` İngilizceyi de çevirir.
-5. İlk veri 3 sn içinde gelmezse (`FETCH_FIRST_DATA_BUDGET`) vazgeçilir ve orijinal mesaj korunur.
-6. Gönderide medya yoksa ve dış bir bağlantı varsa bağlantı önizlemesi kart gönderildikten sonra
-   `enrich` içinde paralel eklenir (kritik yolu bekletmez). Süre `LINK_PREVIEW_TIMEOUT` (2 sn),
-   başlık 180, açıklama 400 karakter. İstek `safe_http` üzerinden gider ([preview.md](../preview.md)).
+1. FxTwitter and vxTwitter are requested in **parallel**. Each tweet gets a **single** Fx request (`fx_once`):
+   the language endpoint (such as `/tr`, a superset of the plain response) if translation is on, otherwise the
+   plain one. It runs in its own task and its response is shared by tweet id and language for `FX_SHARE_TTL`
+   (15 s); errors are not shared. Even if the card goes out with Vx data, enrichment waits for the same
+   response.
+2. If Fx does not answer within `PRIMARY_PATIENCE` (150 ms) or fails, the Vx data carry the card and the
+   result is not cached.
+3. After the card is sent `enrich` fills in the missing translation and the gaps of Vx (views, community note,
+   cut-off text; `complete_from_fx`) from the same Fx response (`FX_TIMEOUT` 8 s). The card is edited only if
+   something visible changes.
+4. The translation is only X's own (Grok). Turkish and English posts are not translated when the target is
+   Turkish.
+5. Without any data after 3 s (`FETCH_FIRST_DATA_BUDGET`) the conversion is abandoned and the original message
+   stays.
+6. If the post has no media but an external link, `enrich` adds a link preview (`LINK_PREVIEW_TIMEOUT` 2 s;
+   title 180, description 400 characters) through `safe_http` ([preview.md](../preview.md)).
+7. For a reply `reply_to` gets the username and link of the parent. The leading `@user` list of the main
+   post's text is dropped as on X (`hide_reply_mentions`, also for a late translation), but kept in quotes, in
+   texts made only of mentions and in uses like `@name's`. Only a reply to the author's own tweet is marked
+   `thread_lookup`. `enrich` fetches the replied-to tweet and the thread position (`/2/thread`) in parallel
+   (`ENRICH_TIMEOUT` 4 s); if a request fails the mark stays on and the next share tries again.
 
-7. Yanıtsa `replying_to` / `replying_to_status` `reply_to`'ya yalnızca
-   kullanıcı adı ve bağlantıyla girer. Ana gönderinin metnindeki baştaki `@kullanıcı` dizisi X'teki gibi
-   atılır (`hide_reply_mentions`; geç gelen çeviriye de uygulanır). Alıntı bloğunda "Yanıtlanan" satırı
-   olmadığı için alıntıda kalır; yalnızca bahsetmeden oluşan yanıt ve `@ad's` gibi kullanım da kalır. Yalnızca kendi tweet'ine yanıt (thread'in devamı) `thread_lookup`
-   işaretlenir; yanıt olmayan tweet (thread'in ilki dahil) hiç düzenlenmez. Kart gönderildikten sonra
-   `enrich` yanıtlanan tweet'i (`/i/status`) ve iplik konumunu (`/2/thread`, ~1 sn) paralel çeker
-   (`ENRICH_TIMEOUT` 4 sn); kart yerinde güncellenir. İstek başarısızsa işaret açık kalır, önbellekteki
-   gönderi sonraki paylaşımda yeniden dener.
+Only the first quote level is fetched. `strip_trailing_media_links` removes trailing `t.co` / `pic.x.com`
+media links.
 
-Alıntı yalnızca ilk seviyedir, alıntının alıntısı çekilmez. Sondaki `t.co` / `pic.x.com` medya bağlantıları
-metinden temizlenir (`strip_trailing_media_links`).
+### Translation decision (`translate.rs`)
 
-### Çeviri kararı (`translate.rs`)
+Undetermined languages (`und`, `zxx`, `mul`, ...) count as unknown. The card gets a Turkish note that follows
+vowel harmony (`İngilizce'den çevrildi`), with names from a table.
 
-Belirsiz diller (`und`, `zxx`, `mul`, ...) bilinmeyen sayılır. Hedef dil Türkçe ya da İngilizceyse o dildeki
-gönderi olduğu gibi kalır. Karta Türkçe, ünlü uyumuna uygun bir çeviri notu eklenir ("İngilizceden çevrildi"
-gibi, dil adı için tablo vardır).
+### Avatar emojis (`avatar_emoji.rs`)
 
-## Değişmezler
+- A missing avatar is uploaded in the background; the card waits for it until at most 1 s after its start
+  (`AVATAR_DEADLINE`, metric `phase.avatar_wait`). If it is late the card goes out without it and is **not
+  edited** for it; the emoji is ready for the next share.
+- Name `xav_<profile image id>`, from `/profile_images/<number>/`. An avatar without an id does not become an
+  emoji.
+- Uploads run one at a time; a queued one waits at most 30 s. A permanent error is not retried for 10 min.
+- At most 1500 `xav_` emojis: those of the 100 most shared accounts are never deleted (counter in SQLite
+  `avatar_shares`), otherwise the oldest goes first. `preload` reads existing emojis at startup.
+- No avatar on a hidden (sensitive) card.
 
-- X verisi FxTwitter'dan gelir; vxTwitter yedektir ya da `/dönüştür kaynak:` ile ana kaynak olur.
-- Eksik sonuç önbelleğe yazılmaz: sonraki paylaşım ana kaynağı yeniden dener.
-- Alıntı zinciri tek seviyedir.
-- Çeviri yalnızca X'in kendi çevirisidir (sağlayıcı alanı ör. `grok`).
-- Eksik avatar emojisi arka planda yüklenir; kart onu en fazla kart başlangıcından 1 sn sonrasına kadar bekler (`AVATAR_DEADLINE`, metrik `phase.avatar_wait`). Yetişmezse kart avatarsız gider ve bunun için **düzenlenmez**, emoji sonraki paylaşımda hazırdır. Bekleme emoji önbelleğe girince biter; dolu tabloda eski emojiyi silmek ayrı görevde yürür. Yüklemeler tek tek yapılır, sıradaki en fazla 30 sn bekler. Emoji adı `xav_<profil resmi kimliği>` (adresteki `/profile_images/<sayı>/`); kimliksiz avatar emojiye dönüşmez. En fazla 1500 `xav_` emojisi tutulur: en çok paylaşılan 100 hesabın güncel avatarı hiç silinmez (sayaç SQLite `avatar_shares`, en fazla 10.000 hesap), dolunca diğerlerinin en eskisi silinir. Açılışta var olan emojiler okunur (`preload`). Gizli (sensitive) kartta avatar yok. Kalıcı hatada (indirme, tür, Discord reddi) avatar 10 dk denenmez. Portal'dan elle silinen `xav_` emojisi yeniden başlatmaya kadar önbellekte kalır; silme sırası ona gelince Discord 404 döner ve kayıt düşer.
+## Invariants
 
-## Değiştirirken
+- X data comes from FxTwitter; vxTwitter is the fallback, or the main source through `/dönüştür kaynak:`.
+- An incomplete result is not cached.
+- The quote chain has a single level.
+- Only X's own translation is used.
 
-- Yeni bütçe: sabiti `twitter.rs` başında tutun ve [ARCHITECTURE.md](../../ARCHITECTURE.md) zaman bütçeleri
-  tablosunu güncelleyin.
-- Yeni dil adı: `TURKISH_LANGUAGE_NAMES` tablosuna ekleyin, ünlü uyumu testini genişletin.
-- Kaynak uçları: `Source::get`; dönüştürme `fx_to_post`, `vx_to_post`.
+## When changing
 
-## Testler
+- New budget: a constant at the top of `twitter.rs` and the table in [ARCHITECTURE.md](../../ARCHITECTURE.md).
+- New language name: `TURKISH_LANGUAGE_NAMES`, and extend the vowel harmony test.
+- Source endpoints: `Source::get`; conversion: `fx_to_post`, `vx_to_post`.
 
-```sh
-cargo test --locked twitter
-cargo test --locked translate
-```
+## Tests
+
+`cargo test --locked twitter`, `cargo test --locked translate`, `cargo test --locked avatar_emoji`.

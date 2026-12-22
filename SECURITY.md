@@ -1,52 +1,50 @@
-# Güvenlik Politikası
+# Security policy
 
-## Desteklenen sürümler
+## Supported versions
 
-Güvenlik düzeltmeleri `main` dalına ve en son sürüm etiketine uygulanır. Eski sürümler için geriye dönük
-yama taahhüdü yoktur; lütfen güncel sürümü kullanın.
+Security fixes go to the `main` branch and the latest version tag. Older versions get no backports; please use
+the current version.
 
-## Açık bildirimi
+## Reporting a vulnerability
 
-**Güvenlik açıklarını herkese açık issue, tartışma veya PR olarak açmayın.**
+**Do not report vulnerabilities in public issues, discussions or pull requests.**
 
-Bildirim için deponun **Security** sekmesindeki **Report a vulnerability** formunu kullanın. Bu form
-kapalıysa `@zoltrons` ile GitHub profili üzerinden özel olarak iletişime geçin.
+Use the **Report a vulnerability** form in the repository's **Security** tab. If the form is disabled, contact
+`@zoltrons` privately through their GitHub profile.
 
-Bildirime şunları ekleyin:
+Please include:
 
-- Etkilenen sürüm veya commit,
-- Sorunun türü (kimlik doğrulama atlatma, SSRF, XSS, komut enjeksiyonu, hizmet reddi, sır sızıntısı …),
-- Yeniden üretme adımları veya kavram kanıtı,
-- Olası etki ve önerdiğiniz düzeltme.
+- the affected version or commit,
+- the type of problem (authentication bypass, SSRF, XSS, command injection, denial of service, secret leak …),
+- steps to reproduce or a proof of concept,
+- the possible impact and your suggested fix.
 
-Tokenları, çerezleri ve kişisel verileri maskeleyin. Yanıt süresi en iyi çaba esaslıdır; düzeltme
-yayınlanana kadar ayrıntıları gizli tutun.
+Mask tokens, cookies and personal data. Responses are best effort; keep the details private until a fix is
+published.
 
-## Kapsam
+## Scope
 
-Özellikle şu alanlar inceleme kapsamındadır:
+These areas are of particular interest:
 
-- Yönetim paneli kimlik doğrulaması, oturum ve CSRF kontrolleri,
-- MCP endpoint kimlik doğrulaması, Origin kontrolü ve salt okunur SQL sınırları,
-- Kullanıcı girdisinden gelen URL'lerde SSRF ve DNS rebinding koruması,
-- Kart render yolunda XSS, markdown ve mention enjeksiyonu,
-- Ayar dosyası ve göç mantığında yetkisiz erişim veya veri kaybı,
-- Discord webhook impersonation ve silme yetkisi kontrolleri,
-- Hizmet reddine yol açabilecek sınırsız istek, bellek veya eşzamanlılık.
+- authentication, session and CSRF checks of the admin panel,
+- authentication, Origin check and read-only SQL limits of the MCP endpoint,
+- SSRF and DNS rebinding protection for URLs from user input,
+- XSS, markdown and mention injection in card rendering,
+- unauthorized access or data loss in the settings file and its migration,
+- checks for Discord webhook impersonation and the delete permission,
+- unbounded requests, memory or concurrency that could lead to denial of service.
 
-## Dağıtım sertleştirme listesi
+## Hardening a deployment
 
-- Paneli internete doğrudan açmayın; `127.0.0.1` veya SSH tüneli/HTTPS ters proxy kullanın.
-- HTTPS arkasında `WEB_SECURE_COOKIE=true` ayarlayın. Uygulama TLS sonlandırmaz.
-- `ADMIN_TOKEN` için en az 32 karakterlik rastgele bir sır üretin (`openssl rand -hex 32`) ve düzenli
-  olarak döndürün.
-- `MCP_TOKEN`'ı `ADMIN_TOKEN`'dan ayrı tutun; MCP endpoint'i panel ile aynı adreste yayınlandığı için
-  aynı erişim sınırlamalarına tabi tutun.
-- Botu en az yetkiyle davet edin. **Manage Webhooks** yalnızca impersonation gerekiyorsa verilmelidir.
-- `.env` dosyasını Git dışında tutun ve dosya izinlerini kısıtlayın.
-- `docker compose` kullanıyorsanız non-root kullanıcı, salt okunur kök dosya sistemi ve `cap_drop: ALL`
-  ayarlarını koruyun.
-- Logları özel tutun; dönüşüm logları gönderi URL'leri içerebilir.
-- Bağımlılık denetimini (`cargo audit` / `quality.yml`) takip edin; RUSTSEC uyarılarını sessizce
-  susturmayın.
-- SQLite ve ayar dosyalarını düzenli olarak yedekleyin; yedeği public bir yere koymayın.
+- Do not expose the panel directly to the internet; use `127.0.0.1` with an SSH tunnel or HTTPS reverse proxy.
+- Set `WEB_SECURE_COOKIE=true` behind HTTPS. The application does not terminate TLS.
+- Generate a random secret of at least 32 characters for `ADMIN_TOKEN` (`openssl rand -hex 32`) and rotate it
+  regularly.
+- Keep `MCP_TOKEN` different from `ADMIN_TOKEN`; the MCP endpoint shares the panel's address, so apply the same
+  access restrictions.
+- Invite the bot with minimal permissions. Grant **Manage Webhooks** only if you need impersonation.
+- Keep `.env` out of Git and restrict its file permissions.
+- With `docker compose`, keep the non-root user, the read-only root file system and `cap_drop: ALL`.
+- Keep the logs private; conversion logs can contain post URLs.
+- Follow the dependency audit (`cargo audit` / `quality.yml`); do not silence RUSTSEC advisories.
+- Back up the SQLite and settings files regularly, and not to a public place.

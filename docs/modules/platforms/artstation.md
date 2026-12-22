@@ -1,33 +1,36 @@
 # ArtStation
 
-## Görev
+## Purpose
 
-ArtStation eserini başlık, açıklama, sanatçı, tarih, sayılar ve tüm görselleriyle karta çevirir.
+Turns an ArtStation artwork into a card with title, description, artist, date, counts and all images.
 
-## Dosyalar
+## Files
 
 `builtin/artstation.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
 - `artstation::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`
-- Tanınan bağlantılar: `artstation.com/artwork/{hash}`, `{kullanıcı}.artstation.com/projects/{hash}`.
-  Kanonik biçim `https://www.artstation.com/artwork/{hash}`.
+- Links: `artstation.com/artwork/{hash}`, `{user}.artstation.com/projects/{hash}`. Canonical form
+  `https://www.artstation.com/artwork/{hash}`.
 
-## Nasıl çalışır
+## How it works
 
-- `/projects/{hash}.json` Cloudflare engeline takılır (bot ve ev IP'si 403); datacat vekilinden yalın modda
-  (`x-render: off`) okunur. JSON, vekilin `Markdown Content:` sarmalından ilk `{` ile son `}` arası kesilerek alınır.
-- Yalnızca `asset_type == "image"` öğeleri alınır (kapak ve video öğeleri atlanır); 10'dan fazlası `pager.rs` ile sayfalanır.
-- Görseller indirilmez. CDN adresindeki `/large/` (1920 px) `/4k/` ile değiştirilir; ArtStation asıl dosyayı
-  yayınlamaz, `4k` en büyük herkese açık boyuttur. CDN referer istemez.
-- `adult_content` eseri hassas işaretler.
+- `/projects/{hash}.json` is blocked by Cloudflare (403 for the bot and for home IPs), so it is read through
+  the datacat proxy in plain mode (`x-render: off`). The first complete JSON value inside the proxy's
+  `Markdown Content:` wrapper is parsed and text after it ignored.
+- Only items with `asset_type == "image"` are used (no covers or videos); more than 10 are paged by
+  `pager.rs`.
+- Images are not downloaded. `/large/` (1920 px) in the CDN address is replaced with `/4k/`, the largest
+  public size. The CDN needs no referer.
+- `adult_content` marks the artwork as sensitive.
 
-## Değişmezler
+## Invariants
 
-- Yalnızca `https://…artstation.com/` görsel adresleri karta girer.
-- Açıklama HTML'den temizlenip markdown kaçışından geçer (`pixiv::comment_text`, `preview::escape_preview_markdown`).
+- Only image addresses under `https://…artstation.com/` go into the card.
+- The description is cleaned of HTML and markdown-escaped (`pixiv::comment_text`,
+  `preview::escape_preview_markdown`).
 
-## Testler
+## Tests
 
 `cargo test --locked artstation`.

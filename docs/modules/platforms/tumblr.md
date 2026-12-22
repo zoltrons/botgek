@@ -1,39 +1,36 @@
 # Tumblr
 
-## Görev
+## Purpose
 
-Tumblr gönderilerini kartlara çevirir. NPF yapısı, reblog zinciri ve çoklu medya tek render görselinde
-korunur.
+Turns Tumblr posts into cards. The NPF structure, reblog chain and several media are kept in a single rendered
+image.
 
-## Dosyalar
+## Files
 
 `builtin/tumblr.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
 `tumblr::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`.
 
-## Nasıl çalışır
+## How it works
 
-1. Gönderi adresinden blog ve gönderi kimliği çıkarılır (`tumblr_post_parts`).
-2. fxtumblr uyumlu bir renderer'dan sayfa alınır. Alan adı `FXTUMBLR_DOMAIN`, varsayılan `tpmblr.com`
-   (`fxtumblr_domain`). Yazar, adresteki blog adıdır. İstek `safe_http::preview` ile gider ve renderer başka bir ana makineye yönlendirirse
-   reddedilir. Gelen HTML `preview::from_external_html` ile kartlaştırılır.
-3. Renderer erişilemezse ya da sonuç vermezse herkese açık OG önizlemesine düşülür (`preview::fetch`).
+1. `tumblr_post_parts` takes blog and post id from the address. The author is the blog name.
+2. The page comes from an fxtumblr-compatible renderer. The domain is `FXTUMBLR_DOMAIN`, default `tpmblr.com`
+   (`fxtumblr_domain`). The request goes through `safe_http` and is rejected if the renderer redirects to
+   another host. `preview::from_external_html` turns the HTML into a card.
+3. If the renderer is unreachable or returns nothing useful the public OG preview is used (`preview::fetch`).
 
-Platforma özgü API ya da kimlik doğrulama yoktur.
+## Invariants
 
-## Değişmezler
+- The renderer domain is configurable but follows the `safe_http` rules; a domain with a private address is
+  rejected.
+- Media are not downloaded; the rendered image is shown by link.
 
-- Renderer alan adı yapılandırılabilir ama `safe_http` kurallarından geçer. Özel adresli bir alan adı
-  reddedilir.
-- Medya indirilmez, render görseli bağlantıyla gösterilir.
+## When changing
 
-## Değiştirirken
+For another renderer only `FXTUMBLR_DOMAIN` changes. For a new path extend the `tumblr_post_parts` tests.
 
-Başka bir renderer alan adı için yalnızca `FXTUMBLR_DOMAIN` değişir. Yeni yol eklerken `tumblr_post_parts` testlerini
-genişletin.
-
-## Testler
+## Tests
 
 `cargo test --locked tumblr`.

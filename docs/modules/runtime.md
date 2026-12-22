@@ -1,81 +1,80 @@
-# Çalışma zamanı çekirdeği
+# Runtime core
 
-## Görev
+## Purpose
 
-Süreci başlatır, ortam değişkenlerini okur, sürüm bilgisini taşır, ortak yardımcıları ve bellek içi log
-halkasını sağlar.
+Starts the process, reads the environment, carries the version and provides shared helpers and the in-memory
+log ring.
 
-## Dosyalar
+## Files
 
-| Dosya | İçerik |
+| File | Content |
 | --- | --- |
-| `src/main.rs` | CLI bayrakları, loglama kurulumu, ayar ve veritabanı yükleme, HTTP istemcisi, Discord istemcisi, panelin başlatılması, kapanış sinyali. |
-| `src/config.rs` | `Config`: ortam değişkenlerinden okunan sabit yapılandırma. `parse_bool` ve `env_bool` yardımcıları. |
-| `src/version.rs` | Derleme zamanında gömülen sürüm künyesi ve User-Agent dizeleri. |
-| `build.rs`, `build-support/version-parse.rs` | Sürümü git etiketlerinden türetir. Mantık `build.rs` ile `version.rs` arasında paylaşılır (`include!`). |
+| `src/main.rs` | CLI flags, logging, loading settings and database, HTTP client, Discord client, starting the panel, shutdown signals. |
+| `src/config.rs` | `Config`: fixed configuration from environment variables. Helpers `parse_bool` and `env_bool`. |
+| `src/version.rs` | Version details embedded at build time and the User-Agent strings. |
+| `build.rs`, `build-support/version-parse.rs` | Derive the version from git tags. The logic is shared between `build.rs` and `version.rs` (`include!`). |
 | `src/utils/mod.rs` | `truncate_chars`, `secret_matches`, `base64_encode`, `unix_millis`, `unix_secs`, `DISCORD_CONTENT_LIMIT`, `MAX_SECRET_LEN`. |
-| `src/utils/mentions.rs` | `build_selective_allowed_mentions`: yalnızca orijinal mesajda etiketlenenler bildirim alır. |
-| `src/logs.rs` | `tracing` olaylarını yakalayan 512 olaylık bellek içi halka. |
-| `src/alerts.rs` | Süresi dolmuş Instagram çerezi ve AI yapılandırma hatası için `OWNER_ID`'ye DM. Aynı uyarı 6 saatte bir gider; metin sır içermez. |
+| `src/utils/mentions.rs` | `build_selective_allowed_mentions`: only people mentioned in the original message are notified. |
+| `src/logs.rs` | In-memory ring of 512 captured `tracing` events. |
+| `src/alerts.rs` | DM to `OWNER_ID` for an expired Instagram cookie or an AI configuration error. The same notice goes out once per 6 hours and contains no secrets. |
 
-## Nasıl çalışır
+## How it works
 
-### Başlangıç sırası (`main`)
+### Startup order (`main`)
 
-1. CLI bayrağı yorumlanır (`--version`, `--help`). Bayraklar yapılandırmadan önce işlenir, bu yüzden
-   `.env` olmadan da çalışır. Tanınmayan bayrak çıkış kodu 2 verir.
-2. `.env` yüklenir. Loglama kurulur: terminal katmanı ve `logs::CaptureLayer`. Varsayılan filtre
+1. CLI flags are interpreted (`--version`, `--help`, `--healthcheck`) before the configuration, so they work
+   without `.env`. An unknown flag exits with code 2.
+2. `.env` is loaded and logging set up: terminal layer and `logs::CaptureLayer`. Default filter
    `botgek=info,serenity=warn`.
-3. `Config::from_env` ve `AppSettings::load` çalışır. Ayarlar `Arc<RwLock<AppSettings>>` içinde tutulur.
-4. SQLite deposu açılır (`store`). Üretimde kalıcılık zorunludur.
-5. Tek bir `reqwest::Client` kurulur: rustls, HTTP/2, 30 sn toplam zaman aşımı, 8 sn bağlantı zaman aşımı,
-   300 sn havuz boşta süresi. Panel, MCP ve dönüştürücüler aynı istemciyi paylaşır.
-6. Discord, X, Reddit ve diğer uçlar arka planda ısıtılır (`prewarm_connections`). Isıtma aralığı
-   (240 sn) havuz boşta süresinden kısa olmak zorundadır, aksi halde kazanç kaybolur.
-7. Gateway istemcisi başlar. Panel ayrı bir `tokio` görevinde, Discord `Http` ve önbelleğiyle kalkar.
-8. Ctrl+C ve SIGTERM dinlenir, shard yöneticisi temiz kapatılır.
+3. `Config::from_env` and `AppSettings::load` run. The settings live in an `Arc<RwLock<AppSettings>>`.
+4. The SQLite store opens (`store::init`). If it cannot, the process exits.
+5. A single `reqwest::Client` is built: rustls, HTTP/2, 30 s total and 8 s connect timeout, 300 s pool idle
+   time. Panel, MCP and converters share it.
+6. Discord, X, Reddit and other endpoints are warmed in the background (`prewarm_connections`). The warmup
+   interval (240 s) must be shorter than the pool idle time.
+7. The gateway client starts. The panel runs in its own `tokio` task with Discord's `Http` and cache.
+8. Ctrl+C and SIGTERM are handled; the shard manager shuts down cleanly.
 
-### Yapılandırma (`Config`)
+### Configuration (`Config`)
 
-Alanlar ve ortam değişkenleri için [CONFIGURATION.md](../CONFIGURATION.md). Önemli noktalar:
+Fields and variables: [CONFIGURATION.md](../CONFIGURATION.md).
 
-- `INSTAGRAM_SESSIONID` yalnızca `.env`'den okunur, `settings.json`'a ve panele yazılmaz. `Debug` çıktısı
-  gizli değerleri göstermez.
-- `DEV_GUILD_ID` komutları tek sunucuya kaydeder (`commands::register`). Geçersiz değer uyarıyla yok sayılır.
-- `REDDIT_CLIENT_ID` sır değildir. Varsayılan `DEFAULT_REDDIT_CLIENT_ID`.
-- Mantıksal değişkenler `yes/no`, `on/off`, `1/0`, `true/false` biçimlerini kabul eder. Tanınmayan değer
-  uyarıyla varsayılana düşer.
+- `INSTAGRAM_SESSIONID` is read only from `.env` and never written to `settings.json` or the panel. The
+  `Debug` output hides secrets.
+- `DEV_GUILD_ID` registers commands in a single server (`commands::register`). An invalid value is ignored
+  with a warning.
+- `REDDIT_CLIENT_ID` is not a secret. Default: `DEFAULT_REDDIT_CLIENT_ID`.
+- Booleans accept `yes/no`, `on/off`, `1/0`, `true/false`; an unknown value falls back to the default with a
+  warning.
 
-### Sürüm (`version`)
+### Version (`version`)
 
-`SEMVER`, `DISPLAY`, `FULL`, `GIT_SHA`, `IS_RELEASE`, `IS_DIRTY`, `USER_AGENT`, `DISCORD_USER_AGENT`
-sabitleri derleme anında gömülür. Git bulunamazsa (Docker, tarball) `Cargo.toml` sürümüne `+local` eklenir
-ve derleme başarısız olmaz. `USER_AGENT` dış servislere botu tanıtır, `DISCORD_USER_AGENT` Discord REST
-için standart biçimdedir.
+`SEMVER`, `DISPLAY`, `FULL`, `GIT_SHA`, `IS_RELEASE`, `IS_DIRTY`, `USER_AGENT` and `DISCORD_USER_AGENT` are
+embedded at build time. Without git (Docker, tarball) `+local` is added to the `Cargo.toml` version and the
+build does not fail.
 
-### Log halkası (`logs`)
+### Log ring (`logs`)
 
-`recent(limit, min_level)` en yeni olayları döner. Kapasite 512, mesaj 4096 ve alan 1024 karakterle
-sınırlıdır. Halka diske yazılmaz, süreç ömrü boyunca yaşar ve içeriği ayrıştırmaz (URL, kullanıcı kimliği
-ya da token temizlenmez). `CaptureLayer` kendi içinde log üretmez, böylece geri besleme döngüsü olmaz.
+`recent(limit, min_level)` returns the newest events. Capacity 512, messages up to 4096 and fields up to 1024
+characters. Never written to disk, and the content is not filtered (URLs, user ids and tokens are not
+removed). `CaptureLayer` logs nothing itself, so there is no feedback loop.
 
-## Değişmezler
+## Invariants
 
-- Discord istemcisi durduğunda otomatik dönüşüm kabulü kapanır. Kuyruktaki ve çalışan işler için toplam 20 saniye beklenir.
-- `KEEPALIVE_INTERVAL` her zaman `POOL_IDLE_TIMEOUT` değerinden küçüktür. Test bunu doğrular.
-- Gizli değerler (`ADMIN_TOKEN`, `MCP_TOKEN`, `INSTAGRAM_SESSIONID`, `DISCORD_TOKEN`) loglanmaz ve
-  yanıtlarda yankılanmaz. Karşılaştırma `utils::secret_matches` ile sabit zamanlıdır.
-- `truncate_chars` bayt değil karakter sınırında keser ve kısaltınca `…` ekler. Kart bileşenleri bunu her
-  gönderimde kullandığı için hızlı yolu korunmalıdır.
+- When the Discord client stops, automatic conversions are no longer accepted. Queued and running jobs get 20
+  seconds in total.
+- `KEEPALIVE_INTERVAL` is always shorter than `POOL_IDLE_TIMEOUT` (tested).
+- Secrets (`ADMIN_TOKEN`, `MCP_TOKEN`, `INSTAGRAM_SESSIONID`, `DISCORD_TOKEN`) are never logged or echoed.
+  Comparison is constant-time (`utils::secret_matches`).
+- `truncate_chars` cuts at a character boundary, not a byte, and appends `…`. Card components use it on every
+  send, so keep its fast path.
 
-## Değiştirirken
+## When changing
 
-- Yeni ortam değişkeni: `Config` alanı, `from_env`, `.env.example`, [CONFIGURATION.md](../CONFIGURATION.md).
-  Sırsa `Debug` uygulamasında gizleyin.
-- Yeni ısıtılacak uç: `KEEPALIVE_TARGETS` dizisine ekleyin.
-- Yeni modül: `main.rs` başındaki `mod` listesine ekleyin.
+- New environment variable: `Config` field, `from_env`, `.env.example`,
+  [CONFIGURATION.md](../CONFIGURATION.md). Hide a secret in the `Debug` implementation.
+- New endpoint to warm: add it to `KEEPALIVE_TARGETS`.
 
-## Testler
+## Tests
 
-`cargo test --locked version`, `cargo test --locked logs`, `cargo test --locked config`. Sürüm testleri
-gömülen sabitlerle çalışma zamanında yeniden çözülen değerlerin aynı olduğunu da denetler.
+`cargo test --locked version`, `cargo test --locked logs`, `cargo test --locked config`.

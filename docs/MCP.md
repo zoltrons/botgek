@@ -1,48 +1,44 @@
-# MCP sunucusu
+# MCP server
 
-Botgek, WebUI ile **aynı adreste ve portta** `/mcp` yolunda bir
-[Model Context Protocol](https://modelcontextprotocol.io) (Streamable HTTP) sunucusu yayınlar.
-Geliştirme ve teşhis sırasında sürüm, readiness, metrikler, son loglar, ayarlar, Discord cache'i,
-kart veritabanı ve link önizlemesine ayrı bir kabuk, `docker exec` veya Discord üzerinden değil, MCP
-istemcisinden tek noktadan erişilir. Ayrı container, port veya servis yoktur.
+Botgek publishes a [Model Context Protocol](https://modelcontextprotocol.io) (Streamable HTTP) server at
+`/mcp`, on the **same address and port** as the WebUI. During development and debugging it gives an MCP client
+access to version, readiness, metrics, recent logs, settings, Discord cache, card database and link previews,
+without a shell or `docker exec`. There is no extra container, port or service.
 
-Kısa özet ve araç listesi: [README](../README.md). Yapılandırma anahtarları:
-[CONFIGURATION.md](CONFIGURATION.md).
+Configuration keys: [CONFIGURATION.md](CONFIGURATION.md). Internals: [modules/mcp.md](modules/mcp.md).
 
-## Gereksinimler
+## Requirements
 
-- Çalışan bot ve WebUI. WebUI `ADMIN_TOKEN` olmadan açılmadığı için MCP de açılmaz.
-- `.env` içinde `MCP_TOKEN`: **32–512 karakter**, başında/sonunda boşluk olmadan ve
-  `ADMIN_TOKEN`'dan **farklı**. Boş veya geçersizse endpoint kapalı kalır (**503**); WebUI ve
-  Discord botu etkilenmez.
-- Docker kullanılıyorsa Compose `MCP_TOKEN` değişkenini container'a aktarır; ek port eşlemesi
-  gerekmez.
-- HTTP POST ve Bearer header destekleyen bir MCP istemcisi.
+- A running bot with the WebUI. Without `ADMIN_TOKEN` the WebUI does not start, and neither does MCP.
+- `MCP_TOKEN` in `.env`: **32–512 characters**, no leading/trailing whitespace, **different** from
+  `ADMIN_TOKEN`. If empty or invalid the endpoint stays closed (**503**); the WebUI and the Discord bot are
+  unaffected.
+- With Docker, Compose passes `MCP_TOKEN` to the container; no extra port mapping is needed.
+- An MCP client that supports HTTP POST with a Bearer header.
 
-## Kurulum
+## Setup
 
-1. Ayrı bir token üretin ve `.env` dosyasına yazın:
+1. Generate a separate token and write it to `.env`:
 
    ```sh
    openssl rand -hex 32
    ```
 
    ```dotenv
-   MCP_TOKEN=<openssl rand -hex 32 çıktısı>
+   MCP_TOKEN=<output of openssl rand -hex 32>
    ```
 
-   Tokenı Git'e, sohbete, loglara veya ekran görüntüsüne koymayın. `.env` zaten `.gitignore`
-   kapsamındadır.
+   Keep the token out of Git, chats, logs and screenshots. `.env` is already in `.gitignore`.
 
-2. Botu başlatın:
+2. Start the bot:
 
    ```sh
    docker compose up -d --build
-   # veya yerelde:
+   # or locally:
    cargo run --locked
    ```
 
-3. Endpoint'i doğrulayın:
+3. Verify the endpoint:
 
    ```sh
    BASE=http://127.0.0.1:3000/mcp
@@ -54,30 +50,30 @@ Kısa özet ve araç listesi: [README](../README.md). Yapılandırma anahtarlar�
      -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}'
    ```
 
-   Beklenen yanıt: `result.supportedVersions` içinde `2026-07-28` ve
-   `result._meta["io.modelcontextprotocol/serverInfo"].name` değeri `botgek`.
+   Expected: `2026-07-28` in `result.supportedVersions`, and `botgek` as
+   `result._meta["io.modelcontextprotocol/serverInfo"].name`.
 
-Token değiştirildikten sonra bot yeniden başlatılmalıdır.
+Restart the bot after changing the token.
 
-## Endpoint ve kimlik doğrulama
+## Endpoint and authentication
 
-| Özellik | Davranış |
+| Property | Behavior |
 | --- | --- |
-| URL | `http://<bot-host>:<WEB_PORT>/mcp`; varsayılan `http://127.0.0.1:3000/mcp`. |
-| Metot | Yalnızca `POST`. `GET`/`DELETE` → **405** ve `Allow: POST`. |
-| Kimlik doğrulama | `Authorization: Bearer <MCP_TOKEN>`; eksik/yanlış → **401** ve `WWW-Authenticate`. |
-| Kapalı endpoint | `MCP_TOKEN` tanımsız veya geçersiz → **503**. |
-| Origin | İstekte `Origin` varsa `Host` ile aynı olmalı; değilse **403** (DNS rebinding koruması). |
-| Sürüm | Modern akışta `MCP-Protocol-Version: 2026-07-28` başlığı ile gövdedeki `params._meta["io.modelcontextprotocol/protocolVersion"]` aynı olmalı; çelişki **400**. |
-| Bildirimler | `notifications/*` veya `id` alanı olmayan istekler **202 Accepted** döner. |
+| URL | `http://<bot-host>:<WEB_PORT>/mcp`; by default `http://127.0.0.1:3000/mcp`. |
+| Method | `POST` only. `GET`/`DELETE` → **405** with `Allow: POST`. |
+| Authentication | `Authorization: Bearer <MCP_TOKEN>`; missing/wrong → **401** with `WWW-Authenticate`. |
+| Closed endpoint | `MCP_TOKEN` unset or invalid → **503**. |
+| Origin | An `Origin` header must equal `Host`; otherwise **403** (DNS rebinding protection). |
+| Version | In the modern flow the header `MCP-Protocol-Version: 2026-07-28` must match `params._meta["io.modelcontextprotocol/protocolVersion"]` in the body; a contradiction is a **400**. |
+| Notifications | `notifications/*` or requests without an `id` return **202 Accepted**. |
 
-Sunucu hem `2026-07-28` oturumsuz akışını (`server/discover`) hem de eski `initialize` +
-`notifications/initialized` el sıkışmasını destekler. Kabul edilen eski sürümler:
-`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
+The server supports the sessionless `2026-07-28` flow (`server/discover`) and the old `initialize` +
+`notifications/initialized` handshake with the versions `2025-11-25`, `2025-06-18`, `2025-03-26` and
+`2024-11-05`.
 
-## İstemci kaydı (DSH)
+## Registering a client (DSH)
 
-`~/.dsh/profiles/desktop/cordis.patch.yml` gibi profil dosyasına:
+In a profile file such as `~/.dsh/profiles/desktop/cordis.patch.yml`:
 
 ```yaml
 - insert:
@@ -93,45 +89,45 @@ Sunucu hem `2026-07-28` oturumsuz akışını (`server/discover`) hem de eski `i
         failOnStartupError: false
 ```
 
-DSH yeniden başlatıldığında araçlar `mcp__botgek__bot_status` gibi `mcp__botgek__*` adıyla görünür.
+After a restart of DSH the tools appear as `mcp__botgek__*`, e.g. `mcp__botgek__bot_status`.
 
-Tokenı YAML'a gömmek istemiyorsanız istemci ortamında `MCP_TOKEN` tanımlayıp şu satırı kullanın:
+To keep the token out of the YAML, define `MCP_TOKEN` in the client's environment and use:
 
 ```yaml
 headers: !!js "(process.env.MCP_TOKEN ? { Authorization: 'Bearer ' + process.env.MCP_TOKEN } : {})"
 ```
 
-Profil dosyası makineye özeldir; token depoya commit edilmez.
+The profile file is specific to the machine; never commit the token to a repository.
 
-## Çağrı
+## Calls
 
-Her JSON-RPC isteği tek bir HTTP POST'tur. Gövde bir istek veya bildirimdir; yanıt
-`application/json` olarak döner.
+Every JSON-RPC request is a single HTTP POST. The body is a request or notification; the response is
+`application/json`.
 
-Gerekli başlıklar:
+Required headers:
 
 - `Authorization: Bearer <MCP_TOKEN>`
 - `Content-Type: application/json`
-- Modern akışta `MCP-Protocol-Version: 2026-07-28`
+- `MCP-Protocol-Version: 2026-07-28` in the modern flow
 
 ```sh
 BASE=http://127.0.0.1:3000/mcp
 
-# Keşif: sürümler, yetenekler, sunucu kimliği
+# Discovery: versions, capabilities, server identity
 curl -s "$BASE" \
   -H "Authorization: Bearer $MCP_TOKEN" \
   -H "Content-Type: application/json" \
   -H "MCP-Protocol-Version: 2026-07-28" \
   -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}'
 
-# Araç listesi
+# Tool list
 curl -s "$BASE" \
   -H "Authorization: Bearer $MCP_TOKEN" \
   -H "Content-Type: application/json" \
   -H "MCP-Protocol-Version: 2026-07-28" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}'
 
-# Araç çağrısı
+# Tool call
 curl -s "$BASE" \
   -H "Authorization: Bearer $MCP_TOKEN" \
   -H "Content-Type: application/json" \
@@ -139,13 +135,12 @@ curl -s "$BASE" \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bot_status","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}'
 ```
 
-Yanıt zarfı `{"jsonrpc":"2.0","id":…,"result":…}` biçimindedir. Araç çıktısı
-`result.content[0].text` içinde JSON metni olarak döner; `result.isError` hata durumunu söyler.
-Araç hatası HTTP hatası değildir: protokol yanıtı `200` döner, hata `isError: true` ile taşınır.
+The response envelope is `{"jsonrpc":"2.0","id":…,"result":…}`. The tool output is JSON text in
+`result.content[0].text`; `result.isError` marks an error. A tool error is not an HTTP error: the response is
+`200` with `isError: true`.
 
-Windows PowerShell 5.1, `curl.exe -d` argümanındaki JSON tırnaklarını bozabilir ve yanıtı Latin-1
-çözebilir. Bu ortamda gövdeyi `ConvertTo-Json` ile üretip `Invoke-RestMethod` kullanın (veya Git
-Bash/WSL/PowerShell 7):
+Windows PowerShell 5.1 can break the JSON quotes in `curl.exe -d` and decode the response as Latin-1. Build
+the body with `ConvertTo-Json` and use `Invoke-RestMethod` there (or Git Bash/WSL/PowerShell 7):
 
 ```powershell
 $headers = @{
@@ -164,87 +159,76 @@ Invoke-RestMethod -Uri "http://127.0.0.1:3000/mcp" -Method Post -Headers $header
   -ContentType "application/json" -Body $body
 ```
 
-## Araçlar
+## Tools
 
-| Araç | Amaç |
+| Tool | Purpose |
 | --- | --- |
-| `bot_status` | Sürüm/künye, uptime, Discord readiness, veritabanı/ayar durumu ve sır içermeyen yapılandırma özeti. |
-| `bot_metrics` | Dönüşüm kuyruğu, platform bazlı başarı/hata ve gecikme kovaları. |
-| `bot_diagnostics` | Ayrıntılı telemetri: REST rota/status/429/retry, fazlar, upstream hostları, önbellek, SQLite, gateway ve süreç/kaynak metrikleri (`section` ile filtrelenir). |
-| `bot_logs` | Bellekteki son tracing logları (`limit`, `min_level`; en fazla 512 olay). |
-| `settings_get` | Etkin ayarlar ve içerik revizyonu. |
-| `settings_patch` | JSON merge patch; aynı normalizasyonla diske yazar ve botu **anında** etkiler. |
-| `discord_overview` | Serenity cache'indeki sunucu/kanal/rol listesi; sunucunun takviye seviyesi (`premium_tier`) ve buna göre yükleme sınırı (`file_limit_bytes`) dahil (Discord'a istek atmaz). |
-| `db_stats` | Kart veritabanı yolu, kayıt sayısı, dosya boyutu ve 200.000 kayıt sınırı. |
-| `db_query` | Tek bir **salt okunur** `SELECT`/`WITH`; en fazla 200 satır. |
-| `convert_preview` | Bağlantıyı çözer, verisini çeker ve render planını döner; **Discord'a mesaj göndermez**. |
-| `discord_test_card` | Yetkili test sunucusundaki kanala gerçek bir Components V2 kartı gönderir (varsayılan: hemen siler). Discord REST/medya/faz telemetrisini test eder. |
+| `bot_status` | Version, uptime, Discord readiness, database/settings state and a configuration summary without secrets. |
+| `bot_metrics` | Conversion queue, success/error per platform and latency buckets. |
+| `bot_diagnostics` | Detailed telemetry, filtered with `section` (see below). |
+| `bot_logs` | Latest tracing logs in memory (`limit`, `min_level`; at most 512 events). |
+| `settings_get` | Active settings and content revision. |
+| `settings_patch` | JSON merge patch; written to disk with the same normalization, affects the bot **immediately**. |
+| `discord_overview` | Servers/channels/roles in the Serenity cache, with boost level (`premium_tier`) and upload limit (`file_limit_bytes`); no request to Discord. |
+| `db_stats` | Card database path, record count, file size and the limit of 200,000 records. |
+| `db_query` | A single **read-only** `SELECT`/`WITH`; at most 200 rows. |
+| `convert_preview` | Resolves a link, fetches its data and returns the render plan; **sends nothing to Discord**. |
+| `discord_test_card` | Sends a real Components V2 card to a channel of the authorized test server (deleted right away by default). For testing Discord REST/media/phase telemetry. |
 
-Varsayılanlar: `bot_logs.limit=120`, `bot_logs.min_level=info`, `db_query.limit=50`,
-`convert_preview` için 20 saniye veri çekme bütçesi.
+Defaults: `bot_logs.limit=120`, `bot_logs.min_level=info`, `db_query.limit=50`, and 20 seconds of fetching for
+`convert_preview`.
 
-### Telemetri kapsamı
+### Telemetry sections
 
-`bot_diagnostics` bölümleri (anlık görüntünün üst düzey anahtarları; ad biçimi `aile.alt.olay`):
+Sections of `bot_diagnostics` (the top-level keys of the snapshot; names have the form `family.sub.event`):
 
-- `rest`: rota sınıfı başına istek, deneme (hata = 2xx dışı), durum kodu, retry, rate-limit beklemesi,
-  toplam süre, belirsiz/zaman aşımı/yavaş/geçersiz çağrılar.
-- `phase`: kuyruk beklemesi, veri, render, medya, avatar emojisi beklemesi, webhook çözümleme/bekleme/gönderim, kart gönderimi,
-  silme ve toplam süre.
-- `http`: VxTwitter, FxTwitter, Discord, Twitter CDN, Instagram, Reddit, Spotify, Xbox, Letterboxd,
-  TikTok ve diğer hostlar için sayı/hata/bayt/gecikme. Doğrudan JSON'a çözülen yanıtların baytı sayılmaz.
-- `cache`: post ve webhook önbellekleri için hit/miss/expired/put/evict/negative_hit.
-- `db`: SQLite işlem türü başına çağrı/hata/gecikme; `db_stats` ayrıca WAL/SHM boyutu verir.
-- `gateway`: olay sayıları.
-- `conversion`: platform başına dönüşüm sayı/hata/gecikme; `conversion_queue`: kuyruk sayaçları.
-- `process`: RSS/peak RSS, sanal bellek, thread, açık fd, I/O, CPU, cgroup bellek/CPU/pids.
-- `traces`: önbellekte olmayan son 32 veri çekiminin istek istek zaman çizelgesi (host, başlangıç,
-  süre, başarı, bayt). `tokio::spawn` ile başlatılan alt görevlerin istekleri ize girmez.
+- `rest`: per route class: requests, attempts (error = not 2xx), status codes, retries, rate limit waits,
+  total time, and ambiguous/timed out/slow/invalid calls.
+- `phase`: queue wait, data, render, media, avatar emoji wait, webhook resolution/wait/send, card send,
+  deletion and total time.
+- `http`: count/errors/bytes/latency per upstream host. Bytes of responses parsed directly into JSON are not
+  counted.
+- `cache`: hit/miss/expired/put/evict/negative_hit of the post and webhook caches.
+- `db`: calls/errors/latency per SQLite operation; `db_stats` also returns the WAL/SHM size.
+- `gateway`: event counts.
+- `conversion`: count/errors/latency per platform; `conversion_queue`: queue counters.
+- `process`: RSS/peak RSS, virtual memory, threads, open fds, I/O, CPU, cgroup memory/CPU/pids.
+- `traces`: request timeline of the last 32 uncached fetches (host, start, duration, success, bytes). Requests
+  in subtasks started with `tokio::spawn` are not traced.
 
-Henüz gözlem olmayan bölüm boş nesne döner.
+A section without observations is an empty object. 429s and Discord REST calls over 2 seconds are also logged
+at `warn`, so `bot_logs` and the metrics can show the same event.
 
-429 ve 2 saniyeyi aşan Discord REST çağrıları `warn` seviyesinde loglanır; böylece
-`bot_logs` ile metrikler aynı olayı gösterebilir.
+## Limits and security
 
-## Sınırlar ve güvenlik
+- `db_query` accepts only a single `SELECT`/`WITH`; write statements are rejected and BLOB content is not
+  dumped.
+- `settings_patch` is persistent. Pass `expected_revision` to guard against concurrent panel saves; the write
+  is rejected if the revision differs.
+- `bot_logs` lasts as long as the process and may contain URLs; be careful when sharing logs.
+- The endpoint uses the WebUI's address (`WEB_BIND`, default `127.0.0.1`). For remote access use an SSH tunnel
+  or an HTTPS reverse proxy; do not expose the port to the internet.
+- `MCP_TOKEN` and `ADMIN_TOKEN` must be different secrets. The token is compared in constant time and does not
+  appear in responses or logs.
 
-- `db_query` yalnızca tek bir `SELECT`/`WITH` kabul eder; yazma ifadeleri reddedilir, BLOB içeriği
-  dökülmez ve sonuç en fazla 200 satır döner.
-- `settings_patch` kalıcıdır ve botu anında etkiler. Eşzamanlı panel kayıtlarına karşı
-  `expected_revision` verin; revizyon uyuşmazsa yazma reddedilir.
-- `convert_preview` yalnızca veri ve render planı üretir; Discord'a hiçbir mesaj göndermez.
-- `bot_logs` süreç ömrüyle sınırlıdır ve URL içerebilir; logları paylaşırken dikkat edin.
-- Endpoint, WebUI'nin bağlandığı adresi (`WEB_BIND`, varsayılan `127.0.0.1`) kullanır. Uzaktan
-  erişimde SSH tüneli veya HTTPS ters proxy kullanın; MCP portunu doğrudan internete açmayın.
-- `MCP_TOKEN` ile `ADMIN_TOKEN` ayrı sırlar olmalıdır. Token sabit zamanlı karşılaştırılır ve
-  yanıtlarda/loglarda görünmez.
+## Troubleshooting
 
-## Sorun giderme
-
-| Belirti | Olası neden |
+| Symptom | Likely cause |
 | --- | --- |
-| `401 Unauthorized` | `Authorization: Bearer <token>` eksik/yanlış veya token yeniden başlatma sonrası değişmiş. |
-| `503 Service Unavailable` | `MCP_TOKEN` tanımsız veya geçersiz (32–512 karakter); bot `.env` dosyasını okumamış olabilir. |
-| `400 … JSON çözümlenemedi` | Gövde geçerli JSON değil; PowerShell 5.1 tırnakları bozmuş olabilir. |
-| `400 … protocolVersion uyuşmuyor` | `MCP-Protocol-Version` başlığı ile gövdedeki `_meta` sürümü farklı. |
-| `403` | `Origin` başlığı `Host` ile uyuşmuyor. |
-| `405 Method Not Allowed` | `POST` dışında bir metot kullanılmış. |
-| `404` (modern akış) | Desteklenmeyen MCP metodu; eski akışta aynı hata `200` + JSON-RPC hatası olarak döner. |
-| Boş/eksik araç listesi | Yanlış endpoint veya token; istemci sunucuya bağlanamamış. |
+| `401 Unauthorized` | `Authorization: Bearer <token>` missing/wrong, or the token changed after a restart. |
+| `503 Service Unavailable` | `MCP_TOKEN` unset or invalid (32–512 characters); the bot may not have read `.env`. |
+| `400 … JSON parsing failed` | The body is not valid JSON; PowerShell 5.1 may have broken the quotes. |
+| `400 … does not match protocolVersion` | The `MCP-Protocol-Version` header and `_meta` in the body differ. |
+| `403` | The `Origin` header does not match `Host`. |
+| `405 Method Not Allowed` | A method other than `POST` was used. |
+| `404` (modern flow) | Unsupported MCP method; the old flow returns the same error as `200` + JSON-RPC error. |
+| Empty/incomplete tool list | Wrong endpoint or token; the client could not connect. |
 
-## Geliştirme ve test
+## Testing
 
-Kimlik doğrulama, `tools/list`, `tools/call`, `settings_patch` ve eski `initialize` akışını kapsayan
-entegrasyon testi:
+The integration test covers authentication, `tools/list`, `tools/call`, `settings_patch` and the old
+`initialize` flow:
 
 ```sh
 cargo test --locked web::tests::mcp_endpoint_authenticates_and_serves_tools
-```
-
-Tam kontrol:
-
-```sh
-cargo fmt --all --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
 ```

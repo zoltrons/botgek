@@ -1,52 +1,54 @@
-# Mağaza ürün kartı (ortak)
+# Shop product card (shared)
 
-## Görev
+## Purpose
 
-Amazon, Trendyol ve Hepsiburada ürün sayfalarından okunan `Product`'ı tek, ortak kartta gösterir.
+Shows a `Product` read from an Amazon, Trendyol or Hepsiburada page in one shared card.
 
-## Dosyalar
+## Files
 
-`builtin/shop.rs`: `Product`, `product_post`, `build_card`, tutar yardımcıları (`value`, `savings`), ortak
-`MAX_TITLE_CHARS` ve Trendyol/Hepsiburada'nın aynı puan/değerlendirme desenleri (`RATING`, `REVIEWS`).
-Mağaza modülleri (`amazon.rs`, `trendyol.rs`, `hepsiburada.rs`) yalnız sayfayı `Product`'a çevirir.
+`builtin/shop.rs`: `Product`, `product_post`, `build_card`, amount helpers (`value`, `savings`),
+`MAX_TITLE_CHARS` and the rating/review patterns shared by Trendyol and Hepsiburada (`RATING`, `REVIEWS`). The
+shop modules only turn a page into a `Product`.
 
-## Kart
+## Card
 
-Klasik (v1) embed + altında tek link butonu. Kart Components V2 değildir: `CustomCard.embed` doluyken
-`v2::build_payload` mesajı `embeds` + `components` (buton satırı) olarak kurar, V2 bayrağı konmaz;
-kullanıcının linkin altına yazdığı not mesaj metni (`content`) olur. Kullanıcı embed'i seçti: satır içi
-alanlar gerçek sütundur ve zaman damgasını izleyicinin cihazı yerel saatle yazar.
+A classic (v1) embed with a single link button below, not Components V2: if `CustomCard.embed` is set,
+`v2::build_payload` builds the message from `embeds` + `components` (button row) without the V2 flag, and the
+user's note becomes the message text (`content`). The owner chose the embed because its inline fields are real
+columns and the timestamp shows in the viewer's local time.
 
-- Yazar satırı (küçük): mağaza · marka.
-- Başlık: ürün adı (link değil; link butonda, izleme parametresiz).
-- Küçük resim: ürün görseli (tam boy adres).
-- Açıklama: `#` fiyat (kartın en büyük yazısı); altında tek `-#` satırda ~~eski fiyat~~ −%indirim ·
-  fırsat rozeti; ★ puan · değerlendirme (düz yıldız, emoji değil); teslimat · **Son N adet**.
-- Satır içi alanlar: künye, en çok 6 (`Etiket` / değer).
-- Alt bilgi: satıcı (markadan farklıysa) · iade; zaman damgası = fiyatın alındığı an (yalnız fiyat varken).
-- Renk mağazanın rengi; buton "Amazon'da aç" / "Trendyol'da aç" / "Hepsiburada'da aç".
-- Kategori sırası, aylık satış ve 5 yıldız oranı bilerek gösterilmez (kullanıcı kararı).
+- Author line (small): shop · brand.
+- Title: product name (not a link; the button has the link, without tracking parameters).
+- Thumbnail: product image in full size.
+- Description: `#` price (largest text); below it one `-#` line with ~~old price~~ −%discount · deal badge; ★
+  rating · reviews (a plain star, not an emoji); delivery · **Son N adet**.
+- Inline fields: details, at most 6.
+- Footer: seller (if different from the brand) · return period; timestamp = when the price was read (only with
+  a price).
+- Color of the shop; button "Amazon'da aç" / "Trendyol'da aç" / "Hepsiburada'da aç".
+- Category rank, monthly sales and the 5-star share are left out on purpose (the owner's decision).
 
-## Değişmezler
+## Invariants
 
-- Kalın yalnız aciliyette ("Son N adet"); künye, rozet, teslimat düz yazı (testle korunur).
-- Boş alan kendi parçasını düşürür; kart yine çıkar (açıklama boşsa alan hiç konmaz: Discord boş dizeyi reddeder).
-- Spoiler/hassas kartta (`v2::spoil_embed`) küçük resim, yazar satırı (mağaza · marka) ve alt bilgi
-  (satıcı) atılır; başlık, açıklama ve künye (`Etiket: değer`) başlık işaretleri (`#`, `-#`) atılmış düz
-  satırlar olarak tek `||…||` bloğuna konur. Önbellekteki kart değişmez.
-- Kullanıcı notu 2000 karakteri aşarsa (Nitro) mesaj metni yerine kartın üstünde yalnız açıklamalı bir
-  embed olur (4096'ya kadar): asıl mesaj silindiği için not kesilmez.
-- Apps → Yenile (`builtin::regenerate`) embed kartı `embed_card_source` ile okur: spoiler son embed'in
-  `||` ile başlayan açıklamasından, not `content`'ten ya da (uzun notta) ilk embed'den, link kayıttan ya
-  da butondan gelir. Yenileme kartı açığa çıkarmaz ve notu silmez.
-- Mağazaya özel kart dalı açılmaz; gerekirse `Product` alanı eklenir. Kartı değiştirmek üç mağazayı birden değiştirir.
+- Bold only for urgency ("Son N adet"); details, badge and delivery are plain text (tested).
+- An empty field drops only its own part. Without a description the field is omitted, because Discord rejects
+  an empty string.
+- On a spoiler/sensitive card (`v2::spoil_embed`) thumbnail, author line and footer are dropped; title,
+  description and details (`Label: value`) become plain lines without heading marks in one `||…||` block. The
+  cached card stays unchanged.
+- A user note over 2000 characters (Nitro) becomes a description-only embed above the card (up to 4096): the
+  original message is deleted, so the note must not be cut.
+- Apps → Yenile (`builtin::regenerate`) reads an embed card with `embed_card_source`: the spoiler from the
+  last embed's description starting with `||`, the note from `content` or the first embed, the link from the
+  record or the button. A refresh never reveals a hidden card or drops the note.
+- No card branches for a single shop; add a `Product` field instead. A change to the card changes all three
+  shops.
 
-## Değiştirirken
+## When changing
 
-Kart değişikliğini gerçek bir sayfanın datacat çıktısıyla test kanalında görün (bkz. `amazon.md`, `trendyol.md`,
-`hepsiburada.md` örnekleri). Eski V2 mağaza kartları düzenlenirse Discord V2 bayrağının kaldırılmasını
-reddeder; o mesaj güncellenmez (yeni kartlar etkilenmez).
+Check a card change in a test channel with datacat's output for a real page. If an old V2 shop card is edited
+Discord refuses to remove the V2 flag; that message is not updated.
 
-## Testler
+## Tests
 
-`cargo test --locked shop` (kart), `cargo test --locked v2::tests::embed_card` (gönderim gövdesi, spoiler).
+`cargo test --locked shop` (card), `cargo test --locked v2::tests::embed_card` (body, spoiler).

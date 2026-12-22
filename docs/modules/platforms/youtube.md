@@ -1,49 +1,52 @@
 # YouTube
 
-## Görev
+## Purpose
 
-YouTube **topluluk gönderilerini** karta çevirir: kanal, metin, beğeni sayısı, görseller, paylaşılan video ve
-anket. **Shorts** bağlantılarını da videolu karta çevirir. Diğer video bağlantıları Discord'un oynatıcısına kalır.
+Turns YouTube **community posts** into cards (channel, text, likes, images, shared video, poll) and **Shorts**
+into video cards. Other video links are left to Discord's own player.
 
-## Dosyalar
+## Files
 
 `builtin/youtube.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
 `youtube::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`.
 
-## Nasıl çalışır
+## How it works
 
-- Gönderi sayfası `hl=en` ile istenir. Sunucu tarafında gömülü `ytInitialData` nesnesinden
-  `backstagePostRenderer` bulunur (`initial_data`, `find`). Oturum gerekmez.
-- Kanal adı ve kullanıcı adı, bağlantıları korunmuş metin (`content_markdown`), tam beğeni sayısı
-  (`like_count`), görsel ya da çoklu görsel (en fazla 10, genişlik 2048), paylaşılan video ve anket
-  seçenekleri karta taşınır (`attachment`).
-- YouTube yalnızca göreli tarih verir (`4 days ago`). Kartın zamanı bundan türetilir ve yaklaşıktır
+### Community posts
+
+- The post page is requested with `hl=en`. `backstagePostRenderer` is found in the `ytInitialData` embedded by
+  the server (`initial_data`, `find`). No session needed.
+- Channel name and handle, text with its links (`content_markdown`), full like count (`like_count`), images
+  (at most 10, width 2048), shared video and poll options (`attachment`) go onto the card.
+- YouTube gives only a relative date (`4 days ago`); the card's time is derived from it and approximate
   (`relative_time`).
-- Gönderi okunamazsa (üyelere özel, kaldırılmış) genel önizlemeye düşülür (`preview::fetch`).
+- If the post cannot be read (members only, removed) the generic preview is used (`preview::fetch`).
 
 ### Shorts
 
-- Başlık, kanal, izlenme, beğeni, tarih ve süre `/watch?v=` sayfasındaki `ytInitialPlayerResponse`
-  nesnesinden, avatar `ytInitialData`'dan okunur (`short_from_html`). YouTube bu isteği
-  ara sıra 2,3 MB'lık `/shorts/` sayfasına yönlendirir: gövde sınırı bu yüzden 4 MB'tır ve avatar iki yerde aranır.
-- Video `https://xyyoutube.com/proxy/video/<kimlik>?shorts=1` adresinden uzaktan oynar (ytfx, üçüncü taraf;
-  720p MP4). Bot videoyu indirmez, dosya eki yedeği yoktur. Servis kapanırsa eski kartların videosu da oynamaz.
-- `prepare_short` kart gönderilmeden tek bayt ister. Ölçülen (2026-12): yeni videoda 6-10 sn, sonra 0,3 sn.
-  Yeni bir Shorts kartı bu yüzden geç gelir.
-- Servis ya da sayfa yanıt vermezse, video 3 dakikadan uzunsa kart çıkmaz ve özgün mesaj kalır.
+- Title, channel, views, likes, date and duration come from `ytInitialPlayerResponse` on the `/watch?v=` page,
+  the avatar from `ytInitialData` (`short_from_html`). YouTube sometimes redirects this request to the 2.3 MB
+  `/shorts/` page: the body limit is therefore 4 MB and the avatar is looked up in two places.
+- The video plays remotely from `https://xyyoutube.com/proxy/video/<id>?shorts=1` (ytfx, third party; 720p
+  MP4). The bot does not download it and has no file fallback; if the service shuts down old cards stop
+  playing.
+- `prepare_short` requests one byte before the card is sent. Measured (2026-12): 6-10 s for a new video, 0.3 s
+  afterwards, so the card of a new Short arrives late.
+- If the service or page does not answer, or the video is longer than 3 minutes, there is no card and the
+  original message stays.
 
-## Değişmezler
+## Invariants
 
-- Metin ve bağlantılar kaçışlanır (`escape_run`).
-- Zaman her zaman yaklaşık kabul edilir, kesin tarih varsayılmaz.
+- Text and links are escaped (`escape_run`).
+- The time is always approximate; never assume an exact date.
 
-## Değiştirirken
+## When changing
 
-YouTube sayfa yapısı değişirse `initial_data` ve `find` yolları ile fixture'ı güncelleyin.
+If YouTube's page structure changes update the paths in `initial_data` and `find` and the fixture.
 
-## Testler
+## Tests
 
-`cargo test --locked youtube`. Beğeni ve göreli zaman geri dönüşleri için testler vardır.
+`cargo test --locked youtube`.

@@ -1,102 +1,101 @@
 # Letterboxd
 
-## Görev
+## Purpose
 
-Letterboxd film, kullanıcı incelemesi ve kullanıcı profili bağlantılarını Components V2 kartlarına çevirir.
-Üç kart türü, üç vurgu rengi vardır.
+Turns Letterboxd film, review and profile links into Components V2 cards. It also holds the follow feed of
+`/letterboxd` and the `/kimizledi` query.
 
-## Dosyalar
+## Files
 
-`builtin/letterboxd.rs`.
+| File | Content |
+| --- | --- |
+| `builtin/letterboxd.rs` | Fetching, parsing, cards, diary RSS, `/kimizledi` card. |
+| `src/letterboxd_feed.rs` | Polling the follow feed. |
+| `src/commands/letterboxd.rs` | `/letterboxd` and `/kimizledi`. |
+| `src/store.rs` | `letterboxd_follows`. |
 
-## Girdi ve çıktı
+## Input and output
 
-`letterboxd::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `custom_card` doludur.
+`letterboxd::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>` with a `custom_card`.
 
-## Nasıl çalışır
+## How it works
 
-Veri anahtar gerektirmeyen herkese açık sayfalardan okunur:
+Data comes from public pages without a key:
 
-| Kart | Sayfa | Kaynak | Renk |
+| Card | Page | Source | Color |
 | --- | --- | --- | --- |
-| Film | `/film/{slug}/` | JSON-LD `Movie` (başlık, poster, yönetmen, oyuncular, tür, ülke, süre, açıklama, `aggregateRating`). HTML'den slogan, özgün ad, yıl, fragman, IMDb ve TMDB bağlantıları. | Yeşil `0x00E054` |
-| İnceleme | `/{kullanıcı}/film/{slug}/` | JSON-LD `Review` (yazar, puan, metin, tarih). HTML'den beğeni sayısı, kalp, yeniden izleme, izleme tarihi, spoiler uyarısı. | Turuncu `0xFF8000` |
-| Profil | `/{kullanıcı}/` | JSON-LD yok. HTML'den görünen ad, avatar, rozet (Pro/Patron/HQ), bio, istatistikler, konum, harici bağlantılar, favori filmler, son etkinlik. | Mavi `0x40BCF4` |
+| Film | `/film/{slug}/` | JSON-LD `Movie` (title, poster, director, cast, genre, country, runtime, description, `aggregateRating`). From the HTML: tagline, original title, year, trailer, IMDb and TMDB links. | Green `0x00E054` |
+| Review | `/{user}/film/{slug}/` | JSON-LD `Review` (author, rating, text, date). From the HTML: likes, heart, rewatch, watch date, spoiler warning. | Orange `0xFF8000` |
+| Profile | `/{user}/` | No JSON-LD. From the HTML: display name, avatar, badge (Pro/Patron/HQ), bio, statistics, location, external links, favorite films, recent activity. | Blue `0x40BCF4` |
 
-- Spoiler uyarılı incelemelerde metin `||...||` arkasındadır; tek paragrafa toplanır ve `SPOILER_LIMIT` (280)
-  karakterde kesilip "Devamını oku" bağlantısı alır.
-- İnceleme/günlük kartı tek bölümdür (Filmlinkd düzeni): `**Ad** izledi|inceledi`, bağlantılı film adı (`###`),
-  kayda bağlı gün (bu yılsa yılsız) + yıldız + yeniden izleme + kalp; yanında poster. Metin ayraçla altta.
-  Adın yanında rozet logosu (Patron tacı `lb_patron`, Pro `lb_pro`; profil kartında da). "İncelemeyi/Kaydı aç" ve "Filmi aç" butonları kartın dışında,
-  hemen altında (`CustomCard::buttons`).
-- Kullanıcının seçtiği özel poster (`preferredAlternativePosterId`) kayıt sayfasından çözülür. Takip akışında RSS
-  yalnızca varsayılan posteri verdiği için `DiaryEntry::message` gönderilecek kaydın sayfasını ayrıca okur.
-- Film kartında künye tek blokta: özgün ad, yönetmen, oyuncular (`MAX_CAST` = 3), ardından tür/süre/ülke satırı.
-- Açıklama (`SYNOPSIS_LIMIT`) 600 karakterle sınırlıdır.
-- `boxd.it` kısa bağlantıları hedefe çözülür. Yanıt engellenmiş olsa bile varılan adres hedefi belirler.
-- Cloudflare, profil ve numaralı inceleme sayfalarını sıradan User-Agent'lara 403 ile kapatır. Discord'un
-  bağlantı botu tanıtıcısı bu kuraldan muaftır, bot da aynı tanıtıcıyı kullanır ve sonuna kendi adını ekler
-  (`LETTERBOXD_USER_AGENT`).
-- İnceleme sayfası yine okunamazsa kart, incelemenin kime ait olduğunu bağlantısıyla belirten film kartına
-  düşer.
-- Kart emojileri `Emoji` sabitleridir (yıldız, yarım yıldız, kalp, yeniden izleme, vb.).
+- A review with a spoiler warning has its text behind `||...||`, joined into one paragraph and cut at
+  `SPOILER_LIMIT` (280) with a "Devamını oku" link.
+- The review/diary card is a single section: `**Name** izledi|inceledi`, linked film title (`###`), day linked
+  to the entry (without the year if it is the current one) + stars + rewatch + heart, poster beside it; the
+  text follows after a divider. The badge logo sits beside the name. "İncelemeyi/Kaydı aç" and "Filmi aç" are
+  right below the card (`CustomCard::buttons`).
+- A custom poster chosen by the user (`preferredAlternativePosterId`) is resolved from the entry page.
+- On a film card the details are one block: original title, director, cast (`MAX_CAST` = 3), then
+  genre/runtime/country. The description is limited to `SYNOPSIS_LIMIT` (1500) characters, of which
+  `PREVIEW_CHARS` (500) are visible and the rest is collapsible.
+- `boxd.it` short links are resolved; the final address identifies the target even if the response is blocked.
+- Cloudflare answers 403 to ordinary User-Agents on profile and numbered review pages. Discord's link bot
+  identifier is exempt, so the bot uses it with its own name appended (`LETTERBOXD_USER_AGENT`).
+- If a review page is still unreadable the card falls back to the film card with a linked note about whose
+  review it is.
 
-## Takip akışı
+### Follow feed
 
-`/letterboxd takip` ile bir kanal bir hesabı takip eder (`takip`/`bırak` virgülle ayrılmış en fazla 10 hesap alır, sonuç hesap başına bir satır); yeni günlük kayıtları kanala klasik (v1) embed olarak
-gelir (`review_embed_message`): yazar satırında `Ad izledi|inceledi` + profil görseli, bağlantılı film başlığı,
-açıklamada gün + yıldız + işaretler ve metin, sağda poster `thumbnail` olarak kendi (uzun) oranında. V2
-kartının kare aksesuarı posteri kırptığı için akış V2 kullanmaz. Buton yoktur: gün kayda, başlık filme bağlıdır. Dosyalar: `src/letterboxd_feed.rs` (yoklama), `src/commands/letterboxd.rs` (komut), `store.rs`
-(`letterboxd_follows`).
+`/letterboxd takip` follows accounts in the current channel (`takip`/`bırak` take at most 10 comma-separated
+names or profile links; `liste` shows all follows of the server grouped by channel). The commands work only in
+server channels where the bot is a member and need Manage Server by default. Existing entries are not sent:
+the newest id becomes the starting point. At most 50 follows per server (`MAX_FOLLOWS_PER_GUILD`).
 
-- Kaynak `/{kullanıcı}/rss/` akışıdır (`diary`). Öğeler `letterboxd-review-{id}` ve `letterboxd-watch-{id}`
-  guid'leriyle ayrılır; liste paylaşımları atlanır. Akış film adı, yıl, puan, beğeni, yeniden izleme, izleme
-  günü, poster ve inceleme metnini taşır. Avatar ve özel poster için gönderilecek kaydın sayfası ayrıca okunur
-  (`DiaryEntry::message`); okunamazsa embed avatarsız, RSS posteriyle gider. Metinsiz (yalnızca izleme)
-  kayıtta "izledi" yazar. Embed yazar adında emoji gösteremediği için rozet yoktur.
-- Yeni kayıt: kimliği kanalın `last_entry` değerinden büyük olan. Tur başına kanal başına en fazla 5 kayıt
-  eskiden yeniye gönderilir. İlerleme her gönderimden sonra, sıradaki istekten önce yazılır.
-- Hız: istekler tek tek, aralarında en az 1 sn; her hesap en sık 30 sn'de bir yoklanır. RSS `no-store`'dur ve
-  hız sınırı başlığı yoktur; ölçümde ~2,3 istek/sn'de 429 görülmedi. 429/403/503'te aralık ikiye katlanır
-  (en fazla 60 sn), başarıda yarıya iner.
-- Gönderim: Discord reddederse (kanal silinmiş, yetki yok) bekleyen kayıtlar atlanır, kanal
-  silinmişse (404) takip de kaldırılır; geçici hatada kalanlar
-  sonraki turda denenir; belirsiz sonuç yeniden gönderilmez. Kart `allowed_mentions: {parse: []}` ile gider.
+- New entries arrive as classic (v1) embeds (`review_embed_message`), because the square accessory of a V2
+  card crops the poster. Without text the entry reads "izledi". There are no buttons: the day links to the
+  entry, the title to the film.
+- The source is `/{user}/rss/` (`diary`). Items have the guids `letterboxd-review-{id}` and
+  `letterboxd-watch-{id}`; shared lists are skipped. For avatar and custom poster the page of an entry about
+  to be sent is read too (`DiaryEntry::message`); if it is unreadable the embed goes out without the avatar
+  and with the RSS poster.
+- An entry is new if its id is greater than the channel's `last_entry`. At most 5 entries per channel and
+  round, oldest first. Progress is written after every send, before the next request.
+- Rate: one request at a time, at least 1 s apart; each account at most once per 30 s. RSS is `no-store` and
+  has no rate limit headers; no 429 was seen at ~2.3 requests/s. On 429/403/503 the gap doubles (at most 60
+  s), on success it halves.
+- If Discord rejects a send, pending entries are skipped, and on a 404 (channel deleted) the follow is
+  removed. After a temporary error the rest is tried in the next round. An unknown outcome is not sent again.
+  Messages use `allowed_mentions: {parse: []}`.
 
-## Kim izledi
+### Who watched it (`/kimizledi film:`)
 
-`/kimizledi film:<ad ya da bağlantı>` (herkese açık, yalnızca sunucuda): sunucuda herhangi bir kanalın
-takip ettiği hesaplardan (`store::letterboxd_guild_users`) filmi kimlerin izlediğini, puanlarını, kalplerini
-ve ortalamayı tek mesajda yazar. Önbellek yoktur; her sorguda hesap başına bir istek gider (50 hesapta
-yaklaşık 20-30 sn).
+Public, server only: lists who among the accounts followed by any channel of the server
+(`store::letterboxd_guild_users`) watched a film, with ratings, hearts and average. There is no cache; each
+query asks account by account (about 20-30 s for 50 accounts).
 
-- Film: bağlantı önizleme ayrıştırıcısıyla (`parse_message`) kanonik biçime getirilir (sondaki `/`, `www`,
-  alt sayfa); `boxd.it` çözülür. Bağlantı değilse `/s/search/films/{ad}/` ilk sonucu alınır (`find_film`).
-  Başka alan adına istek gitmez.
-- Bot genelinde aynı anda tek sorgu çalışır (`WHO_WATCHED_LOCK`); 403/429/503'te sorgu kesilir, kalan
-  hesaplar okunamadı sayılır. Ortak IP engellenirse önizleme ve takip akışı da durur.
-- İzleme: `/{kullanıcı}/film/{slug}/` 404 ise izlemedi. Bu sayfa birden çok kayıtta en eskisini gösterir;
-  bu yüzden izleyenler için `/{kullanıcı}/film/{slug}/diary/` da okunur (yeniden eskiye sıralı): puan
-  puanlı en yeni satırdan (puansız yeniden izleme puanı silmez), kalp en yeni satırdan gelir
-  (`latest_diary_viewing`). Günlük 403/429/503 dönerse hesap okunamadı sayılır, eski kayda düşülmez. Günlük boşsa ana sayfadaki kayıt (`parse_review`) kullanılır;
-  kayıtsız izlemede ikisi boş kalır. İzleyen başına iki, izlemeyen başına bir istek gider. Okunamayan hesaplar sayılıp ayrıca belirtilir.
-- Yanıt Components V2 kartıdır (`who_watched_card`, yeşil vurgu): başlık + yıl ve
-  yıldızlı sunucu ortalaması posterle yan yana; ayraçtan sonra kayda bağlı kullanıcı adları, kart yıldızları
-  ve kalp. Ertelenen yanıt V2 kartla düzenlenir. Metin toplamı 3800 karakteri aşacaksa liste
-  "… ve N kişi daha" ile kesilir (V2 sınırı 4000). Altbilgi (`-#`): "Takip edilen M hesaptan N kişi izledi",
-  okunamayan hesaplar aynı satırda. Hata ve "bulunamadı" yanıtları düz metindir.
+- Film: a link is canonicalized by the preview parser (`parse_message`), `boxd.it` resolved; a name uses the
+  first result of `/s/search/films/{name}/` (`find_film`). No request goes to another domain.
+- One query at a time for the whole bot (`WHO_WATCHED_LOCK`). On 403/429/503 it stops and the remaining
+  accounts count as unreadable: if the shared IP gets blocked, previews and the follow feed stop too.
+- A 404 on `/{user}/film/{slug}/` means not watched. With several entries that page shows the oldest, so
+  `/diary/` is read too (newest first): the rating from the newest rated entry, the heart from the newest
+  entry (`latest_diary_viewing`). If the diary returns 403/429/503 the account counts as unreadable; if it is
+  empty the main page's entry is used.
+- The response is a V2 card (`who_watched_card`). The list is cut at 3800 characters with "… ve N kişi daha".
+  The footer counts the watchers and unreadable accounts.
 
-## Değişmezler
+## Invariants
 
-- Kullanıcı User-Agent'ı ve bot adı birlikte gönderilir. Tanıtıcıyı değiştirirken 403 riskini göz önüne alın.
-- Metinler kaçışlanır, spoiler gizlemesi korunur.
-- Karta özgü emoji sabitleri değişirse Discord'da emojinin gerçekten var olduğunu doğrulayın.
+- Discord's link bot identifier and the bot's name are sent together. Mind the 403 risk when changing the
+  User-Agent.
+- Text is escaped and spoilers stay hidden.
+- If you change the emoji constants (`Emoji`), check that the emoji exists in Discord.
 
-## Değiştirirken
+## When changing
 
-HTML ayrıştırması kırılgandır. Yeni alan eklerken gerçek sayfa fixture'larıyla test edin. Üç kart türü
-farklı dallardır, birini değiştirirken diğerlerinin testlerini çalıştırın.
+HTML parsing is fragile. Test new fields with fixtures from real pages. The three card types are separate
+branches; run the tests of all of them.
 
-## Testler
+## Tests
 
-`cargo test --locked letterboxd`. Dosya büyüktür (yaklaşık 2200 satır), testlerin çoğu aynı dosyadadır.
+`cargo test --locked letterboxd`.

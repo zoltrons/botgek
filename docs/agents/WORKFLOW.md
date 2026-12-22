@@ -1,110 +1,89 @@
-# Ajan çalışma kılavuzu
+# Agent working guide
 
-Amaç: bir işe en az okumayla başlamak. Kaynak ~43 bin satır; en büyük dosyalar 2000 satırın üstünde.
-Tahmin yürütmek ya da dosyaları baştan okumak pahalıdır. Aşağıdaki sıra bunu önler.
+Goal: start a task with as little reading as possible. The source has over 50,000 lines and the largest files
+exceed 2000. Guessing or rereading files from the top is expensive; the order below avoids it.
 
-Yönlendirme tablosu ve dosya haritası: [MAP.md](MAP.md).
+Routing table and file map: [MAP.md](MAP.md).
 
-## 1. Okuma sırası
+## 1. Reading order
 
-1. **`AGENTS.md`** otomatik yüklenir; tekrar okumayın.
-2. **[MAP.md](MAP.md) ─► "Görev ─► ilk bakılacak yer"** tablosunda işinize uyan satırı bulun. Başlangıç
-   dosyası, belge, arama çapası ve doğrulama komutu o satırdadır.
-3. **Modül belgesinin yalnızca ilgili bölümünü** okuyun (`Değişmezler`, `Değiştirirken`). Başlıkları görmek
-   için `grep -n '^#' docs/modules/<belge>.md`, sonra `Read` ile `offset`/`limit`.
-4. **Kodun çatısı:** `scripts/outline.sh <dosya>`. Çıktı fonksiyon/tip adlarını satır numaralarıyla verir.
-5. **Hedef aralığı okuyun:** `Read` ile `offset` + `limit` (hedef satır ±60). Dosyanın tamamı ancak
-   300 satırın altındaysa okunur.
-6. **Düzenlemeden önce** o fonksiyonun çağıranlarına bakın: `scripts/outline.sh --refs <ad>`.
+1. **`AGENTS.md`** is loaded automatically; do not read it again.
+2. Find the row for your task in **[MAP.md](MAP.md) ─► "Task ─► where to look first"**. It names the starting
+   file, doc, search anchor and verify command.
+3. Read **only the relevant section of the module doc** (`Invariants`, `When changing`). List the headings with
+   `grep -n '^#' docs/modules/<doc>.md`, then `Read` with `offset`/`limit`.
+4. **Code outline:** `scripts/outline.sh <file>` prints functions/types with line numbers.
+5. **Read the target range:** `Read` with `offset` + `limit` (target line ±60). Read a whole file only if it has
+   fewer than 300 lines.
+6. **Before editing** check the callers of the function: `scripts/outline.sh --refs <name>`.
 
-Sırayı atlamayın: 2. adım çoğu işte hedef dosyayı doğrudan verir, 4-5. adım da onu birkaç yüz token'a indirir.
+Do not skip steps: step 2 usually names the target file and steps 4-5 reduce it to a few hundred tokens.
 
-## 2. Token tasarrufu kuralları
+## 2. Saving tokens
 
-- **Okumayın:** `target/`, `Cargo.lock`, `docs/` altını topluca, `ARCHITECTURE.md`'yi baştan sona (başlığa
-  atlayın), 1000 satır üstü kaynak dosyayı tamamen, `src/web/ui/app.js`'i tamamen.
-- **Önce ara, sonra oku.** Aşağıdaki komutlar bir dosyayı açmaktan ucuzdur.
-- **Çıktıyı sınırlayın:** `| head -40`, `git grep -n ... -- 'src/*.rs'`. `target/` aramaya girmesin diye
-  her zaman `git grep` kullanın.
-- **Aynı dosyayı iki kez okumayın.** İlk okumada gereken aralığı geniş alın, sonra düzenleyin.
-- **Belgeyi koda tercih edin:** "X nasıl çalışır?" sorusu modül belgesinde cevaplanır. Koda yalnızca
-  belge yetersizse ya da doğrulamak için inin; çelişki varsa kod doğrudur, belgeyi düzeltin.
-- **Geniş tarama için alt ajan** (`Explore`): 5'ten fazla dosya ya da bilinmeyen bir kavram aranıyorsa.
-  Görevi şöyle verin: arama sorusu + MAP satırı + "yalnızca `dosya:satır` ve tek cümle döndür, kod parçası
-  dökme". Bilinen 1-3 dosyayı okumak için alt ajan açmayın.
+- **Do not read:** `target/`, `Cargo.lock`, all of `docs/` at once, or source files over 1000 lines as a whole.
+- **Search first, then read.** The commands below are cheaper than opening a file.
+- **Limit the output:** `| head -40`. Use `git grep` so that `target/` stays out of the search.
+- **Do not read the same file twice.** Take a wide enough range the first time, then edit.
+- **Prefer the docs to the code** for "how does X work?". If they contradict each other the code is right: fix
+  the doc.
+- **Broad scans** (more than 5 files or an unknown concept) can go to a search subagent: give it the question
+  plus the MAP row and ask for `file:line` and one sentence each. Do not use one for 1-3 known files.
 
-## 3. Arama tarifleri
+## 3. Search recipes
 
 ```sh
-scripts/outline.sh --tree                  # tüm kaynak dosyalar: satır sayısı + amaç (60 satır)
-scripts/outline.sh src/settings.rs         # bir dosyanın çatısı, satır numaralarıyla
-scripts/outline.sh src/commands            # klasördeki tüm dosyaların çatısı (büyük olabilir; tek dosya tercih edin)
-scripts/outline.sh --find get_message_settings # tanım nerede
-scripts/outline.sh --refs BuiltinPost      # hangi dosyalar kullanıyor, kaç kez
+scripts/outline.sh --tree                  # all source files: line count + purpose
+scripts/outline.sh src/settings.rs         # outline of a file with line numbers
+scripts/outline.sh --find get_message_settings # where a definition is
+scripts/outline.sh --refs BuiltinPost      # which files use it, how often
 git grep -n 'SETTINGS_SCHEMA_VERSION' -- 'src/*' 'docs/*'
-git grep -n '\.route(' -- src/web/mod.rs   # panel API uçları
-git grep -n 'live_' -- 'src/*.rs'          # canlı (ağa çıkan) testler
+git grep -n '\.route(' -- src/web/mod.rs   # panel API endpoints
+git grep -n 'live_' -- 'src/*.rs'          # live (network) tests
 ```
 
-Çatı çıktısındaki `@testler A-B (N test)` satırı, o dosyanın test modülünün nerede olduğunu söyler;
-kodu okurken o aralığı atlayın, test yazarken oraya gidin.
+The line `@tests A-B (N tests)` in an outline shows where the file's test module is; skip that range when
+reading code.
 
-## 4. Değişiklik döngüsü
+## 4. Change loop
 
-1. İşi MAP'teki "Birlikte değişenler" listesine karşı tartın: eşlenik dosya var mı?
-2. Küçük, odaklı düzenleme yapın. Mevcut kodun yorum yoğunluğuna ve adlandırmasına uyun.
-3. **Doğrulama, işin boyutuna göre:**
+1. Compare the task with "Changes that go together" in MAP: is there a companion file?
+2. Make a small, focused edit in the style of the surrounding code.
+3. **Verify according to the size of the change:**
 
-   | Değişiklik | Komut |
+   | Change | Command |
    | --- | --- |
-   | Metin, yorum, belge | Çalıştırma gerekmez |
-   | Tek modül davranışı | `cargo fmt --all` + `cargo test --locked <modül>` (MAP'teki "Doğrula") |
-   | Ayar şeması, platform, ortak hat | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` |
+   | Text, comment, doc | Nothing to run |
+   | Behavior of one module | `cargo fmt --all` + `cargo test --locked <module>` ("Verify" in MAP) |
+   | Settings schema, platform, shared pipeline | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` |
    | Panel (`web/ui/`) | `node --check src/web/ui/app.js` + `node --test tests/web-ui.test.cjs` |
-   | Dosya ekleme/silme/taşıma | `scripts/outline.sh --check` |
+   | File added/deleted/moved | `scripts/outline.sh --check` |
 
-4. Normal testler ağa çıkmaz. `live_` önekli testler `#[ignore]`'dur ve yalnızca istenirse çalıştırılır
-   (`cargo test --locked live_ -- --ignored`). Bir canlı test ağ nedeniyle düşerse kodun hatası saymayın;
-   bunu raporlayın.
-5. Davranış değiştiyse ilgili modül belgesini aynı değişiklikte güncelleyin (CONTRIBUTING kuralı).
-6. Rapor: ne değişti, neyi çalıştırdınız, neyi çalıştırmadınız. Çalıştırmadığınızı çalıştı demeyin.
+4. Normal tests use no network. Tests with the `live_` prefix are `#[ignore]` and run only on request
+   (`cargo test --locked live_ -- --ignored`). Report a live test that fails because of the network; it is not
+   a bug in the code.
+5. If behavior changed, update the module doc in the same change.
+6. Report what changed, what you ran and what you did not run.
 
-## 5. Bu depoda sık düşülen tuzaklar
+## 5. Common pitfalls in this repository
 
-- **Dil:** kod yorumları ve kullanıcıya dönen metinler Türkçedir. Yeni kod aynı dili kullanır.
-- **Hata metni:** kullanıcıya giden metin sır içermez; ayrıntı yalnızca loga yazılır.
-- **Ağ kodu:** her yeni ağ çağrısı zaman aşımı, yanıt boyutu sınırı ve hata davranışı tanımlar.
-  Kullanıcı girdisinden gelen URL'ler `safe_http` kurallarından geçer.
-- **Platform modülleri** Discord, ayar ya da kart düzeni bilmez; yalnızca `BuiltinPost` döner.
-- **Ayar çözümleme iki yerde yaşar:** `settings.rs` ve `web/ui/app.js`. Biri değişirse fixture
-  (`tests/fixtures/settings-resolution.json`) ve ikinci uygulama da değişir.
-- **Bütçeler belgelidir:** süre ve kapasite sabitlerini değiştirirseniz `docs/ARCHITECTURE.md` tablosunu da düzeltin.
-- **Commit mesajı:** `fix(commands): …`, `feat(card): …`, `docs: …`.
-- **Çalışma ağacı kirli olabilir:** başkasının yarım değişikliğini geri almayın, kendi dosyalarınızla sınırlı kalın.
+- **Language:** code, comments, logs, docs and the panel are in English. Text shown **in Discord** (cards,
+  command names and descriptions, replies, owner DMs) and the AI prompts are in Turkish. Patterns that read
+  Turkish pages (Amazon, Trendyol, Hepsiburada, Steam) and their fixtures stay in the page's language.
+- **Error text:** text for users contains no secrets; details go only to the log.
+- **Network code:** every new network call defines a timeout, a response size limit and its error behavior. URLs
+  from user input go through the `safe_http` rules.
+- **Platform modules** know nothing about Discord, settings or card layout; they only return `BuiltinPost`.
+- **Settings resolution lives in two places:** `settings.rs` and `web/ui/app.js`. If one changes, so do the
+  fixture (`tests/fixtures/settings-resolution.json`) and the other implementation.
+- **Budgets are documented:** if you change a time or capacity constant, fix the table in
+  `docs/ARCHITECTURE.md`.
+- **Commit message:** `fix(commands): …`, `feat(card): …`, `docs: …`.
+- **The working tree may be dirty:** do not revert someone else's unfinished change.
 
-## 6. Claude Code (bu belgeyi yazan ajan) nasıl çalışır
+## 6. Keeping the docs current
 
-İş gelince, bu sırayla, her adımda önce ucuz olanı denerim:
-
-1. **Yönlendirme:** isteği MAP'teki bir satıra eşlerim. Eşleşmezse `scripts/outline.sh --tree` ile dosya
-   amaçlarına bakarım, gerekirse `--find`/`--refs` ile kavramı bulurum.
-2. **Plan:** birden fazla dosya ya da komut gerektiren işte görev listesi açarım; ilk araç çağrısıyla birlikte.
-3. **Bağlam:** modül belgesinin `Değişmezler` bölümü ─► hedef dosyanın çatısı ─► hedef aralık. Dosyanın
-   tamamını okumam.
-4. **Paralellik:** birbirinden bağımsız okuma ve aramaları tek turda yaparım.
-5. **Düzenleme:** `Edit` ile en küçük değişiklik; yeni dosya yalnızca gerçekten gerekiyorsa.
-6. **Doğrulama:** §4 tablosundaki en dar komut. Derlemeyi gereksiz yere çalıştırmam.
-7. **Kapanış:** belgeyi güncellerim, harita değiştiyse `--check` çalıştırırım, sonucu dürüstçe özetlerim.
-
-Geniş, belirsiz sorularda (ör. "şu özellik nerede kullanılıyor?") kendim dosya dosya gezmem; `Explore`
-alt ajanına, yukarıdaki biçimde dar bir görev veririm ve yalnızca `dosya:satır` listesini alırım.
-Bağımsız yazma işleri farklı dosyalara dokunuyorsa ayrı ajanlara bölünebilir; aynı dosyaya iki ajan yazmaz.
-
-## 7. Belgeleri güncel tutma
-
-- Yeni kaynak dosya ya da modül belgesi eklediniz mi: MAP.md dosya haritasına ve (belge ise)
-  `docs/modules/README.md` dizinine ekleyin, ardından `scripts/outline.sh --check` çalıştırın.
-- Check; haritada olmayan dosyayı, haritada olup var olmayan yolu ve dizinde olmayan modül belgesini yakalar.
-  Satır numarası saklamadığımız için kod değiştikçe eskimez.
-- Modül belgelerinin başlık düzeni sabittir ([docs/modules/README.md](../modules/README.md)): Görev,
-  Dosyalar, Girdi ve çıktı, Nasıl çalışır, Değişmezler, Değiştirirken, Testler.
+- After adding a source file or module doc, add it to the file map in MAP.md and (for a doc) to the index in
+  `docs/modules/README.md`, then run `scripts/outline.sh --check`. It catches files missing from the map, paths
+  that no longer exist and docs missing from the index.
+- Module docs have fixed headings, see [docs/modules/README.md](../modules/README.md).

@@ -1,39 +1,41 @@
 # Hepsiburada
 
-## Görev
+## Purpose
 
-Hepsiburada ürün bağlantılarını (`hepsiburada.com` / `m.hepsiburada.com` `/{ad}-p-{SKU}` ve `/{ad}-pm-{SKU}`)
-ortak mağaza kartına ([shop.md](shop.md)) çevirir.
+Turns Hepsiburada product links (`hepsiburada.com` / `m.hepsiburada.com` `/{name}-p-{SKU}` and
+`/{name}-pm-{SKU}`) into the shared shop card ([shop.md](shop.md)).
 
-## Dosyalar
+## Files
 
-`builtin/hepsiburada.rs`; kart `builtin/shop.rs`.
+`builtin/hepsiburada.rs`; the card is in `builtin/shop.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
-`hepsiburada::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), medya yok.
+`hepsiburada::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), no media.
 
-## Nasıl çalışır
+## How it works
 
-- Parser sorgu parametrelerini atar; ad küçük harfe, SKU büyük harfe çevrilir (`HBCV0000FFASMJ`).
-- Sayfa ortak `read_markdown` ile datacat vekilinden (önce tarayıcısız `x-render: off`, okunamazsa tarayıcıyla) Markdown olarak alınır (vekil arada 403 döndürebilir;
-  hata 30 sn önbelleğe girer, özgün mesaj kalır). Alanlar satır düzeninden okunur:
-  - Başlık `# [Marka](/marka) Ürün adı`; başlık yoksa kart çıkmaz.
-  - Puan başlıktan sonraki ilk satır, değerlendirme `**N** Değerlendirme`, satıcı ilk `Satıcı: [ad](/magaza/…)`.
-  - Fiyat: başlıktan "Ek hizmet ister misin?" / "Sepete ekle"ye kadar yalnız tutardan oluşan ilk satır;
-    hemen altındaki daha yüksek tutar eski fiyattır (sonraki "3.920 TL" kazanç tutarıdır). İndirim bu ikisinden.
-  - Teslimat: "Teslimat Seçenekleri"nden sonraki "…kargoda" satırı ("Bugün kargoda", "Tahmini … günü
-    kargoda"); geri sayım satırı atlanır. "300 TL üzeri kargo bedava" koşullu olduğu için ücretsiz sayılmaz.
-  - Künye: seçili varyantlar ("SSD Kapasitesi: 512 GB"; parantez içi atılır) ve "Ürün Bilgileri"
-    çiftleri; "Yok" değerleri ve uzunlar atlanır, en çok 6.
-  - Görsel: galerinin ilk `productimages.hepsiburada.net/s/N/{boyut}/ID.jpg` adresi, boyut `1500` yapılır.
-- Renk `#FF6000`, "Hepsiburada'da aç" butonu. İade süresi ve stok sayfada okunmaz.
+- The parser drops query parameters; the name is lowercased and the SKU uppercased (`HBCV0000FFASMJ`).
+- The page comes as Markdown from the datacat proxy through the shared `read_markdown` (the proxy sometimes
+  returns 403; the error is cached for 30 s and the original message stays). The fields are read from the line
+  layout:
+  - Title `# [Brand](/brand) Product name`; without it there is no card.
+  - Rating: first line after the title; reviews `**N** Değerlendirme`; seller: first `Satıcı:
+    [name](/magaza/…)`.
+  - Price: first line consisting only of an amount, from the title to "Ek hizmet ister misin?" / "Sepete
+    ekle". A higher amount right below it is the old price (the following "3.920 TL" is the saving).
+  - Delivery: the "…kargoda" line after "Teslimat Seçenekleri" ("Bugün kargoda", "Tahmini … günü kargoda");
+    the countdown line is skipped. "300 TL üzeri kargo bedava" is conditional and does not count as free.
+  - Details: selected variants ("SSD Kapasitesi: 512 GB", without text in parentheses) and the "Ürün
+    Bilgileri" pairs; "Yok" and long values are skipped, at most 6.
+  - Image: first `productimages.hepsiburada.net/s/N/{size}/ID.jpg` of the gallery with the size set to `1500`.
+- Color `#FF6000`, "Hepsiburada'da aç" button. Return period and stock are not read.
 
-## Değiştirirken
+## When changing
 
-Seçiciler datacat'in Markdown çıktısına bağlıdır. Yeni kural önce gerçek bir sayfanın datacat çıktısında
-denenip testteki `SAMPLE` güncellenir. Kısa paylaşım linkleri desteklenmez (örnek yok).
+The selectors depend on datacat's Markdown. Try a new rule on datacat's output for a real page and update
+`SAMPLE` in the test. Short share links are not supported (no sample).
 
-## Testler
+## Tests
 
-`cargo test --locked hepsiburada` (parser ve sayfa okuma). Ağ testi yoktur.
+`cargo test --locked hepsiburada`. There is no network test.

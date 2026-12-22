@@ -1,58 +1,54 @@
-# Yapılandırma
+# Configuration
 
-Botgek iki katmanlı yapılandırma kullanır:
+Botgek has two layers of configuration:
 
-- **Ortam değişkenleri (`.env`)**: tokenlar, portlar ve gizli değerler.
-- **`settings.json`**: panelden yönetilen modüller, rol filtreleri, AI personası ve motor ayarları.
+- **Environment variables (`.env`)**: tokens, ports and secrets.
+- **`settings.json`**: modules, role filters, AI persona and engine settings, managed in the panel.
 
-Gerçek `.env` dosyasını ve gizli değerleri asla Git'e eklemeyin. Depodaki `.env.example` yalnızca
-şablondur.
+Never add a real `.env` file or secrets to Git. `.env.example` in the repository is only a template.
 
-## Ortam değişkenleri
+## Environment variables
 
-| Değişken | Varsayılan | Açıklama |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `DISCORD_TOKEN` | — (**zorunlu**) | Discord bot tokenı. |
-| `ADMIN_TOKEN` | boş | Yönetim paneli sırrı. **32–512 karakter**, başında/sonunda boşluk olmadan. Boşsa panel açılmaz; bot çalışır. |
-| `MCP_TOKEN` | boş | `/mcp` MCP sunucusu için Bearer token. **32–512 karakter**, `ADMIN_TOKEN`'dan farklı olmalı. Boş veya geçersizse endpoint kapalıdır (503); panel ve bot çalışır. |
-| `WEB_PORT` | `3000` | Panel HTTP portu. Geçersiz değer uyarıyla `3000`'e döner. |
-| `WEB_BIND` | `127.0.0.1` | Panelin bağlanacağı adres. Docker'da container içinde `0.0.0.0` kullanılır, port host tarafında yalnızca loopback'e yayınlanır. |
-| `WEB_TRUSTED_PROXIES` | tanımsız | Virgülle ayrılmış ters proxy adresleri (ör. Docker'da `172.17.0.1`). Tanımlıysa giriş deneme sınırı `X-Forwarded-For`'u yalnızca bu adreslerden gelen bağlantılarda kullanır. Tanımsızken her yerel/özel bağlantının başlığına güvenilir; panel yerel ağa açıksa ağdaki bir istemci başlığı sahteleyip sınırı aşabilir. |
-| `WEB_SECURE_COOKIE` | `false` | HTTPS ters proxy arkasında `true` yapın; oturum çerezine `Secure` ekler. |
-| `GROQ_API_KEY` | boş | Metin sohbeti ve web araması (Groq). `GEMINI_API_KEY` ile birlikte boşsa AI kapalıdır; dolu her değer gerçek anahtar sayılır (yer tutucu metin 401 üretir). |
-| `GEMINI_API_KEY` | boş | Görsel okuma ve Groq hata verdiğinde yedek (Gemini). Tek başına da AI'ı açar, ama web araması olmaz. |
-| `DELETE_ORIGINAL` | `true` | Başarılı dönüşümden sonra orijinal mesajı siler; eki veya çıkartması olan mesaj silinmez. **Manage Messages** yetkisi gerekir. Bot genelinde üst anahtardır: `false` ise hiçbir yerde silinmez; `true` ise paneldeki `engine.delete_original` sunucu ya da kanal bazında silmeyi kapatabilir. |
-| `FXTUMBLR_DOMAIN` | `tpmblr.com` | fxtumblr uyumlu Tumblr render hizmeti. Boş bırakılırsa public OG fallback kullanılır. |
-| `MINIFLUX_UTC_OFFSET` | `+03:00` | Miniflux hesabının saat dilimi (`+03:00`, `-05:30`, `3`). Paylaşım sayfasındaki zaman damgası saat dilimsiz geldiği için kart tarihi bu ofsetle UTC'ye çevrilir. Geçersiz değer uyarıyla varsayılana döner. |
-| `INSTAGRAM_SESSIONID` | boş | Instagram oturum çerezi. Reels videolarının kart içinde oynaması için gerekir; gizlidir, `settings.json`'a ve panele yazılmaz. |
-| `DEV_GUILD_ID` | yok | Tanımlıysa slash komutları global yerine yalnızca bu sunucuya kaydedilir ve anında görünür. Global kayda dokunmaz; user install/DM bağlamları sunucu komutlarında yoktur. Yalnızca geliştirme botunda kullanın. |
-| `OWNER_ID` | yok | Bot sahibinin Discord kullanıcı kimliği. Bu kullanıcı Apps → Yenile ile her kartı yenileyebilir; diğerleri yalnızca kendi paylaştığı kartı. Instagram çerezi reddedilince ya da AI anahtarı/modeli geçersizken bu kullanıcıya DM gider (aynı uyarı 6 saatte bir). |
-| `REDDIT_CLIENT_ID` | gömülü public kimlik | Reddit `installed_client` OAuth kimliği. Sır değildir; normalde değiştirmek gerekmez. |
-| `BOTGEK_DB_PATH` | `botgek.db` | Kart kayıtları için SQLite dosyası. Docker'da `/app/data/botgek.db`. |
-| `BOTGEK_SETTINGS_PATH` | türetilir | Ayar dosyası. Boşsa `BOTGEK_DB_PATH` bir dizin içeriyorsa o dizindeki `settings.json`, aksi hâlde çalışma dizinindeki `settings.json` kullanılır. |
-| `BOTGEK_SETTINGS_SEED` | boş | Yalnızca hedef ayar dosyası yoksa bir kez okunan ilk içe aktarma kaynağı. |
-| `RUST_LOG` | `botgek=info,serenity=warn` | Log filtresi. Ayrıntılı gecikme logları için `botgek=debug,serenity=warn`. |
-| `BOTGEK_DATA_VOLUME` | `botgek_botgek-data` | Yalnızca Docker Compose: kullanılacak kalıcı volume adı. |
-| `BOTGEK_VERSION` / `BOTGEK_SHA` | boş | Kaynak imaj derlemesinde sürüm künyesini gömmek için build argümanları. |
-
-> Proxy motoru kaldırıldı: eski `TIKTOK_DOMAIN`, `BLUESKY_DOMAIN` ve `SPOTIFY_DOMAIN` değişkenleri artık
-> okunmaz; `settings.json`'daki eski `modes`, `domains` ve `fallback_to_proxy` alanları yok sayılır.
+| `DISCORD_TOKEN` | — (**required**) | Discord bot token. |
+| `ADMIN_TOKEN` | empty | Admin panel secret. **32–512 characters** without leading/trailing whitespace. If empty the panel stays closed; the bot runs. |
+| `MCP_TOKEN` | empty | Bearer token of the `/mcp` MCP server. **32–512 characters**, different from `ADMIN_TOKEN`. If empty or invalid the endpoint is closed (503); panel and bot run. |
+| `WEB_PORT` | `3000` | HTTP port of the panel. An invalid value falls back to `3000` with a warning. |
+| `WEB_BIND` | `127.0.0.1` | Address the panel binds to. In Docker it is `0.0.0.0` inside the container and the port is published only on the host's loopback. |
+| `WEB_TRUSTED_PROXIES` | unset | Comma-separated reverse proxy addresses (e.g. `172.17.0.1` in Docker). If set, the login limit uses `X-Forwarded-For` only on connections from these addresses. If unset, the header of any local/private connection is trusted; a client on the local network could then forge it to bypass the limit. |
+| `WEB_SECURE_COOKIE` | `false` | Set to `true` behind an HTTPS reverse proxy; adds `Secure` to the session cookie. |
+| `GROQ_API_KEY` | empty | Text chat and web search (Groq). AI is off if this and `GEMINI_API_KEY` are both empty; any other value counts as a real key (placeholder text causes a 401). |
+| `GEMINI_API_KEY` | empty | Image reading, and fallback when Groq fails (Gemini). Enables AI on its own too, but without web search. |
+| `DELETE_ORIGINAL` | `true` | Deletes the original message after a successful conversion; a message with an attachment or sticker is never deleted. Needs **Manage Messages**. This is the bot-wide master switch: with `false` nothing is deleted anywhere; with `true` the panel's `engine.delete_original` can turn deletion off per server or channel. |
+| `FXTUMBLR_DOMAIN` | `tpmblr.com` | fxtumblr-compatible Tumblr render service. If empty the public OG fallback is used. |
+| `MINIFLUX_UTC_OFFSET` | `+03:00` | Timezone of the Miniflux account (`+03:00`, `-05:30`, `3`). The share page's timestamp has no timezone, so the card date is converted to UTC with this offset. An invalid value falls back to the default with a warning. |
+| `INSTAGRAM_SESSIONID` | empty | Instagram session cookie. Needed for Reels videos to play on the card. A secret: never written to `settings.json` or the panel. |
+| `DEV_GUILD_ID` | unset | If set, slash commands are registered only in this server instead of globally and appear at once. The global registration is untouched; server commands have no user install/DM contexts. Use it only for a development bot. |
+| `OWNER_ID` | unset | Discord user id of the bot owner. This user can refresh any card with Apps → Yenile; others only the cards they shared. Gets a DM when the Instagram cookie is rejected or the AI key/model is invalid (the same notice once per 6 hours). |
+| `REDDIT_CLIENT_ID` | embedded public id | Reddit `installed_client` OAuth id. Not a secret; normally no need to change it. |
+| `BOTGEK_DB_PATH` | `botgek.db` | SQLite file for the card records. In Docker `/app/data/botgek.db`. |
+| `BOTGEK_SETTINGS_PATH` | derived | Settings file. If empty: `settings.json` in the directory of `BOTGEK_DB_PATH` if that has one, otherwise in the working directory. |
+| `BOTGEK_SETTINGS_SEED` | empty | First import source, read once and only if the target settings file does not exist. |
+| `RUST_LOG` | `botgek=info,serenity=warn` | Log filter. `botgek=debug,serenity=warn` for detailed latency logs. |
+| `BOTGEK_DATA_VOLUME` | `botgek_botgek-data` | Docker Compose only: name of the persistent volume. |
+| `BOTGEK_VERSION` / `BOTGEK_SHA` | empty | Build arguments that embed the version details in a source image build. |
 
 ### Discord Developer Portal
 
-- **Bot → Privileged Gateway Intents → Message Content Intent** açık olmalıdır.
-- Gerekli izinler: **Send Messages**, **Send Messages in Threads**, **Embed Links**, **Attach Files**,
-  **Read Message History**, **Add Reactions**.
-- Orijinal mesaj silinecekse **Manage Messages**; kullanıcı adına gönderim (impersonation) kullanılacaksa
-  **Manage Webhooks**.
-- Slash ve mesaj komutları için davet bağlantısında `applications.commands` kapsamı bulunmalıdır.
+- **Bot → Privileged Gateway Intents → Message Content Intent** must be enabled.
+- Required permissions: **Send Messages**, **Send Messages in Threads**, **Embed Links**, **Attach Files**,
+  **Read Message History**.
+- **Manage Messages** to delete original messages; **Manage Webhooks** to send under the user's name
+  (impersonation).
+- Slash and message commands need the `applications.commands` scope in the invite link.
 
-## Ayar dosyası (`settings.json`)
+## Settings file (`settings.json`)
 
-Depodaki `settings.json` ilk açılışta tohum olarak kullanılabilir. Panel kayıtları aynı dizinde geçici
-dosya, flush ve atomik replacement ile yazılır.
+The `settings.json` in the repository can serve as the seed on first start. The panel saves through a
+temporary file in the same directory, a flush and an atomic replacement.
 
-### Şema (sürüm 3)
+### Schema (version 3)
 
 ```jsonc
 {
@@ -62,7 +58,7 @@ dosya, flush ve atomik replacement ile yazılır.
     "twitter": { "mode": "disabled", "roles": [] }
   },
   "ai": {
-    "model": "google/gemma-4-31b-it:free",
+    "model": "openai/gpt-oss-120b",
     "system_prompt": "…"
   },
   "engine": {
@@ -81,88 +77,74 @@ dosya, flush ve atomik replacement ile yazılır.
     "emojis": { "verified": "<:verified:…>", "…": "…" }
   },
   "guilds": {
-    "<sunucu-id>": {
+    "<server-id>": {
       "modules": { /* … */ },
       "role_filters": { /* … */ },
       "ai": { /* … */ },
       "engine": { /* … */ },
       "channels": {
-        "<kanal-id>": { "modules": { /* … */ } }
+        "<channel-id>": { "modules": { /* … */ } }
       }
     }
   }
 }
 ```
 
-### Kapsam çözümleme
+### Scope resolution
 
-1. **Global** varsayılan her zaman geçerlidir.
-2. **Sunucu** kaydı yalnızca kullanıcının o sunucuda bilerek değiştirdiği bölümleri saklar. Kayıt
-   `sparse`'tır: `modules`, `role_filters`, `ai` ve `engine` bölümlerinden yalnızca dolu olanlar geneli
-   ezer.
-3. **Kanal** kaydı aynı bölümleri kanal düzeyinde ezer ve yalnızca o kanalda geçerlidir.
-4. **Thread** yalnızca parent kanalın ayarını miras alır. Kategori kapsamı yoktur.
+1. The **global** default always applies.
+2. A **server** record is sparse: it stores only the sections (`modules`, `role_filters`, `ai`, `engine`)
+   changed on purpose in that server, and only those override global.
+3. A **channel** record overrides the same sections for that channel only.
+4. A **thread** inherits only its parent channel's settings. There is no category scope.
 
-Granülarite **bölüm** düzeyindedir: bir bölüm override edildiğinde içindeki tüm anahtarlar sabitlenir,
-alan düzeyinde kısmi miras yoktur. Bu nedenle override bloğu daima tam yazılır; eksik alt anahtarlar
-genelin o anki değeriyle değil kod varsayılanıyla doldurulur.
+The granularity is the **section**: overriding a section pins all of its keys, without partial inheritance per
+field. An override block is therefore always written in full; missing subkeys get the code default, not the
+current global value.
 
-Kanal kapsamları paneldeki kimliği doğrulanmış Discord kanal listesinden seçilir; elle kanal kimliği
-yazmak gerekmez.
+### Important fields
 
-### Önemli alanlar
-
-| Alan | Değerler / sınır | Davranış |
+| Field | Values / limit | Behavior |
 | --- | --- | --- |
-| `modules.*` | `true` / `false` | Platform ve AI sohbeti modülleri. |
-| `role_filters.*.mode` | `disabled`, `blacklist`, `allowlist` | Boş `allowlist` kimseye erişim vermez. Rol sorgusu başarısız olursa etkin filtre reddeder. |
-| `role_filters.*.roles` | En fazla 200 Discord rol kimliği | Geçersiz kimlikler ayıklanır. |
-| `engine.max_video_mb` | `1..=100` (varsayılan 100) | Kart için video boyutu sınırı. Sunucunun Discord sınırını (varsayılan 20, boost 2. seviye 50, 3. seviye 100 MiB) aşamaz. |
-| `engine.sensitive_mode` | `hide_always`, `allow_in_nsfw` | Kaynak spoiler'ı ve elle işaretlenen içerik her durumda gizli kalır. |
-| `engine.auto_translate` | `true` / `false` | X gönderilerini X'in kendi çevirisiyle hedef dile çevirir. |
-| `engine.translation_target` | `tr`, `en`, `de` veya BCP-47 kodu | Otomatik çeviri hedef dili. |
-| `engine.emojis.*` | `<:ad:id>` biçimi | Alan boş bırakılırsa Unicode varsayılan kullanılır; özel emoji seti olmayan kurulumlar da kart üretebilir. |
-| `ai.model` | En fazla 128 karakter | Groq model adı (varsayılan `openai/gpt-oss-120b`). Eski OpenRouter adları (`…:free`, `openrouter/free`) varsayılana döner. Gemini modeli sabittir. |
-| `ai.system_prompt` | En fazla 4.000 karakter | AI personası. |
-| `engine.impersonate_user` | `true` / `false` | Kartı, paylaşan kullanıcının adı ve avatarıyla webhook üzerinden gönderir. **Manage Webhooks** gerekir. |
+| `modules.*` | `true` / `false` | Platform and AI chat modules. |
+| `role_filters.*.mode` | `disabled`, `blacklist`, `allowlist` | An empty `allowlist` grants nobody access. If the role lookup fails, an active filter denies. |
+| `role_filters.*.roles` | at most 200 Discord role ids | Invalid ids are dropped. |
+| `engine.max_video_mb` | `1..=100` (default 100) | Video size limit for a card. Cannot exceed the server's Discord limit (default 20, boost level 2: 50, level 3: 100 MiB). |
+| `engine.sensitive_mode` | `hide_always`, `allow_in_nsfw` | Source spoilers and content marked by hand always stay hidden. |
+| `engine.auto_translate` | `true` / `false` | Translates X posts into the target language with X's own translation. |
+| `engine.translation_target` | `tr`, `en`, `de` or a BCP-47 code | Target language. |
+| `engine.emojis.*` | `<:name:id>` | An empty field uses the Unicode default. |
+| `engine.impersonate_user` | `true` / `false` | Sends the card through a webhook with the sharer's name and avatar. Needs **Manage Webhooks**. |
+| `ai.model` | at most 128 characters | Groq model (default `openai/gpt-oss-120b`). Old OpenRouter names (`…:free`, `openrouter/free`) map to the default. The Gemini model is fixed. |
+| `ai.system_prompt` | at most 4,000 characters | AI persona. |
 
-### Bozuk dosya ve göç
+### Broken files and migration
 
-- Bozuk ayar dosyası **varsayılan erişim politikasıyla başlatılmaz**. Dosyayı düzeltmeniz veya sağlam
-  yedeği geri koymanız gerekir.
-- Şema 2'den eski dosyalar (`schema_version` alanı olmayan `{}` dahil) ve eski tek `role_filter` alanı artık
-  okunmaz: açılış durur, dosya olduğu gibi kalır. Önceki bir sürümle açıp kaydederek yükseltin.
-- Sürüm 2 dosyası olduğu gibi okunur ve sürüm 3 olarak kaydedilir; sabitlenen bölümler korunur.
+- A broken settings file **never starts the bot with the default access policy**. Fix the file or restore a
+  good backup.
+- Files older than schema 2 (including `{}` without `schema_version`) and the old single `role_filter` field are
+  no longer read: startup stops and the file stays as it is. Upgrade by opening and saving it with an earlier
+  version.
+- A version 2 file is read as is and saved as version 3; pinned sections are kept.
+- Removed keys (`modes`, `domains`, `fallback_to_proxy`, `twitter_source`, `max_images`) are ignored.
 
-## Yönetim paneli güvenliği
+## Admin panel security
 
-- `ADMIN_TOKEN` 32–512 karakter, yüksek entropili bir sır olmalıdır. Üretmek için:
-  `openssl rand -hex 32`.
-- Token yalnızca giriş isteğinde gönderilir; `localStorage`/`sessionStorage`'a yazılmaz ve API
-  yanıtlarında/loglarda görünmez.
-- Oturum **8 saat** sürer; rastgele 64 karakterlik kimlik, `HttpOnly`, `SameSite=Strict` çerez kullanılır.
-  Bot yeniden başlatıldığında tüm oturumlar iptal edilir.
-- Durum değiştiren istekler `X-Botgek-Request: 1` başlığı ister; CORS açılmamıştır.
-- İstemci adresi başına 60 saniyede 20 başarısız girişten sonra giriş reddedilir; izlenen adres tablosu
-  1.024 girdiyle sınırlıdır. Eşzamanlı oturum sayısı 64'tür.
-- Tokenı döndürmek için `.env` değerini değiştirip botu yeniden başlatın.
+- `ADMIN_TOKEN` must be a high-entropy secret of 32–512 characters: `openssl rand -hex 32`.
+- The token is sent only with the login request; it is never written to `localStorage`/`sessionStorage` and does
+  not appear in API responses or logs.
+- A session lasts **8 hours** (random id, `HttpOnly`, `SameSite=Strict` cookie). A restart ends all sessions.
+- To rotate the token change `.env` and restart the bot.
+- The application does not terminate TLS. For remote access use an **HTTPS reverse proxy** or an SSH tunnel and
+  set `WEB_SECURE_COOKIE=true`; do not expose the HTTP port to the internet.
 
-Aynı adreste `/mcp` yolunda bir MCP endpoint'i de yayınlanır. Ayrı `MCP_TOKEN` ile korunur; token
-tanımsız/geçersizse kapalıdır ve paneli etkilemez. Kurulum, araçlar ve sınırlar: [MCP.md](MCP.md).
+The same address publishes an MCP endpoint at `/mcp`, protected by its own `MCP_TOKEN`: [MCP.md](MCP.md). The
+login limit and other details are in [modules/web.md](modules/web.md).
 
-Uygulama TLS sonlandırmaz. Uzak erişimde **HTTPS ters proxy** veya SSH tüneli kullanın ve
-`WEB_SECURE_COOKIE=true` ayarlayın; botun HTTP portunu doğrudan internete açmayın.
+## Persistence and backups
 
-## Kalıcılık ve yedekleme
-
-- `settings.json` atomik yazılır; WebUI kayıtları seri işlenir ve disk işlemi async worker'ı bloklamaz.
-- Atomik replacement için tek dosya bind-mount'u yerine **dizin veya volume** kullanın.
-- Kart–paylaşan kaydı SQLite'ta, WAL modunda tutulur; işlemler sınırlı blocking worker üzerinden
-  yürür. Kayıtlar 200.000 girdiyle sınırlıdır ve budanır.
-- SQLite açılamazsa bellek içi fallback loglanır ve readiness başarısız olur; bunu kalıcı çalışma
-  saymayın.
-- Ayar yedeği için bkz. [OPERATIONS.md](OPERATIONS.md#yedekleme-ve-geri-yükleme).
-- Docker'da dosya volume içindedir:
-  `docker compose exec botgek cat /app/data/settings.json > settings.json.bak`.
-
-Güncelleme, volume göçü ve yedekten geri dönme adımları: [OPERATIONS.md](OPERATIONS.md).
+- Use a **directory or volume** instead of a single-file bind mount, because `settings.json` is replaced
+  atomically.
+- Card–sharer records are kept in SQLite (WAL), limited to 200,000 entries. If SQLite cannot be opened the bot
+  does not start.
+- Backup, updates and volume migration: [OPERATIONS.md](OPERATIONS.md#backup-and-restore).

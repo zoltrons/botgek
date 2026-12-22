@@ -1,52 +1,51 @@
 # Instagram
 
-## Görev
+## Purpose
 
-Instagram gönderi, reel ve IGTV bağlantılarından yazar, açıklama, sayılar ve medyayı çıkarır. Oturum çerezi
-tanımlıysa video ve çoklu görseller de alınır.
+Extracts author, caption, counts and media from Instagram post, reel and IGTV links. With a session cookie
+also the video and all carousel images.
 
-## Dosyalar
+## Files
 
 `builtin/instagram.rs`.
 
-## Girdi ve çıktı
+## Input and output
 
 `instagram::fetch(client, &ParsedPost, sessionid: Option<&str>) -> Result<BuiltinPost, String>`.
 
-## Nasıl çalışır
+## How it works
 
-Üç uç **paralel** istenir (`tokio::join!`), toplam gecikme tek isteğin gecikmesi kadardır:
+Three endpoints are requested in **parallel** (`tokio::join!`), so the total latency is that of one request:
 
-| Uç | Verdiği |
+| Endpoint | Supplies |
 | --- | --- |
-| Embed sayfası `/{p\|reel\|tv}/{kod}/embed/captioned/` | Kullanıcı adı, doğrulama, avatar, açıklama, beğeni ve yorum sayısı. Tarayıcı olmayan User-Agent'a sunucu tarafında verilir. |
-| Gönderi sayfası `/{tür}/{kod}/` | `og:title` (görünen ad), `og:url` (kullanıcı adı), `og:description` (sayılar, tarih), `og:image`. OG çözümleyici `opengraph.rs`. |
-| Oturumlu uygulama API'si `/api/v1/media/{pk}/info/` | Yalnızca `INSTAGRAM_SESSIONID` varsa: video mp4 ve carousel görselleri. |
+| Embed page `/{p\|reel\|tv}/{code}/embed/captioned/` | Username, verified mark, avatar, caption, like and comment counts. Rendered on the server for a non-browser User-Agent. |
+| Post page `/{kind}/{code}/` | `og:title` (display name), `og:url` (username), `og:description` (counts, date), `og:image`. |
+| App API with session `/api/v1/media/{pk}/info/` | Only with `INSTAGRAM_SESSIONID`: video mp4 and carousel images. |
 
-- Kısa kod, `shortcode_to_pk` ile sayısal kimliğe çevrilir (base64 benzeri alfabe).
-- Oturumlu istek iki tabana sırayla denenir (`SESSION_API_BASES`), toplam 8 sn, yanıt 1 MiB ile sınırlı.
-  Son çalışan (taban, çerez biçimi) birleşimi önce denenir. Çerez her yerde reddedilirse (401/403,
-  giriş sayfası, `login_required`) oturum yolu 10 dk atlanır ve `warn` loglanır. 404 ya da medyasız
-  yanıt o tabanın diğer çerez biçimini atlatır, sıradaki taban denenir; 5xx ve 429 geçici sayılır.
-  Hiçbiri geri çekilmeyi tetiklemez. Eşleme `classify_session_response` içinde ve tablo testlidir.
-- Üç kaynak da yararsızsa (ör. giriş duvarı) hata döner. OG verisi yalnızca görsel ya da açıklama taşıyorsa
-  yararlı sayılır (`graph_is_useful`).
-- Çerez `%3A` ile kodlanmış olabilir, ham ve çözülmüş biçim sırayla denenir.
-- Oturum yoksa videoda yalnızca kapak karesi gösterilir ve bağlantıya `Reel` ya da `Video` etiketi eşlik
-  eder, çünkü Instagram mp4'ü sayfa kaynağına koymaz.
+- `shortcode_to_pk` converts the shortcode to the numeric id (base64-like alphabet).
+- The session request tries two bases in order (`SESSION_API_BASES`), at most 8 s in total, response limited
+  to 1 MiB. The cookie may be encoded with `%3A`: raw and decoded forms are tried, the last working
+  combination (base, form) first. If the cookie is rejected everywhere (401/403, login page, `login_required`)
+  the session path is skipped for 10 min and the owner gets a DM. A 404 or a response without media skips the
+  base's other cookie form; 5xx and 429 count as temporary. Neither triggers the backoff. The mapping is in
+  `classify_session_response` and table-tested.
+- If all sources are useless (e.g. a login wall) an error is returned. OG data counts as useful only with an
+  image or description (`graph_is_useful`).
+- Without a session a video shows only its cover frame and the link gets a `Reel` or `Video` label, because
+  Instagram does not put the mp4 into the page source.
 
-## Değişmezler
+## Invariants
 
-- `INSTAGRAM_SESSIONID` yalnızca `.env`'den okunur. `settings.json`, panel, MCP ve loglara girmez.
-- Oturum çerezi olmadan çalışma yolu bozulmamalı. Oturum verisi yalnızca zenginleştirir.
-- Üç kaynağın birleşimi `build_post` içinde yapılır. Bir kaynağın eksik olması diğerlerini engellemez.
+- `INSTAGRAM_SESSIONID` is read only from `.env` and never reaches `settings.json`, panel, MCP or logs.
+- The path without a cookie must keep working; session data only enriches.
+- `build_post` merges the three sources; a missing one does not block the others.
 
-## Değiştirirken
+## When changing
 
-- Embed HTML ayrıştırması kırılgandır: `parse_embed` ve regex'leri gerçek HTML örnekleriyle test edin.
-- Yeni bir Instagram URL türü için önce `parser.rs`, sonra `PostKind::from_path`.
+- Parsing the embed HTML is fragile: test `parse_embed` and its regexes with real HTML samples.
+- A new URL kind needs `parser.rs` first, then `PostKind::from_path`.
 
-## Testler
+## Tests
 
-`cargo test --locked instagram`. Oturumlu canlı test özel çerez ister ve `#[ignore]` işaretlidir
-(`live_` önekli, bkz. [DEVELOPMENT.md](../../DEVELOPMENT.md)).
+`cargo test --locked instagram`. The live session test needs a private cookie and is `#[ignore]`.

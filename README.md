@@ -1,111 +1,118 @@
 # Botgek
 
 [![CI](https://github.com/zoltrons/botgek/actions/workflows/build-release.yml/badge.svg)](https://github.com/zoltrons/botgek/actions/workflows/build-release.yml)
-[![Bağımlılık denetimi](https://github.com/zoltrons/botgek/actions/workflows/quality.yml/badge.svg)](https://github.com/zoltrons/botgek/actions/workflows/quality.yml)
-[![Lisans: MIT](https://img.shields.io/badge/lisans-MIT-blue.svg)](LICENSE)
+[![Dependency audit](https://github.com/zoltrons/botgek/actions/workflows/quality.yml/badge.svg)](https://github.com/zoltrons/botgek/actions/workflows/quality.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Discord'da paylaşılan sosyal medya bağlantılarını Components V2 kartlarına çeviren, kendi sunucunuzda
-çalıştırdığınız bir bot. Rust ile yazıldı.
+A self-hosted bot that turns social media links shared in Discord into Components V2 cards. Written in Rust.
 
-## Desteklenen platformlar
+The code, docs and admin panel are in English. What the bot shows in Discord (cards, command names, replies) is
+in Turkish.
 
-| Platform | Bağlantı türü |
+## Supported platforms
+
+| Platform | Links |
 | --- | --- |
-| X (Twitter) | Gönderi, alıntı, medya |
-| Instagram | Gönderi, Reels |
-| Reddit | Gönderi, video |
-| Bluesky | Gönderi |
-| TikTok | Video, fotoğraf |
-| Spotify | Parça, albüm, çalma listesi, sanatçı |
-| Twitch | Klip |
-| Kick | Klip |
-| Xbox | Oyun klibi |
-| Pixiv | Çizim |
-| ArtStation | Eser: tüm görseller doğrudan bağlantıyla |
-| Tumblr | Gönderi |
-| Facebook | Gönderi, video, reel |
-| YouTube | Shorts, topluluk gönderisi |
-| Letterboxd | Film, inceleme, profil |
-| Miniflux | Paylaşım bağlantısı (`miniflux.*` alt alan adı), "Devamını oku" ile genişleyen makale |
-| Amazon | Ürün bağlantısı (`amazon.com.tr`, `amzn.eu`): fiyat, puan, künye kartı |
-| Trendyol | Ürün bağlantısı (`trendyol.com/…-p-{id}`): Amazon ile aynı ürün kartı |
-| Hepsiburada | Ürün bağlantısı (`hepsiburada.com/…-p-{SKU}`, `-pm-`): Amazon ile aynı ürün kartı |
-| Steam | Oyun bağlantısı (mağaza, topluluk, SteamDB `/app/{id}`) ve `/steam` araması: fiyat, indirim, SteamDB geçmişinden son indirim, indirim sıklığı ve en düşük fiyat; haber ve topluluk duyurusu kartı; `/steamtop` en çok oynanan 10 oyun, `/steamoyuncu` bir oyunun anlık ve zirve oyuncu sayıları |
+| X (Twitter) | Posts, quotes, media |
+| Instagram | Posts, Reels |
+| Reddit | Posts, videos, comments |
+| Bluesky | Posts |
+| TikTok | Videos, photos |
+| Spotify | Tracks, albums, playlists, artists, podcasts |
+| Twitch | Clips |
+| Kick | Clips |
+| Xbox | Game clips |
+| Pixiv | Artworks |
+| ArtStation | Artworks with all images |
+| Tumblr | Posts |
+| Facebook | Posts, videos, reels |
+| YouTube | Shorts, community posts |
+| Letterboxd | Films, reviews, profiles |
+| Miniflux | Share links; long articles open with a "Devamını oku" (read more) button |
+| Amazon | Products (`amazon.com.tr`, `amzn.eu`): price, rating, details |
+| Trendyol | Products (`trendyol.com/…-p-{id}`) |
+| Hepsiburada | Products (`hepsiburada.com/…-p-{SKU}`, `-pm-`) |
+| Steam | Games (store, community, SteamDB `/app/{id}`) with price, discount and price history; news and announcements |
 
-## Özellikler
+## Features
 
-- Bağlantıyı tek bir karta çevirir. Kart üretilemezse orijinal mesaj olduğu gibi kalır.
-- Modüller, rol filtreleri ve çeviri ayarları sunucu ve kanal bazında web panelinden yönetilir.
-- X gönderilerini istenen dile çevirir.
-- Hassas içerik varsayılan olarak spoiler olur.
-- Groq (web aramalı) ve Gemini ile çalışan isteğe bağlı bir AI sohbeti vardır.
-- Geliştirme ve hata ayıklama için `/mcp` adresinde bir [MCP sunucusu](docs/MCP.md) sunar.
+- Turns a link into a single card. If no card can be made, the original message stays as it is.
+- Modules, role filters and translation are managed per server and channel in a web panel.
+- Translates X posts into the language you choose.
+- Sensitive content is a spoiler by default.
+- Optional AI chat with Groq (with web search) and Gemini.
+- An [MCP server](docs/MCP.md) at `/mcp` for development and debugging.
 
-## Kurulum
+## Installation
 
-Hazır imaj GitHub Container Registry'de yayınlanır (`ghcr.io/zoltrons/botgek:latest`, yalnızca
-`linux/arm64`). `docker-compose.yml` bu imajı kullanır:
+A ready-made image is published in the GitHub Container Registry (`ghcr.io/zoltrons/botgek:latest`, only
+`linux/arm64`). `docker-compose.yml` uses it:
 
 ```sh
 git clone https://github.com/zoltrons/botgek.git
 cd botgek
 cp .env.example .env
-# .env içinde DISCORD_TOKEN ve ADMIN_TOKEN doldurun
+# set DISCORD_TOKEN and ADMIN_TOKEN in .env
 docker compose up -d
 ```
 
-Kaynaktan derlemek için `docker compose up -d --build` çalıştırın.
-Docker olmadan `cargo run --locked` yeterlidir (Rust 1.89 veya üstü gerekir).
+To build from source run `docker compose up -d --build`. Without Docker `cargo run --locked` is enough (needs
+Rust 1.89 or newer).
 
-Panel `http://127.0.0.1:3000` adresinde açılır. Token üretmek için `openssl rand -hex 32` kullanabilirsiniz.
+The panel opens at `http://127.0.0.1:3000`. `openssl rand -hex 32` generates a token.
 
-### Discord ayarları
+### Discord setup
 
-1. [Discord Developer Portal](https://discord.com/developers/applications)'da bir uygulama ve bot oluşturun.
-2. Bot sayfasında Message Content Intent'i açın.
-3. Botu şu izinlerle davet edin: Send Messages, Send Messages in Threads, Embed Links, Attach Files, Read Message History, Add Reactions.
-   Orijinal mesajları silecekse Manage Messages, webhook ile gönderecekse Manage Webhooks da ekleyin.
-4. Davet bağlantısında `applications.commands` kapsamı olmalı.
+1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+2. Enable the Message Content Intent on the Bot page.
+3. Invite the bot with these permissions: Send Messages, Send Messages in Threads, Embed Links, Attach Files,
+   Read Message History. Add Manage Messages if it should delete original messages, and Manage Webhooks if it
+   should send through webhooks.
+4. The invite link needs the `applications.commands` scope.
 
-Ortam değişkenleri ve ayrıntılar: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Environment variables and details: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-## Komutlar
+## Commands
 
-| Komut | Ne yapar |
+| Command | What it does |
 | --- | --- |
-| `/dönüştür link:<bağlantı>` | Bağlantıyı dönüştürür. DM'lerde de çalışır. |
-| Mesaja sağ tık, Apps, Dönüştür | O mesajdaki bağlantıyı dönüştürür. |
-| `/gif-yap link:<bağlantı>` | X gönderisindeki videoyu (en çok 10 sn) animasyonlu WebP'ye çevirip yükler. |
-| `/uyum kişi:<@biri>` | İki kişinin uyum kartı. |
-| `/düello rakip:<@biri>` | Taş kağıt makas. |
-| `/sayı-tahmini` | Sayı tahmin oyunu. |
-| `/8top soru:<soru>` | Sihirli 8 top. |
-| `/bomba rakip:<@biri>` | Kablo kesme oyunu. |
-| `/refleks` | Reaksiyon hızı oyunu. |
-| `/fal` | Kahve falı. |
+| `/dönüştür link:<link>` | Converts the link. Works in DMs too. |
+| Right-click a message → Apps → Dönüştür | Converts the link in that message. |
+| `/gif-yap link:<link>` | Converts the video of an X post (up to 10 s) to animated WebP and uploads it. |
+| `/steam oyun:<name>` | Searches Steam and sends the game's card. |
+| `/steamtop`, `/steamoyuncu oyun:<name>` | The 10 most played games; current and peak players of one game. |
+| `/letterboxd takip\|bırak\|liste` | Posts new diary entries of Letterboxd accounts to the channel. |
+| `/kimizledi film:<name>` | Who among the followed accounts watched a film, and their ratings. |
+| `/uyum kişi:<@user>` | Match card of two people. |
+| `/düello rakip:<@user>` | Rock paper scissors. |
+| `/sayı-tahmini` | Number guessing game. |
+| `/8top soru:<question>` | Magic 8 ball. |
+| `/bomba rakip:<@user>` | Wire cutting game. |
+| `/refleks` | Reaction speed game. |
+| `/fal` | Coffee fortune. |
 
-Karta sağ tık → **Apps → Sil** ile kartı paylaşan kişi ya da Manage Messages yetkisi olan biri kartı silebilir.
+Right-clicking a card offers **Apps → Sil** (delete; for the sharer or members with Manage Messages) and
+**Apps → Yenile** (refresh; for the sharer or the bot owner).
 
-## Teşekkürler
+## Documentation
 
-- [FxEmbed](https://github.com/FxEmbed/FxEmbed): X verisi FxTwitter API'sinden gelir.
-- [vxTwitter](https://github.com/dylanpdx/BetterTwitFix): FxTwitter'ın medyayı bozduğu gönderiler için yedek veri kaynağı.
+- [Configuration](docs/CONFIGURATION.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Module docs](docs/modules/README.md)
+- [Operations](docs/OPERATIONS.md)
+- [Development](docs/DEVELOPMENT.md)
+- [MCP server](docs/MCP.md)
 
-## Belgeler
+## Credits
 
-- [Yapılandırma](docs/CONFIGURATION.md)
-- [Mimari](docs/ARCHITECTURE.md)
-- [Modül belgeleri](docs/modules/README.md)
-- [İşletim](docs/OPERATIONS.md)
-- [Geliştirme](docs/DEVELOPMENT.md)
-- [MCP sunucusu](docs/MCP.md)
+- [FxEmbed](https://github.com/FxEmbed/FxEmbed): X data comes from the FxTwitter API.
+- [vxTwitter](https://github.com/dylanpdx/BetterTwitFix): fallback data source and GIF conversion.
 
-## Katkı
+## Contributing
 
-Hata ve öneriler için GitHub Issues'ı kullanın. Pull request göndermeden önce
-[CONTRIBUTING.md](CONTRIBUTING.md) dosyasına bakın. Güvenlik açıklarını issue olarak açmayın,
-[SECURITY.md](SECURITY.md) içindeki yoldan bildirin.
+Use GitHub Issues for bugs and suggestions. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull
+request. Do not report vulnerabilities as issues; follow [SECURITY.md](SECURITY.md).
 
-## Lisans
+## License
 
 [MIT](LICENSE)
