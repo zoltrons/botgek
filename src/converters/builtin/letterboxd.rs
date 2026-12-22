@@ -1136,24 +1136,12 @@ fn badge_icon(badge: &str) -> Option<String> {
 /// Bu yılın günü yılsız yazılır (`13 Kas`), eski kayıtlar yıllı (`9 Ağu 2019`).
 fn short_date_label(date: (u32, u32, u32)) -> String {
     let full = date_label(date);
-    if date.0 == current_year() {
+    if i64::from(date.0) == i64::from(time::OffsetDateTime::now_utc().year()) {
         full.rsplit_once(' ')
             .map_or(full.clone(), |(day_month, _)| day_month.to_string())
     } else {
         full
     }
-}
-
-/// UTC'ye göre bu yıl (Hinnant'ın günden takvime dönüşümü; tarih kütüphanesi gerekmez).
-fn current_year() -> u32 {
-    let days = (crate::utils::unix_secs() / 86_400) as i64 + 719_468;
-    let era = days.div_euclid(146_097);
-    let doe = days - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let month = (5 * doy + 2) / 153;
-    let year = yoe + era * 400 + i64::from(month >= 10);
-    year as u32
 }
 
 /// Bağlantı butonu; ikon verilirse etiketin solunda Letterboxd ikonu durur.
