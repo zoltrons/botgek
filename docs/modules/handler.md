@@ -58,11 +58,19 @@ Cards are deleted with the Apps → Delete message command (`commands::delete_ca
 Allowed: the user who shared the card (from the `store` record) or a member who can manage messages in the
 channel. Threads inherit permissions from their parent; `can_manage_messages` also looks in `guild.threads`.
 
+### Replies and reactions to a card
+
+- `notify_sharer`: a reply to a card notifies nobody, because the card belongs to a webhook or the bot. The bot
+  answers the reply with `-# ↪ <@sharer>`. Not for the sharer's own reply, a silent message, a reply that already
+  mentions them, or with `engine.notify_sharer` off. Replies to this notice do not start the AI chat
+  (`REPLY_NOTICE`).
+- `reaction_add`: the sharer deletes their card with a ❌ reaction (intent `GUILD_MESSAGE_REACTIONS`).
+
 ### `message_update` and `message_delete`
 
 A card knows its source through `source_id` in the `store` record. The logic is in `converters/tracking.rs`:
 
-- If the source is deleted (`message_delete`, `message_delete_bulk`) the card is deleted too.
+- If the source is deleted (`message_delete`, `message_delete_bulk`) its cards are deleted too.
 - For edits only real ones (`edited_timestamp` set and at most 60 s old) of messages from the last hour are handled. Nothing
   happens if the link is unchanged. Otherwise the old card is deleted and a new link is converted through the
   normal queue, with the message fetched through REST. AI chat is not triggered.

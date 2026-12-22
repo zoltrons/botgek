@@ -49,7 +49,7 @@ Slash and message commands: `handler::interaction_create` ─► `commands::hand
 | Health endpoints, HTTP server | `src/web.rs` | web.md | `build_router` | `cargo test web::` |
 | Add an MCP tool | `src/mcp.rs` (`tool_definitions` + dispatch) | MCP.md, mcp.md | `tool_definitions` | `cargo test mcp::` |
 | Metric, counter, latency | `src/telemetry.rs` | telemetry.md | `Metric` | `cargo test telemetry` |
-| Persistent card record (SQLite) | `src/store.rs` | store.md | `remember`, `card_for_source` | `cargo test store::` |
+| Persistent card record (SQLite) | `src/store.rs` | store.md | `remember`, `cards_for_source` | `cargo test store::` |
 | Link preview / SSRF safety | `preview.rs`, `safe_http.rs`, `opengraph.rs` | preview.md | `safe_http` | `cargo test preview` |
 | Version, build, CI, Docker | `build.rs`, `release.sh`, `.github/workflows/`, `Dockerfile` | OPERATIONS.md | | review CI file changes by hand |
 
@@ -90,6 +90,7 @@ file under `mod tests`.
 | --- | --- |
 | `src/commands/mod.rs` | Command definitions/registration, `/convert`, `/help`, Apps → Convert / Refresh / Delete, card buttons. |
 | `src/commands/settings.rs` | `/settings` screen, setup steps and setup message. |
+| `src/commands/explain.rs` | Apps → Why no card. |
 | `src/commands/hooks.rs` | `pre_command`/`post_command`, panic catching, fixed error text. |
 | `src/commands/gif.rs` | `/make-gif`, Apps → Make GIF. |
 | `src/commands/letterboxd.rs` | `/letterboxd` (follow, unfollow, list), `/whowatched`. |

@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use serenity::all::{Context, MessageId, MessageType, MessageUpdateEvent};
+use serenity::all::{ChannelId, Context, MessageId, MessageType, MessageUpdateEvent};
 use tracing::{info, warn};
 
 use super::parser;
@@ -27,16 +27,14 @@ const EDIT_WINDOW: Duration = Duration::from_secs(3600);
 /// would make a second card.
 const EDIT_EVENT_DELAY: i64 = 60;
 
-/// Deletes the card made from a deleted message, if any.
+/// Deletes the cards made from a deleted message, if any.
 pub async fn source_deleted(ctx: &Context, source_id: MessageId) {
     if let Some(mut done) = super::mark(source_id, super::Change::Deleted) {
         let _ = done.changed().await;
     }
-    let Some(card) = crate::store::blocking(move || crate::store::card_for_source(source_id)).await
-    else {
-        return;
-    };
-    delete_card(ctx, &card).await;
+    for card in crate::store::blocking(move || crate::store::cards_for_source(source_id)).await {
+        delete_card(ctx, card.channel_id, card.card_id).await;
+    }
 }
 
 /// For bulk deletion (`message_delete_bulk`) [`source_deleted`] runs for each source.
@@ -49,21 +47,17 @@ pub async fn sources_deleted(ctx: &Context, source_ids: &[MessageId]) {
     }
 }
 
-async fn delete_card(ctx: &Context, card: &crate::store::SourceCard) -> bool {
-    match card
-        .channel_id
-        .delete_message(&ctx.http, card.card_id)
-        .await
-    {
-        Ok(()) => info!(card = %card.card_id, "Source message changed; card deleted"),
+pub(crate) async fn delete_card(ctx: &Context, channel_id: ChannelId, card_id: MessageId) -> bool {
+    match channel_id.delete_message(&ctx.http, card_id).await {
+        Ok(()) => info!(card = %card_id, "Card deleted"),
         // The card is already gone (perhaps through Apps → Sil): the record is cleaned up anyway.
         Err(err) if is_not_found(&err) => {}
         Err(err) => {
-            warn!(card = %card.card_id, "Card could not be deleted: {err:?}");
+            warn!(card = %card_id, "Card could not be deleted: {err:?}");
             return false;
         }
     }
-    crate::converters::builtin::forget_author(card.card_id).await;
+    crate::converters::builtin::forget_author(card_id).await;
     true
 }
 
@@ -79,21 +73,23 @@ pub(crate) fn is_not_found(err: &serenity::Error) -> bool {
 /// What to do about an edited message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditAction {
-    /// The link is unchanged (or absent): a typo fix does not regenerate the card.
+    /// The links are unchanged (or absent): a typo fix does not regenerate the cards.
     Keep,
-    /// The link was removed: the card is deleted.
-    RemoveCard,
-    /// There is a new link: the old card, if any, is deleted and the new link converted.
+    /// The links were removed: the cards are deleted.
+    RemoveCards,
+    /// The links changed: the old cards, if any, are deleted and the message is converted again.
     Convert,
 }
 
-/// Pure core of the decision: the card's link and the message's new link.
-fn edit_action(card_url: Option<&str>, new_url: Option<&str>) -> EditAction {
-    match (card_url, new_url) {
-        (None, None) => EditAction::Keep,
-        (Some(card), Some(new)) if card == new => EditAction::Keep,
-        (Some(_), None) => EditAction::RemoveCard,
-        (_, Some(_)) => EditAction::Convert,
+/// Pure core of the decision: the links with a card and the links now in the message.
+fn edit_action(cards: &[&str], links: &[&str]) -> EditAction {
+    let same = cards.len() == links.len() && cards.iter().all(|card| links.contains(card));
+    if same {
+        EditAction::Keep
+    } else if links.is_empty() {
+        EditAction::RemoveCards
+    } else {
+        EditAction::Convert
     }
 }
 
@@ -119,24 +115,33 @@ pub async fn source_edited(
     {
         return;
     }
+    // Before the wait below: a slow conversion must not make a real edit look old.
+    if !just_edited(edited_at.unix_timestamp()) {
+        return;
+    }
     // The card is not recorded yet: a lookup would find nothing and the edit would produce a second
     // card.
     if let Some(mut done) = super::mark(event.id, super::Change::Edited) {
         let _ = done.changed().await;
     }
-    if too_old(event.id) || !just_edited(edited_at.unix_timestamp()) {
+    if too_old(event.id) {
         return;
     }
 
-    let parsed = parser::parse_message(content);
     let id = event.id;
-    let existing = crate::store::blocking(move || crate::store::card_for_source(id)).await;
-
-    let action = edit_action(
-        existing.as_ref().map(|card| card.source_url.as_str()),
-        parsed.as_ref().map(|parsed| parsed.original_url.as_str()),
-    );
-    if action == EditAction::Keep {
+    let existing = crate::store::blocking(move || crate::store::cards_for_source(id)).await;
+    let cards: Vec<&str> = existing
+        .iter()
+        .map(|card| card.source_url.as_str())
+        .collect();
+    let action_for = |posts: &[parser::ParsedPost]| {
+        let links: Vec<&str> = posts
+            .iter()
+            .map(|post| post.original_url.as_str())
+            .collect();
+        edit_action(&cards, &links)
+    };
+    if action_for(&parser::shared_links(content, &[])) == EditAction::Keep {
         return;
     }
 
@@ -157,15 +162,6 @@ pub async fn source_edited(
     }
     info!(message = %event.id, edited_at = %edited_at, "Source message edited");
 
-    if let Some(card) = &existing
-        && !delete_card(ctx, card).await
-    {
-        return;
-    }
-    if action == EditAction::RemoveCard {
-        return;
-    }
-
     message.guild_id = message.guild_id.or(event.guild_id);
     if message.member.is_none() {
         message.member = event.member.clone().flatten();
@@ -179,7 +175,19 @@ pub async fn source_edited(
         Some(message.author.id),
     )
     .await;
-    super::enqueue_message(ctx, &message, client, config, &message_settings).await;
+    // Again with the server's rules: a link of a switched-off module never had a card.
+    let action = action_for(&super::allowed_links(ctx, &message, &message_settings).await);
+    if action == EditAction::Keep {
+        return;
+    }
+    for card in &existing {
+        if !delete_card(ctx, card.channel_id, card.card_id).await {
+            return;
+        }
+    }
+    if action == EditAction::Convert {
+        super::enqueue_message(ctx, &message, client, config, &message_settings).await;
+    }
 }
 
 fn just_edited(edited_at: i64) -> bool {
@@ -197,13 +205,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn edits_only_touch_the_card_when_the_link_changes() {
-        let (a, b) = (Some("https://x.com/a"), Some("https://x.com/b"));
-        assert_eq!(edit_action(None, None), EditAction::Keep);
-        assert_eq!(edit_action(a, a), EditAction::Keep);
-        assert_eq!(edit_action(a, None), EditAction::RemoveCard);
-        assert_eq!(edit_action(a, b), EditAction::Convert);
-        assert_eq!(edit_action(None, b), EditAction::Convert);
+    fn edits_only_touch_the_cards_when_the_links_change() {
+        let (a, b) = ("https://x.com/a", "https://x.com/b");
+        for (cards, links, action) in [
+            (vec![], vec![], EditAction::Keep),
+            (vec![a], vec![a], EditAction::Keep),
+            (vec![a, b], vec![b, a], EditAction::Keep),
+            (vec![a], vec![], EditAction::RemoveCards),
+            (vec![a], vec![b], EditAction::Convert),
+            (vec![a], vec![a, b], EditAction::Convert),
+            (vec![], vec![b], EditAction::Convert),
+        ] {
+            assert_eq!(edit_action(&cards, &links), action, "{cards:?} {links:?}");
+        }
     }
 
     #[test]

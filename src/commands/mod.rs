@@ -19,6 +19,7 @@
 //! Fun commands are in [`fun`], X video to GIF in [`gif`], Letterboxd following in [`letterboxd`],
 //! Steam search in [`steam`] and the settings screen (`/settings`) in [`settings`].
 
+pub mod explain;
 pub mod fun;
 pub mod gif;
 pub mod hooks;
@@ -61,6 +62,7 @@ pub const REFRESH_COMMAND: &str = "Refresh";
 pub const DELETE_COMMAND: &str = "Delete";
 
 const HELP_COMMAND: &str = "help";
+const IGNORE_COMMAND: &str = "ignore-me";
 
 /// Short usage text shown when there is no link.
 fn usage(lang: Lang) -> &'static str {
@@ -82,14 +84,20 @@ fn help(lang: Lang) -> &'static str {
          X, Instagram, Reddit, TikTok, Bluesky, YouTube, Steam ve diğer sitelerin bağlantılarını karta dönüştürür.\n\
          - Bir kanala bağlantı gönder, kart kendiliğinden gelir. Bağlantıyı `||` arasına alırsan kart gizli olur.\n\
          - `/dönüştür` ya da sağ tık → **Uygulamalar → Dönüştür**: tek bir bağlantıyı dönüştürür.\n\
-         - Kartına sağ tık → **Uygulamalar → Yenile / Sil**: kartı günceller ya da siler.\n\
+         - Bağlantının başına `$` koyarsan ya da onu `<` `>` içine alırsan bot ona dokunmaz.\n\
+         - Kartına ❌ tepkisi ver: kart silinir. Sağ tık → **Uygulamalar → Yenile**: kartı günceller.\n\
+         - Kart gelmedi mi? Mesaja sağ tık → **Uygulamalar → Neden kart yok**\n\
+         - `/beni-yoksay`: bot bağlantılarını kendiliğinden dönüştürmez.\n\
          - `/ayarlar`: modüller, çeviri, roller ve mesaj ayarları (yalnızca yöneticiler).\n\
          -# Kartların, Discord uygulamanın dilinde gelir. Bot bu dili sen bir komut ya da düğme kullanınca öğrenir. Artık biliyor.",
         "## Botgek\n\
          Turns links from X, Instagram, Reddit, TikTok, Bluesky, YouTube, Steam and other sites into cards.\n\
          - Post a link in a channel and the card appears by itself. Put the link between `||` to hide the card.\n\
          - `/convert` or right-click → **Apps → Convert**: converts a single link.\n\
-         - Right-click your card → **Apps → Refresh / Delete**: updates or removes it.\n\
+         - Put `$` before a link, or the link between `<` and `>`, and the bot leaves it alone.\n\
+         - React to your card with ❌ to delete it. Right-click → **Apps → Refresh** updates it.\n\
+         - No card? Right-click the message → **Apps → Why no card**\n\
+         - `/ignore-me`: the bot stops converting your links by itself.\n\
          - `/settings`: modules, translation, roles and message settings (administrators only).\n\
          -# Your cards use the language of your Discord app. The bot learns it when you use a command or button. It knows now.",
     )
@@ -105,6 +113,7 @@ fn all_definitions() -> Vec<CreateCommand> {
         .chain(letterboxd::definitions())
         .chain(steam::definitions())
         .chain(settings::definitions())
+        .chain(explain::definitions())
         .collect()
 }
 
@@ -234,6 +243,13 @@ fn definitions() -> Vec<CreateCommand> {
             .name_localized("tr", "yardım")
             .description("What Botgek does and how to use it.")
             .description_localized("tr", "Botgek ne yapar, nasıl kullanılır?"),
+        everywhere(CreateCommand::new(IGNORE_COMMAND))
+            .name_localized("tr", "beni-yoksay")
+            .description("Stops or resumes automatic cards for your links, in every server.")
+            .description_localized(
+                "tr",
+                "Bağlantılarının kendiliğinden karta dönüşmesini her sunucuda durdurur ya da açar.",
+            ),
     ]
 }
 
@@ -318,6 +334,12 @@ async fn dispatch(
         }
         Interaction::Command(command) if settings::is_settings_command(command) => {
             return settings::handle_command(ctx, command, app_settings).await;
+        }
+        Interaction::Command(command) if explain::is_explain_command(command) => {
+            return explain::handle(ctx, command, app_settings).await;
+        }
+        Interaction::Command(command) if command.data.name == IGNORE_COMMAND => {
+            return toggle_ignored(ctx, command).await;
         }
         Interaction::Command(command) if command.data.name == HELP_COMMAND => {
             return reply_ephemeral(ctx, command, help(Lang::from_locale(&command.locale))).await;
@@ -577,6 +599,27 @@ fn string_option<'a>(data: &'a CommandData, name: &str) -> Option<&'a str> {
         CommandDataOptionValue::String(value) if option.name == name => Some(value.as_str()),
         _ => None,
     })
+}
+
+/// `/ignore-me`: the choice belongs to the user and holds in every server.
+async fn toggle_ignored(ctx: &Context, command: &CommandInteraction) {
+    let lang = Lang::from_locale(&command.locale);
+    let user = command.user.id;
+    let content = match crate::store::blocking(move || crate::store::toggle_ignored(user)).await {
+        Some(true) => lang.pick(
+            "Tamam, bağlantılarına artık kendiliğimden dokunmam. `/dönüştür` yine çalışır. Geri almak için aynı komutu tekrar yaz.",
+            "Done. I will not convert your links by myself anymore. `/convert` still works. Use this command again to undo it.",
+        ),
+        Some(false) => lang.pick(
+            "Tamam, bağlantılarını yeniden karta dönüştürürüm.",
+            "Done. I will turn your links into cards again.",
+        ),
+        None => lang.pick(
+            "Seçimin kaydedilemedi, biraz sonra tekrar dene.",
+            "Your choice could not be saved. Try again in a moment.",
+        ),
+    };
+    reply_ephemeral(ctx, command, content).await;
 }
 
 /// Page button of the Spotify track list and the Miniflux "Devamını oku" button: updates the
@@ -946,7 +989,7 @@ mod tests {
         assert!(CONVERT_MESSAGE_COMMAND.len() <= 32);
 
         let definitions = definitions();
-        assert_eq!(definitions.len(), 5);
+        assert_eq!(definitions.len(), 6);
         assert!(REFRESH_COMMAND.len() <= 32);
         assert!(DELETE_COMMAND.len() <= 32);
     }
@@ -1097,6 +1140,12 @@ mod tests {
                         name.chars()
                             .all(|c| c.is_alphanumeric() || "-_".contains(c))
                     );
+                } else {
+                    // The reference allows mixed case and spaces here, nothing else.
+                    assert!(
+                        name.chars()
+                            .all(|c| c.is_alphanumeric() || "-_ ".contains(c))
+                    );
                 }
             }
             let descriptions = [
@@ -1139,6 +1188,13 @@ mod tests {
             if let Some(tr) = command["name_localizations"]["tr"].as_str() {
                 assert!(seen.insert((kind, format!("{tr:?}"))), "{tr}");
             }
+        }
+    }
+
+    #[test]
+    fn help_fits_into_a_message() {
+        for lang in [Lang::Tr, Lang::En] {
+            assert!(help(lang).chars().count() <= 2000);
         }
     }
 

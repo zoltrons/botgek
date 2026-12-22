@@ -529,8 +529,89 @@ fn candidate_platform_mask(raw: &str) -> u32 {
     mask
 }
 
-/// Checks the message content against all supported platforms.
+/// Checks the message content against all supported platforms. For links the user names explicitly
+/// (commands); shared messages go through [`shared_links`].
 pub fn parse_message(raw_content: &str) -> Option<ParsedPost> {
+    parse_except(raw_content, &[])
+}
+
+/// Links of one message that become cards; more stay as text on the first card.
+pub const MAX_LINKS: usize = 4;
+
+/// The links a user shared for others to see, in card order. The rest of the message is the comment
+/// of the first one. Links of platforms in `skip` stay in that text, and so do links the user
+/// marked as not to be touched ([`mute`]).
+pub fn shared_links(raw_content: &str, skip: &[Platform]) -> Vec<ParsedPost> {
+    let mut text = mute(raw_content);
+    let mut posts: Vec<ParsedPost> = Vec::new();
+    while posts.len() < MAX_LINKS
+        && let Some(mut post) = parse_except(&text, skip)
+    {
+        text = post.user_comment.take().unwrap_or_default();
+        if !posts
+            .iter()
+            .any(|known| known.original_url == post.original_url)
+        {
+            posts.push(post);
+        }
+    }
+    if let Some(first) = posts.first_mut() {
+        first.user_comment = Some(text.replace(MUTED, "://")).filter(|text| !text.is_empty());
+    }
+    posts
+}
+
+/// Stands in for `://` of a muted link, so that no pattern matches it.
+const MUTED: &str = "\u{E000}";
+
+/// Mutes the links a user does not want converted: in code (`` `...` ``), in `<...>` (Discord's
+/// own syntax for "no preview") and after a `$`.
+fn mute(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find(['`', ':']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with('`') {
+            let ticks = rest.len() - rest.trim_start_matches('`').len();
+            let body = &rest[ticks..];
+            // An unclosed run is plain text.
+            let end = closing_ticks(body, ticks).map_or(ticks, |close| 2 * ticks + close);
+            out.push_str(&rest[..end].replace("://", MUTED));
+            rest = &rest[end..];
+        } else if let Some(address) = rest.strip_prefix("://") {
+            let before = out.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            let quiet = before.ends_with('$')
+                || before.ends_with('<')
+                    && address
+                        .find(|c: char| c == '>' || c.is_whitespace())
+                        .is_some_and(|end| address[end..].starts_with('>'));
+            out.push_str(if quiet { MUTED } else { "://" });
+            rest = address;
+        } else {
+            out.push(':');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Start of the next run of exactly `ticks` backticks.
+fn closing_ticks(body: &str, ticks: usize) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = body[from..].find('`') {
+        let start = from + at;
+        let run = body[start..].len() - body[start..].trim_start_matches('`').len();
+        if run == ticks {
+            return Some(start);
+        }
+        from = start + run;
+    }
+    None
+}
+
+fn parse_except(raw_content: &str, skip: &[Platform]) -> Option<ParsedPost> {
     let mask = candidate_platform_mask(raw_content);
     if mask == 0 {
         return None;
@@ -563,6 +644,7 @@ pub fn parse_message(raw_content: &str) -> Option<ParsedPost> {
     for &(bit, parse) in parsers {
         if (mask & bit) != 0
             && let Some(post) = parse(raw_content)
+            && !skip.contains(&post.platform)
         {
             return Some(sanitize_urls(post));
         }
@@ -574,7 +656,7 @@ pub fn parse_message(raw_content: &str) -> Option<ParsedPost> {
 /// Removes the link at `start..end` from the text and returns the rest as the comment.
 ///
 /// `<url>` is Discord's syntax to suppress the preview; it is stripped only as a matching `<` `>`
-/// pair.
+/// pair. A masked link (`[text](url)`) leaves its text.
 fn extract_user_comment_span(
     raw_content: &str,
     mut start: usize,
@@ -584,7 +666,20 @@ fn extract_user_comment_span(
         start -= 1;
         end += 1;
     }
-    let cleaned = format!("{}{}", &raw_content[..start], &raw_content[end..])
+    let mut label = "";
+    if let Some(before) = raw_content[..start].strip_suffix("](")
+        && let Some(open) = before.rfind('[')
+    {
+        // Some link patterns take the closing bracket along with the query.
+        if raw_content[end..].starts_with(')') {
+            end += 1;
+        }
+        if raw_content[..end].ends_with(')') {
+            label = &before[open + 1..];
+            start = open;
+        }
+    }
+    let cleaned = format!("{}{label}{}", &raw_content[..start], &raw_content[end..])
         .trim()
         .to_string();
     (!cleaned.is_empty()).then_some(cleaned)
@@ -1177,6 +1272,87 @@ mod tests {
     use super::*;
 
     /// YouTube videos other than Shorts are not converted: Discord's own player stays.
+    #[test]
+    fn links_the_user_marked_are_left_alone() {
+        let x = "https://x.com/a/status/1";
+        for quiet in [
+            format!("`{x}`"),
+            format!("```\n{x}\n```"),
+            format!("look: <{x}>"),
+            format!("[text](<{x}>)"),
+            format!("${x}"),
+        ] {
+            assert!(shared_links(&quiet, &[]).is_empty(), "{quiet}");
+            assert!(
+                parse_message(&quiet).is_some(),
+                "a command still converts it"
+            );
+        }
+        // An open backtick, a lone `<` or a price are not marks.
+        for loud in [format!("` {x}"), format!("a < {x} >"), format!("5$ {x}")] {
+            assert_eq!(shared_links(&loud, &[]).len(), 1, "{loud}");
+        }
+        let mixed = shared_links(&format!("<{x}> and https://x.com/b/status/2 `x://y`"), &[]);
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].original_url, "https://x.com/b/status/2");
+        assert_eq!(
+            mixed[0].user_comment.as_deref(),
+            Some(format!("<{x}> and  `x://y`").as_str())
+        );
+    }
+
+    #[test]
+    fn every_link_of_a_message_becomes_a_post() {
+        let text = "first https://x.com/a/status/1 ||https://x.com/b/status/2|| \
+                    https://www.reddit.com/r/a/comments/abc/x/ https://x.com/a/status/1";
+        let posts = shared_links(text, &[]);
+        let urls: Vec<&str> = posts.iter().map(|p| p.original_url.as_str()).collect();
+        assert_eq!(
+            urls[..2],
+            ["https://x.com/a/status/1", "https://x.com/b/status/2"]
+        );
+        assert_eq!(posts.len(), 3, "a repeated link gives one card: {urls:?}");
+        assert_eq!(
+            posts.iter().map(|p| p.is_spoiler).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert_eq!(posts[0].user_comment.as_deref(), Some("first"));
+        assert!(posts[1..].iter().all(|p| p.user_comment.is_none()));
+
+        // A link that gets no card stays readable on the card of the other one.
+        let kept = shared_links(text, &[Platform::Reddit]);
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept[0]
+                .user_comment
+                .as_deref()
+                .unwrap()
+                .contains("reddit.com")
+        );
+
+        let many = [1, 2, 3, 4, 5, 6]
+            .map(|n| format!("https://x.com/a/status/{n}"))
+            .join(" ");
+        let posts = shared_links(&many, &[]);
+        assert_eq!(posts.len(), MAX_LINKS);
+        assert!(
+            posts[0]
+                .user_comment
+                .as_deref()
+                .unwrap()
+                .contains("status/6")
+        );
+    }
+
+    #[test]
+    fn a_masked_link_leaves_its_text() {
+        for link in ["https://x.com/a/status/1", "https://x.com/a/status/1?s=20"] {
+            let post = parse_message(&format!("see [this one]({link}) now")).unwrap();
+            assert_eq!(post.user_comment.as_deref(), Some("see this one now"));
+            assert_eq!(post.original_url, "https://x.com/a/status/1");
+        }
+    }
+
     #[test]
     fn youtube_videos_are_left_to_discord() {
         for url in [

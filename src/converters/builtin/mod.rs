@@ -887,10 +887,14 @@ pub async fn is_bot_output(msg: &Message, bot_id: UserId) -> bool {
     (msg.webhook_id.is_none() && bot_output_shape(msg)) || is_native_message(msg.id).await
 }
 
+/// Start of the message that mentions a sharer when somebody replies to their card.
+pub const REPLY_NOTICE: &str = "-# ↪ ";
+
 /// Structure showing that a message of the bot is not chat (needs no record). Discord forbids the
 /// text field on a Components V2 card, so the empty-text check covers it too.
 fn bot_output_shape(msg: &Message) -> bool {
     msg.content.trim().is_empty()
+        || msg.content.starts_with(REPLY_NOTICE)
         || msg.interaction_metadata.is_some()
         || !msg.components.is_empty()
 }
@@ -1006,7 +1010,10 @@ fn upload_limit(ctx: &Context, msg: &Message, delivery: Option<&InteractionDeliv
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandleResult {
     /// The card was sent; `in_interaction`: the card is the interaction response itself.
-    Sent { in_interaction: bool },
+    Sent {
+        message_id: MessageId,
+        in_interaction: bool,
+    },
     /// The source could not be resolved or Discord definitely rejected the request; the original
     /// message stays.
     Failed,
@@ -1215,25 +1222,18 @@ pub async fn handle(
                 });
             }
             record_sent(parsed, impersonated, fetched, media_done, started.elapsed());
-            if in_interaction {
-                // The interaction response is the card itself: without channel membership no
-                // reaction can be added, but the card is recorded so later messages can recognize
-                // it.
-                remember_author(
-                    message_id,
-                    msg.channel_id,
-                    msg.author.id,
-                    parsed.original_url.clone(),
-                )
-                .await;
-            } else {
-                let deleted = finish(ctx, msg, config, engine, message_id, parsed).await;
-                // A command has no source message here: `msg` was made up for it.
-                if !deleted && delivery.is_none() {
-                    hide_link_preview(ctx, msg.guild_id, msg.channel_id, msg.id, msg.flags).await;
-                }
+            // At once: the delete permission and the "no AI" rule must not wait for other links.
+            remember_author(
+                message_id,
+                msg.channel_id,
+                msg.author.id,
+                parsed.original_url.clone(),
+            )
+            .await;
+            HandleResult::Sent {
+                message_id,
+                in_interaction,
             }
-            HandleResult::Sent { in_interaction }
         }
         Err(err) => {
             error!("Components V2 card could not be sent: {err}");
@@ -2065,8 +2065,14 @@ async fn send_components_v2(
 }
 /// `DELETE_ORIGINAL` is the bot-wide master switch; the server/channel setting can only turn
 /// deletion off.
-fn should_delete_original(config: &Config, engine: &EngineSettings, msg: &Message) -> bool {
-    config.delete_original
+fn should_delete_original(
+    config: &Config,
+    engine: &EngineSettings,
+    msg: &Message,
+    complete: bool,
+) -> bool {
+    complete
+        && config.delete_original
         && engine.delete_original
         && msg.edited_timestamp.is_none()
         && !carries_files(msg)
@@ -2092,58 +2098,42 @@ fn unchanged_source(original: &Message, current: &Message) -> bool {
         && !carries_files(current)
 }
 
-/// The Apps → Sil permission and the "do not trigger the AI" rule work independently of the message
-/// text.
+/// Deletes the original message once its cards are out, or keeps it: then the cards are mapped to it
+/// so they follow its edits and deletion, and its link preview is hidden. `complete`: every link
+/// got its card; otherwise the message stays untouched for the missing one.
 ///
-/// The job record is held until the deletion completes. Returns whether the source was deleted.
-async fn finish(
+/// The cards are mapped only after a deletion failed: with a mapping the delete event would take
+/// them along. The job record is held until this is done.
+pub(super) async fn settle_original(
     ctx: &Context,
     msg: &Message,
     config: &Config,
     engine: &EngineSettings,
-    message_id: MessageId,
-    parsed: &ParsedPost,
-) -> bool {
-    let source_url = parsed.original_url.as_str();
-    let delete_original = should_delete_original(config, engine, msg) && note_fits(parsed);
-    if delete_original {
-        // The source is deleted on purpose: if the mapping were kept, the delete event would take
-        // the card with it.
-        remember_author(
-            message_id,
-            msg.channel_id,
-            msg.author.id,
-            source_url.to_string(),
-        )
-        .await;
-    } else {
+    cards: &[(MessageId, &ParsedPost)],
+    complete: bool,
+) {
+    let notes_fit = cards.iter().all(|(_, parsed)| note_fits(parsed));
+    if notes_fit && should_delete_original(config, engine, msg, complete) {
+        let delete_started = std::time::Instant::now();
+        let deleted = delete_user_message(ctx, msg).await;
+        crate::telemetry::record_phase(crate::telemetry::Phase::Delete, delete_started.elapsed());
+        if deleted {
+            return;
+        }
+    }
+    for (message_id, parsed) in cards {
         remember_card_for_source(
-            message_id,
+            *message_id,
             msg.channel_id,
             msg.author.id,
             msg.id,
-            source_url.to_string(),
+            parsed.original_url.clone(),
         )
         .await;
     }
-
-    if !delete_original {
-        return false;
+    if complete {
+        hide_link_preview(ctx, msg.guild_id, msg.channel_id, msg.id, msg.flags).await;
     }
-    let delete_started = std::time::Instant::now();
-    let deleted = delete_user_message(ctx, msg).await;
-    crate::telemetry::record_phase(crate::telemetry::Phase::Delete, delete_started.elapsed());
-    if !deleted {
-        remember_card_for_source(
-            message_id,
-            msg.channel_id,
-            msg.author.id,
-            msg.id,
-            source_url.to_string(),
-        )
-        .await;
-    }
-    deleted
 }
 
 /// Hides Discord's own link preview on a message that stays next to its card. Needs Manage
@@ -2178,6 +2168,36 @@ pub(super) async fn hide_link_preview(
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    #[test]
+    fn original_is_deleted_only_when_nothing_of_it_is_lost() {
+        let mut config = Config {
+            discord_token: String::new(),
+            delete_original: true,
+            groq_api_key: None,
+            gemini_api_key: None,
+            reddit_client_id: String::new(),
+            instagram_sessionid: None,
+            web_port: 0,
+            dev_guild_id: None,
+            owner_id: None,
+        };
+        let mut engine = EngineSettings::default();
+        let mut msg = Message::default();
+        assert!(should_delete_original(&config, &engine, &msg, true));
+        assert!(
+            !should_delete_original(&config, &engine, &msg, false),
+            "a link without a card would be lost"
+        );
+        msg.edited_timestamp = Some(serenity::all::Timestamp::now());
+        assert!(!should_delete_original(&config, &engine, &msg, true));
+        msg.edited_timestamp = None;
+        engine.delete_original = false;
+        assert!(!should_delete_original(&config, &engine, &msg, true));
+        engine.delete_original = true;
+        config.delete_original = false;
+        assert!(!should_delete_original(&config, &engine, &msg, true));
+    }
 
     #[test]
     fn original_is_kept_when_the_note_may_be_cut() {

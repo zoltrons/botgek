@@ -173,55 +173,11 @@ impl EventHandler for Handler {
             return;
         }
 
-        // An ordinary chat message without a link, bot mention or reply (where the AI is allowed)
-        // triggers nothing: skip
-        // resolving the settings (a full copy) and the channel query.
-        let could_convert = msg.content.contains("://");
-        let could_chat =
-            msg.message_reference.is_some() || msg.mentions.iter().any(|u| u.id == current_user_id);
-        if !could_convert && (!could_chat || !self.settings.read().await.ai_allowed(msg.guild_id)) {
-            return;
-        }
-
-        let current_settings = crate::locale::resolve(
-            &ctx,
-            &self.settings,
-            msg.guild_id,
-            msg.channel_id,
-            Some(msg.author.id),
-        )
-        .await;
-
-        // Bot sources can only enter an explicitly enabled conversion. The AI flow below never runs
-        // for bot input, and impersonation is forced off for bots.
-        if msg.author.bot {
-            if !current_settings.engine.respond_to_bots || !claim_bot_source(msg.id).await {
-                return;
-            }
-            let mut bot_settings = current_settings.clone();
-            bot_settings.engine.impersonate_user = false;
-            converters::enqueue_message(&ctx, &msg, &self.http_client, &self.config, &bot_settings)
-                .await;
-            return;
-        }
-
-        // 1. Social media link conversion
-        converters::enqueue_message(
-            &ctx,
-            &msg,
-            &self.http_client,
-            &self.config,
-            &current_settings,
-        )
-        .await;
-
-        // 2. AI chat through a bot mention or a reply. With the module off, no REST/record query is
-        //    made for the
-        // replied-to message.
-        if current_settings.enabled(crate::settings::Module::AiChat) {
-            self.reply_with_ai(&ctx, &msg, current_user_id, &current_settings)
-                .await;
-        }
+        // Side by side: the notice must not hold up the card of a link in the reply.
+        tokio::join!(
+            self.notify_sharer(&ctx, &msg, current_user_id),
+            self.answer(&ctx, &msg, current_user_id)
+        );
     }
 
     /// Greets a new server with the setup message. The event also fires for every known server at
@@ -254,6 +210,20 @@ impl EventHandler for Handler {
         .await;
         if let Err(err) = cleared {
             error!(guild = %id, "Settings of the left server could not be deleted: {err:?}");
+        }
+    }
+
+    /// The sharer deletes their card by reacting with ❌.
+    async fn reaction_add(&self, ctx: Context, reaction: serenity::all::Reaction) {
+        if !reaction.emoji.unicode_eq(DELETE_REACTION) {
+            return;
+        }
+        let Some(user) = reaction.user_id else {
+            return;
+        };
+        if converters::builtin::original_author(reaction.message_id).await == Some(user) {
+            info!(%user, message = %reaction.message_id, "Card deletion by reaction");
+            converters::tracking::delete_card(&ctx, reaction.channel_id, reaction.message_id).await;
         }
     }
 
@@ -301,6 +271,91 @@ impl EventHandler for Handler {
 }
 
 impl Handler {
+    /// Converts the links of a message and answers with the AI. An ordinary chat message without a
+    /// link, bot mention or reply (where the AI is allowed) triggers nothing: it skips resolving the
+    /// settings (a full copy) and the channel query.
+    async fn answer(&self, ctx: &Context, msg: &Message, current_user_id: UserId) {
+        let could_convert = msg.content.contains("://");
+        let could_chat =
+            msg.message_reference.is_some() || msg.mentions.iter().any(|u| u.id == current_user_id);
+        if !could_convert && (!could_chat || !self.settings.read().await.ai_allowed(msg.guild_id)) {
+            return;
+        }
+
+        let current_settings = crate::locale::resolve(
+            ctx,
+            &self.settings,
+            msg.guild_id,
+            msg.channel_id,
+            Some(msg.author.id),
+        )
+        .await;
+
+        // Bot sources can only enter an explicitly enabled conversion. The AI flow below never runs
+        // for bot input, and impersonation is forced off for bots.
+        if msg.author.bot {
+            if !current_settings.engine.respond_to_bots || !claim_bot_source(msg.id).await {
+                return;
+            }
+            let mut bot_settings = current_settings.clone();
+            bot_settings.engine.impersonate_user = false;
+            converters::enqueue_message(ctx, msg, &self.http_client, &self.config, &bot_settings)
+                .await;
+            return;
+        }
+
+        // 1. Social media link conversion
+        converters::enqueue_message(ctx, msg, &self.http_client, &self.config, &current_settings)
+            .await;
+
+        // 2. AI chat through a bot mention or a reply. With the module off, no REST/record query is
+        //    made for the
+        // replied-to message.
+        if current_settings.enabled(crate::settings::Module::AiChat) {
+            self.reply_with_ai(ctx, msg, current_user_id, &current_settings)
+                .await;
+        }
+    }
+
+    /// A reply to a card notifies nobody, because the card belongs to a webhook or the bot. Mentions
+    /// the person who shared it instead.
+    async fn notify_sharer(&self, ctx: &Context, msg: &Message, bot_id: UserId) {
+        let Some(card) = msg.referenced_message.as_deref() else {
+            return;
+        };
+        if card.webhook_id.is_none() && card.author.id != bot_id {
+            return;
+        }
+        let Some(sharer) = converters::builtin::original_author(card.id).await else {
+            return;
+        };
+        if !wants_notice(msg, sharer) {
+            return;
+        }
+        let settings = crate::locale::resolve(
+            ctx,
+            &self.settings,
+            msg.guild_id,
+            msg.channel_id,
+            Some(sharer),
+        )
+        .await;
+        if !settings.engine.notify_sharer {
+            return;
+        }
+        let notice = CreateMessage::new()
+            .content(format!("{}<@{sharer}>", converters::builtin::REPLY_NOTICE))
+            .reference_message(soft_reply(msg))
+            .allowed_mentions(
+                CreateAllowedMentions::new()
+                    .users([sharer])
+                    .replied_user(false),
+            );
+        if let Err(err) = msg.channel_id.send_message(&ctx.http, notice).await {
+            warn!("Reply notice could not be sent: {err:?}");
+        }
+    }
+
     /// Produces an AI chat reply when the bot is mentioned or a message of the bot that is not a
     /// card is replied to. Cheap checks (role, empty prompt, slot) come before the user cooldown
     /// and guild/global budget are spent.
@@ -423,6 +478,21 @@ impl Handler {
             error!("AI reply could not be sent to Discord: {:?}", e);
         }
     }
+}
+
+const DELETE_REACTION: &str = "❌";
+
+/// Should a reply to a card mention its sharer? Not for their own reply, a silent message, or when
+/// the reply mentions them already.
+fn wants_notice(reply: &Message, sharer: UserId) -> bool {
+    let silent = reply
+        .flags
+        .is_some_and(|flags| flags.contains(serenity::all::MessageFlags::SUPPRESS_NOTIFICATIONS));
+    reply.guild_id.is_some()
+        && !reply.author.bot
+        && reply.author.id != sharer
+        && !silent
+        && !reply.mentions.iter().any(|user| user.id == sharer)
 }
 
 /// The replied-to message and what the AI trigger decision needs from it.
@@ -640,6 +710,26 @@ mod tests {
         assert!(claim_ai_cooldown(user).await);
         assert!(!claim_ai_cooldown(user).await);
         assert!(claim_ai_cooldown(UserId::new(9_000_000_000_000_002)).await);
+    }
+
+    #[test]
+    fn sharer_is_mentioned_only_for_somebody_elses_loud_reply() {
+        let sharer = UserId::new(1);
+        let mut reply = Message::default();
+        reply.guild_id = Some(GuildId::new(3));
+        reply.author.id = UserId::new(2);
+        assert!(wants_notice(&reply, sharer));
+        assert!(!wants_notice(&reply, UserId::new(2)), "own card");
+        reply.flags = Some(serenity::all::MessageFlags::SUPPRESS_NOTIFICATIONS);
+        assert!(!wants_notice(&reply, sharer), "@silent");
+        reply.flags = None;
+        let mut mentioned = reply.author.clone();
+        mentioned.id = sharer;
+        reply.mentions.push(mentioned);
+        assert!(!wants_notice(&reply, sharer), "already mentioned");
+        reply.mentions.clear();
+        reply.guild_id = None;
+        assert!(!wants_notice(&reply, sharer), "DM");
     }
 
     #[test]

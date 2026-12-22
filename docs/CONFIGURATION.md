@@ -76,6 +76,7 @@ path, and `settings_get` / `settings_patch` show both as one document with a `gu
     "impersonate_user": true,
     "impersonate_skip_replies": true,
     "delete_original": true,
+    "notify_sharer": true,
     "emojis": { "verified": "<:verified:…>", "…": "…" }
   },
   "ai_guilds": ["<server-id>"],

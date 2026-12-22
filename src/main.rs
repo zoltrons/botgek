@@ -352,6 +352,8 @@ async fn main() {
     // NOTE: "MESSAGE CONTENT INTENT" must be enabled in the Discord Developer Portal!
     let intents = GatewayIntents::GUILDS
         | GatewayIntents::GUILD_MESSAGES
+        // The sharer deletes a card with a ❌ reaction.
+        | GatewayIntents::GUILD_MESSAGE_REACTIONS
         | GatewayIntents::MESSAGE_CONTENT
         // Server emojis in AI replies: emojis added/removed later must reach the cache.
         | GatewayIntents::GUILD_EMOJIS_AND_STICKERS

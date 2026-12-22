@@ -231,6 +231,25 @@ async fn commit_writes_server_records_to_the_database_and_checks_the_revision() 
 }
 
 #[test]
+fn channel_list_limits_a_server_and_covers_threads() {
+    let mut settings = AppSettings::default();
+    let guild = Some(GuildId::new(5));
+    let listed = |settings: &AppSettings, id, parent: Option<u64>| {
+        settings.channel_listed(guild, ChannelId::new(id), parent.map(ChannelId::new))
+    };
+    assert!(listed(&settings, 1, None), "no list: every channel");
+    let over = GuildOverride {
+        only_channels: vec!["07".into(), "bad".into()],
+        ..Default::default()
+    };
+    settings.guilds.insert("5".into(), over);
+    settings.sanitize();
+    assert!(listed(&settings, 7, None) && listed(&settings, 70, Some(7)));
+    assert!(!listed(&settings, 1, None) && !listed(&settings, 1, Some(2)));
+    assert!(settings.channel_listed(Some(GuildId::new(6)), ChannelId::new(1), None));
+}
+
+#[test]
 fn ai_needs_the_operators_permission_and_emoji_stay_global() {
     let mut settings = AppSettings {
         ai_guilds: vec!["042".into(), "bad".into()],

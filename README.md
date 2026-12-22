@@ -54,7 +54,7 @@ or English. Server settings are managed in Discord with `/settings`.
 
 2. The bot posts a setup message. It goes to the system channel, or to the first text channel the bot can write
    in. An administrator presses **Start setup** (Turkish: **Kurulumu başlat**) and chooses language, modules,
-   translation, roles and message options.
+   channels, translation, roles and message options.
 3. Change these later with `/settings` (Turkish clients: `/ayarlar`). Only members with **Administrator** can use
    it.
 
@@ -112,6 +112,8 @@ Turkish Discord clients see Turkish command names ([table](docs/modules/commands
 | `/convert link:<link>` | Converts the link. Works in DMs too. |
 | Right-click a message → Apps → Convert | Converts the link in that message. |
 | `/settings` | Settings of the server (administrators). |
+| Right-click a message → Apps → Why no card | Tells which rule kept the bot from converting it. |
+| `/ignore-me` | Stops or resumes automatic cards for your links. |
 | `/help` | What the bot does. |
 | `/make-gif link:<link>` | Converts the video of an X post (up to 10 s) to animated WebP and uploads it. |
 | `/steam game:<name>` | Searches Steam and sends the game's card. |

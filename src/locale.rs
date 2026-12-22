@@ -57,7 +57,7 @@ pub async fn remember(user: UserId, locale: &str) {
     crate::store::blocking(move || crate::store::remember_user_locale(user, &locale)).await;
 }
 
-/// Settings for a message or command, ready to use: scope resolution, AI permission, card language
+/// Settings for a message or command, ready to use: scope resolution, channel list, AI permission, card language
 /// and translation target. `sender` is the user whose language the card follows.
 pub async fn resolve(
     ctx: &Context,
@@ -67,16 +67,24 @@ pub async fn resolve(
     sender: Option<UserId>,
 ) -> GuildSettings {
     let parent_id = crate::handler::discord_thread_parent(ctx, guild_id, channel_id).await;
-    let (mut resolved, server, ai_allowed) = {
+    let (mut resolved, server, ai_allowed, listed) = {
         let settings = settings.read().await;
         (
             settings.get_message_settings(guild_id, channel_id, parent_id),
             settings.guild_language(guild_id),
             settings.ai_allowed(guild_id),
+            settings.channel_listed(guild_id, channel_id, parent_id),
         )
     };
     if !ai_allowed {
         *resolved.modules.get_mut(Module::AiChat) = false;
+    }
+    if !listed {
+        for module in Module::ALL {
+            if module != Module::AiChat {
+                *resolved.modules.get_mut(module) = false;
+            }
+        }
     }
     let preferred = guild_id
         .and_then(|id| ctx.cache.guild(id))

@@ -130,6 +130,8 @@ pub enum DbOp {
     Settings,
     /// Client language of users.
     Locale,
+    /// Users who opted out.
+    Ignored,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -9,6 +9,7 @@ Registers and handles slash commands and the right-click commands on messages an
 | File | Content |
 | --- | --- |
 | `src/commands/mod.rs` | Definitions, registration, `/convert`, `/help`, **Apps → Convert / Refresh / Delete**, card buttons (`edit_card_component`). |
+| `src/commands/explain.rs` | **Apps → Why no card**: names the rule that kept a message from being converted. |
 | `src/commands/settings.rs` | `/settings`, the setup steps and the setup message. |
 | `src/commands/hooks.rs` | Shared hooks: `pre_command`/`post_command` logs, panic catching, fixed error text. |
 | `src/commands/gif.rs` | `/make-gif` and **Apps → Make GIF**. |
@@ -25,6 +26,7 @@ Base names are English; Discord shows the Turkish localization to Turkish client
 | `/convert` (option `source`) | `/dönüştür` (`kaynak`) |
 | `/settings` | `/ayarlar` |
 | `/help` | `/yardım` |
+| `/ignore-me` | `/beni-yoksay` |
 | `/make-gif` | `/gif-yap` |
 | `/steam`, `/steamtop` (option `game`) | `/steam`, `/steamtop` (`oyun`) |
 | `/steamplayers` | `/steamoyuncu` |
@@ -36,7 +38,7 @@ Base names are English; Discord shows the Turkish localization to Turkish client
 | `/8ball` (`question`) | `/8top` (`soru`) |
 | `/reflex` | `/refleks` |
 | `/fortune` | `/fal` |
-| Apps → Convert, Refresh, Delete | Dönüştür, Yenile, Sil |
+| Apps → Convert, Refresh, Delete, Why no card | Dönüştür, Yenile, Sil, Neden kart yok |
 | Apps → Make GIF, Our match | GIF yap, Uyumumuz |
 
 ## Input and output

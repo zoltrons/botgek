@@ -30,6 +30,8 @@ const SETTINGS_COMMAND: &str = "settings";
 /// Who may open the screen and change settings.
 const REQUIRED: Permissions = Permissions::ADMINISTRATOR;
 const ACCENT: u32 = 0x0058_65F2;
+/// Channels people write in: text, voice, announcement, stage, forum, media.
+const CHANNEL_TYPES: [u8; 6] = [0, 2, 5, 13, 15, 16];
 /// Ephemeral + Components V2.
 const FLAGS: u64 = 64 | COMPONENTS_V2;
 const COMPONENTS_V2: u64 = 1 << 15;
@@ -86,6 +88,7 @@ enum Page {
     Home,
     Language,
     Modules,
+    Channels,
     Translation,
     Roles,
     Messages,
@@ -95,10 +98,11 @@ enum Page {
     Reset,
 }
 
-const PAGES: [(Page, &str); 8] = [
+const PAGES: [(Page, &str); 9] = [
     (Page::Home, "home"),
     (Page::Language, "language"),
     (Page::Modules, "modules"),
+    (Page::Channels, "channels"),
     (Page::Translation, "translation"),
     (Page::Roles, "roles"),
     (Page::Messages, "messages"),
@@ -106,9 +110,10 @@ const PAGES: [(Page, &str); 8] = [
     (Page::Reset, "reset"),
 ];
 
-const STEPS: [Page; 5] = [
+const STEPS: [Page; 6] = [
     Page::Language,
     Page::Modules,
+    Page::Channels,
     Page::Translation,
     Page::Roles,
     Page::Messages,
@@ -225,6 +230,10 @@ fn apply(
                 .find(|lang| chosen(lang.code()));
             return true;
         }
+        "only" => {
+            record.only_channels = values.to_vec();
+            return true;
+        }
         "reset" => {
             match view.channel {
                 Some(channel) => drop(record.channels.remove(&channel.to_string())),
@@ -308,7 +317,7 @@ const FILTER_MODES: [(FilterMode, &str); 3] = [
 type OptionField = fn(&mut EngineSettings) -> &mut bool;
 
 /// Switches of the message page: value, Turkish label, English label, field.
-const OPTIONS: [(&str, &str, &str, OptionField); 8] = [
+const OPTIONS: [(&str, &str, &str, OptionField); 9] = [
     (
         "delete",
         "Orijinal mesajı sil",
@@ -326,6 +335,12 @@ const OPTIONS: [(&str, &str, &str, OptionField); 8] = [
         "Yanıt olarak paylaşılan bağlantıda botun adını kullan",
         "Use the bot's name for links posted as a reply",
         |engine| &mut engine.impersonate_skip_replies,
+    ),
+    (
+        "notify",
+        "Karta yanıt gelince paylaşanı etiketle",
+        "Mention the sharer when someone replies to their card",
+        |engine| &mut engine.notify_sharer,
     ),
     (
         "metrics",
@@ -601,6 +616,7 @@ impl<'a> Screen<'a> {
             Page::Home => self.home(view, &settings),
             Page::Language => self.language(view),
             Page::Modules => self.modules(view, &settings),
+            Page::Channels => self.channels(view),
             Page::Translation => self.translation(view, &settings.engine),
             Page::Roles => self.roles(view, &settings),
             Page::Messages => self.messages(view, &settings.engine),
@@ -702,6 +718,14 @@ impl<'a> Screen<'a> {
             ),
         ];
         if view.channel.is_none() {
+            sections.insert(
+                1,
+                (
+                    Page::Channels,
+                    lang.pick("Kanallar", "Channels"),
+                    self.channels_summary(),
+                ),
+            );
             sections.push((
                 Page::Language,
                 lang.pick("Sunucu dili", "Server language"),
@@ -748,8 +772,7 @@ impl<'a> Screen<'a> {
             "type": 8,
             "custom_id": view.id("channel"),
             "placeholder": self.lang.pick("Bir kanala özel ayar yap", "Set up a channel separately"),
-            // Text, voice, announcement, stage, forum, media.
-            "channel_types": [0, 2, 5, 13, 15, 16],
+            "channel_types": CHANNEL_TYPES,
         })]);
         let setup = self.button(View::SETUP, "Kurulum adımları", "Setup steps");
         vec![channels, row(vec![setup, reset])]
@@ -844,6 +867,55 @@ impl<'a> Screen<'a> {
             Lang::Tr => format!("{total} modülden {on} tanesi açık"),
             Lang::En => format!("{on} of {total} are on"),
         }
+    }
+
+    fn only_channels(&self) -> &[String] {
+        self.settings
+            .guilds
+            .get(&self.guild_id.to_string())
+            .map_or(&[], |guild| &guild.only_channels)
+    }
+
+    fn channels(&self, view: View) -> Vec<Value> {
+        let chosen: Vec<Value> = self
+            .only_channels()
+            .iter()
+            .take(25)
+            .map(|id| json!({ "id": id, "type": "channel" }))
+            .collect();
+        vec![
+            self.heading(
+                view,
+                ("Kanallar", "Channels"),
+                (
+                    "Bağlantılar yalnızca seçtiğin kanallarda kendiliğinden karta dönüşür. Hiçbirini seçmezsen her kanalda dönüşür. `/dönüştür` her yerde çalışır.",
+                    "Links turn into cards by themselves only in the channels you choose. Choose none to allow every channel. `/convert` works everywhere.",
+                ),
+            ),
+            row(vec![json!({
+                "type": 8,
+                "custom_id": view.id("only"),
+                "placeholder": self.lang.pick("Her kanal", "Every channel"),
+                "min_values": 0,
+                "max_values": 25,
+                "required": false,
+                "channel_types": CHANNEL_TYPES,
+                "default_values": chosen,
+            })]),
+        ]
+    }
+
+    fn channels_summary(&self) -> String {
+        let channels = self.only_channels();
+        if channels.is_empty() {
+            return self.lang.pick("Her kanal", "Every channel").to_string();
+        }
+        let mentions: Vec<String> = channels
+            .iter()
+            .take(10)
+            .map(|id| format!("<#{id}>"))
+            .collect();
+        mentions.join(" ")
     }
 
     fn translation(&self, view: View, engine: &EngineSettings) -> Vec<Value> {
@@ -1283,6 +1355,8 @@ mod tests {
         assert_eq!(engine.translation_target, "de");
         assert_eq!(engine.translation_skip, ["en", "tr"]);
 
+        change(&mut settings, View::HOME, "only", &["7", "8"]);
+        assert_eq!(settings.guilds["42"].only_channels, ["7", "8"]);
         change(&mut settings, in_channel, "reset", &[]);
         assert!(scoped(&settings, GUILD, Some(channel)).enabled(Module::Reddit));
         change(&mut settings, View::HOME, "reset", &[]);

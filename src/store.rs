@@ -189,7 +189,7 @@ pub fn healthy() -> bool {
     })
 }
 
-/// Card made from a source message (see [`Db::card_for_source`]).
+/// Card made from a source message (see [`Db::cards_for_source`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceCard {
     pub card_id: MessageId,
@@ -275,6 +275,9 @@ impl Db {
              CREATE TABLE IF NOT EXISTS user_locales (
                  user_id INTEGER PRIMARY KEY,
                  locale  TEXT    NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS ignored_users (
+                 user_id INTEGER PRIMARY KEY
              );
              CREATE INDEX IF NOT EXISTS idx_letterboxd_follows_guild
                  ON letterboxd_follows(guild_id);",
@@ -382,38 +385,53 @@ impl Db {
         }
     }
 
-    /// Finds the card made from a source message (used when the source is edited/deleted).
-    pub fn card_for_source(&self, source_id: MessageId) -> Option<SourceCard> {
+    /// Finds the cards made from a source message (used when the source is edited/deleted).
+    pub fn cards_for_source(&self, source_id: MessageId) -> Vec<SourceCard> {
         let result = self.with_connection(crate::telemetry::DbOp::Contains, |connection| {
             connection
-                .query_row(
-                    "SELECT message_id, channel_id, source_url FROM cards WHERE source_id = ?1",
-                    params![source_id.get() as i64],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                        ))
-                    },
-                )
-                .optional()
+                .prepare_cached(
+                    "SELECT message_id, channel_id, source_url FROM cards WHERE source_id = ?1
+                      ORDER BY message_id",
+                )?
+                .query_map(params![source_id.get() as i64], |row| {
+                    Ok(SourceCard {
+                        card_id: MessageId::new(row.get::<_, i64>(0)? as u64),
+                        channel_id: ChannelId::new(row.get::<_, i64>(1)? as u64),
+                        source_url: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    })
+                })?
+                .collect()
         });
-        match result {
-            Ok(Some((card, channel, url))) => Some(SourceCard {
-                card_id: MessageId::new(u64::try_from(card).ok()?),
-                channel_id: ChannelId::new(u64::try_from(channel).ok()?),
-                source_url: url.unwrap_or_default(),
-            }),
-            Ok(None) => None,
-            Err(err) => {
-                warn!(
-                    "Card of the source message could not be read ({}): {}",
-                    source_id, err
-                );
-                None
+        result.unwrap_or_else(|err: String| {
+            warn!("Cards of the source message could not be read ({source_id}): {err}");
+            Vec::new()
+        })
+    }
+
+    /// Adds or removes a user from the opt-out list; returns whether they are on it now.
+    fn toggle_ignored(&self, user: UserId) -> Result<bool, String> {
+        let user = user.get() as i64;
+        self.with_connection(crate::telemetry::DbOp::Ignored, |connection| {
+            let removed = connection.execute(
+                "DELETE FROM ignored_users WHERE user_id = ?1",
+                params![user],
+            )?;
+            if removed == 0 {
+                connection.execute(
+                    "INSERT INTO ignored_users (user_id) VALUES (?1)",
+                    params![user],
+                )?;
             }
-        }
+            Ok(removed == 0)
+        })
+    }
+
+    fn is_ignored(&self, user: UserId) -> Result<bool, String> {
+        self.with_connection(crate::telemetry::DbOp::Ignored, |connection| {
+            connection
+                .prepare_cached("SELECT 1 FROM ignored_users WHERE user_id = ?1")?
+                .exists(params![user.get() as i64])
+        })
     }
 
     /// Deletes the record (when the card is deleted from Discord).
@@ -895,9 +913,26 @@ pub fn remember_card_for_source(
     count_write(db);
 }
 
-/// The card made from this source message (`None` without one).
-pub fn card_for_source(source_id: MessageId) -> Option<SourceCard> {
-    database().and_then(|db| db.card_for_source(source_id))
+/// The cards made from this source message.
+pub fn cards_for_source(source_id: MessageId) -> Vec<SourceCard> {
+    database().map_or_else(Vec::new, |db| db.cards_for_source(source_id))
+}
+
+/// `None` if the choice could not be saved.
+pub fn toggle_ignored(user: UserId) -> Option<bool> {
+    database()?
+        .toggle_ignored(user)
+        .inspect_err(|err| warn!("Opt-out could not be saved: {err}"))
+        .ok()
+}
+
+/// Did the user opt out of automatic cards?
+pub fn is_ignored(user: UserId) -> bool {
+    database().is_some_and(|db| {
+        db.is_ignored(user)
+            .inspect_err(|err| warn!("Opt-out could not be read: {err}"))
+            .unwrap_or(false)
+    })
 }
 
 /// Deletes the record (when the message is deleted from Discord).
@@ -1095,6 +1130,12 @@ mod tests {
         Db::open(path).expect("test database")
     }
 
+    impl Db {
+        fn card_for_source(&self, source_id: MessageId) -> Option<SourceCard> {
+            self.cards_for_source(source_id).into_iter().next()
+        }
+    }
+
     #[test]
     fn link_total_survives_deletion_pruning_and_reopening() {
         let path = test_db_path("links");
@@ -1139,6 +1180,27 @@ mod tests {
         db.remember_user_locale(user, "tr").unwrap();
         db.remember_user_locale(user, "en-US").unwrap();
         assert_eq!(db.user_locale(user).unwrap().as_deref(), Some("en-US"));
+    }
+
+    #[test]
+    fn one_source_can_have_several_cards_and_opting_out_toggles() {
+        let db = open_test(":memory:");
+        let (source, channel, user) = (MessageId::new(9), ChannelId::new(1), UserId::new(1));
+        for card in [12, 11] {
+            db.remember_with_source(MessageId::new(card), channel, user, Some(source), Some("u"));
+        }
+        let ids: Vec<u64> = db
+            .cards_for_source(source)
+            .iter()
+            .map(|card| card.card_id.get())
+            .collect();
+        assert_eq!(ids, [11, 12]);
+
+        assert_eq!(db.is_ignored(user), Ok(false));
+        assert_eq!(db.toggle_ignored(user), Ok(true));
+        assert_eq!(db.is_ignored(user), Ok(true));
+        assert_eq!(db.toggle_ignored(user), Ok(false));
+        assert_eq!(db.is_ignored(user), Ok(false));
     }
 
     #[test]

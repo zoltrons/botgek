@@ -534,6 +534,9 @@ pub struct EngineSettings {
     /// Delete the original message once the card is sent. `DELETE_ORIGINAL=false` is the bot-wide
     /// master switch.
     pub delete_original: bool,
+    /// Mention the sharer when somebody replies to their card: Discord notifies nobody, because the
+    /// card belongs to a webhook or the bot.
+    pub notify_sharer: bool,
     pub emojis: EmojiSettings,
 }
 
@@ -555,6 +558,7 @@ impl Default for EngineSettings {
             impersonate_user: true,
             impersonate_skip_replies: true,
             delete_original: true,
+            notify_sharer: true,
             emojis: EmojiSettings::default(),
         }
     }
@@ -700,6 +704,9 @@ pub struct GuildOverride {
     pub sections: Overrides,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<String, Overrides>,
+    /// If not empty, links become cards by themselves only in these channels (and their threads).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only_channels: Vec<String>,
     /// Server language; `None` follows Discord's language setting of the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<Lang>,
@@ -708,6 +715,7 @@ pub struct GuildOverride {
 impl GuildOverride {
     pub fn is_empty(&self) -> bool {
         self.language.is_none()
+            && self.only_channels.is_empty()
             && self.sections.is_empty()
             && self.channels.values().all(Overrides::is_empty)
     }
@@ -819,6 +827,19 @@ impl AppSettings {
         self.guild(guild_id)?.language
     }
 
+    /// Is the channel, or the parent of a thread, one where links become cards by themselves?
+    pub fn channel_listed(
+        &self,
+        guild_id: Option<GuildId>,
+        channel_id: ChannelId,
+        parent_id: Option<ChannelId>,
+    ) -> bool {
+        self.guild(guild_id).is_none_or(|guild| {
+            let listed = |id: ChannelId| guild.only_channels.contains(&id.to_string());
+            guild.only_channels.is_empty() || listed(channel_id) || parent_id.is_some_and(listed)
+        })
+    }
+
     pub fn ai_allowed(&self, guild_id: Option<GuildId>) -> bool {
         guild_id.is_some_and(|id| self.ai_guilds.contains(&id.to_string()))
     }
@@ -863,6 +884,7 @@ impl AppSettings {
         canonicalize_ids(&mut self.guilds);
         for guild in self.guilds.values_mut() {
             guild.sections.sanitize();
+            guild.only_channels = canonical_ids(&guild.only_channels);
             canonicalize_ids(&mut guild.channels);
             guild.channels.values_mut().for_each(Overrides::sanitize);
             guild.channels.retain(|_, channel| !channel.is_empty());

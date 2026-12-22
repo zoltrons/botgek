@@ -59,9 +59,10 @@ is never modified; visibility is applied on every send.
 4. Sending: with impersonation a webhook under the user's name and avatar, otherwise a channel message, for
    interactions the interaction response (`InteractionDelivery`; with `fallback_only` only after a 403 from
    the channel). A stale webhook token is refreshed once.
-5. After success `finish()`: if `DELETE_ORIGINAL` and `engine.delete_original` are on and REST confirms that
-   the message is unedited and has no attachments or stickers, the original is deleted. The `store` record and
-   telemetry are written.
+5. The card is recorded in `store` at once. When all links of the message are done, `settle_original()` deletes
+   the original if `DELETE_ORIGINAL` and `engine.delete_original` are on and REST confirms that it is unedited
+   and has no attachments or stickers. Otherwise the cards are mapped to it and its link preview is hidden. If a
+   link got no card, the original stays untouched.
 6. Enrichment (`spawn_enrichment`): extra data off the critical path (thread position, replied-to X post, late
    translation, Reddit link title, Steam price history) is fetched after the card is sent and the card edited
    in place, the way it was sent (`SentVia`). The cached post is replaced by the completed one. A card is

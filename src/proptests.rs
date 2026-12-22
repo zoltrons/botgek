@@ -12,7 +12,7 @@ use crate::converters::builtin::{
     Author, BuiltinPost, CustomCard, LinkPreview, Media, MediaKind, parse_timestamp,
     sanitize_webhook_name, strip_trailing_media_links, unescape_html,
 };
-use crate::converters::parser::{Platform, letterboxd_profile_user, parse_message};
+use crate::converters::parser::{Platform, letterboxd_profile_user, parse_message, shared_links};
 use crate::settings::{
     AppSettings, EmojiSettings, EngineSettings, FilterMode, GuildOverride, Module, Overrides,
     PlatformModules, RoleFilterSettings, SensitiveMode,
@@ -119,6 +119,35 @@ fn make_card<'a>(
 }
 
 proptest! {
+    /// Any mix of marks and links: no panic, at most four cards, each link once, and the words the
+    /// user wrote stay on the first card.
+    #[test]
+    fn shared_links_keep_the_words_and_never_repeat(
+        parts in prop::collection::vec(
+            prop::sample::select(vec![
+                "`", "```", "<", ">", "$", "||", "[", "](", ")", " ", "\n", "çöp", "://",
+                "https://x.com/a/status/1", "https://x.com/b/status/2",
+                "https://www.reddit.com/r/a/comments/abc/x/", "https://bsky.app/profile/a.b/post/3abc",
+            ]),
+            0..14,
+        )
+    ) {
+        let text = parts.concat();
+        let posts = shared_links(&text, &[]);
+        prop_assert!(posts.len() <= 4);
+        let mut urls: Vec<_> = posts.iter().map(|post| &post.original_url).collect();
+        urls.sort();
+        urls.dedup();
+        prop_assert_eq!(urls.len(), posts.len());
+        if let Some(first) = posts.first() {
+            let note = first.user_comment.clone().unwrap_or_default();
+            prop_assert!(!note.contains('\u{E000}'), "the internal mark leaked");
+            // Glued to a link a word belongs to it, so only free words are counted.
+            let words = text.split_whitespace().filter(|word| *word == "çöp").count();
+            prop_assert!(note.matches("çöp").count() >= words, "{text:?} -> {note:?}");
+        }
+    }
+
     // ── 1. URL Parser & Spoiler Invariants ───────────────────────────────────
 
     #[test]

@@ -19,11 +19,13 @@ letterboxd_follows (channel_id INTEGER, username TEXT, guild_id INTEGER, last_en
 avatar_shares (handle TEXT PRIMARY KEY, emoji TEXT, shares INTEGER, shared_at INTEGER)
 guild_settings (guild_id INTEGER PRIMARY KEY, settings TEXT)   -- JSON, see settings.md
 user_locales (user_id INTEGER PRIMARY KEY, locale TEXT)
+ignored_users (user_id INTEGER PRIMARY KEY)
 counters (name TEXT PRIMARY KEY, value INTEGER)
 ```
 
 - `counters`: `links` is the total of converted links for the bot status (`presence.rs`). The `count_links`
   trigger adds one per new card record; pruning and deletion do not lower it.
+- `ignored_users`: users who chose `/ignore-me`; they get no automatic cards in any server.
 - `user_locales`: the Discord client language a user last used a command or button with. Not pruned.
 - `forget_guild` removes a server's Letterboxd follows when the bot leaves it.
 - `cards.source_url` is written for every card (Apps → Refresh reads the link from it). `source_id` is written

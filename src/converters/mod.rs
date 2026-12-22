@@ -35,11 +35,12 @@ struct ConversionJob {
     client: reqwest::Client,
     config: Config,
     settings: GuildSettings,
-    parsed: parser::ParsedPost,
+    /// At least one; each becomes a card.
+    posts: Vec<parser::ParsedPost>,
     /// When the job entered the queue; the wait is measured when a worker takes it.
     enqueued_at: std::time::Instant,
     /// The source message counts as "converting" until the job ends.
-    guard: InFlight,
+    _guard: InFlight,
 }
 
 static CONVERSION_QUEUE: OnceLock<Sender<ConversionJob>> = OnceLock::new();
@@ -165,20 +166,48 @@ fn spawn_job(job: ConversionJob, permit: tokio::sync::OwnedSemaphorePermit) {
     // consumer.
     tokio::spawn(async move {
         let _permit = permit;
-        let _guard = job.guard;
-        process_message(
+        convert_links(&job).await;
+        crate::telemetry::CONVERSION_QUEUE_COMPLETED
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
+/// Sends a card for each link of the message, then settles the original.
+///
+/// shortcut: one after the other, so the cards keep their order; fetch ahead if messages with
+/// several slow links become common.
+async fn convert_links(job: &ConversionJob) {
+    let mut cards = Vec::new();
+    for parsed in &job.posts {
+        // An edited or deleted source is handled by `tracking` once this job ends.
+        if change(job.msg.id) != Change::None {
+            break;
+        }
+        let sent = process_message(
             &job.ctx,
             &job.msg,
             &job.client,
             &job.config,
             &job.settings,
-            &job.parsed,
+            parsed,
             None,
         )
         .await;
-        crate::telemetry::CONVERSION_QUEUE_COMPLETED
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    });
+        cards.extend(sent.map(|(message_id, _)| (message_id, parsed)));
+    }
+    if cards.is_empty() {
+        return;
+    }
+    let complete = cards.len() == job.posts.len();
+    builtin::settle_original(
+        &job.ctx,
+        &job.msg,
+        &job.config,
+        &job.settings.engine,
+        &cards,
+        complete,
+    )
+    .await;
 }
 
 fn conversion_sender() -> &'static Sender<ConversionJob> {
@@ -404,7 +433,7 @@ pub async fn convert_now(
         delivery,
     )
     .await;
-    if delivered == Some(false)
+    if delivered.is_some_and(|(_, in_interaction)| !in_interaction)
         && let Some(target) = reply_to
     {
         let resolved = command.data.resolved.messages.get(&target);
@@ -414,7 +443,7 @@ pub async fn convert_now(
     // `bool`: the card is the interaction response itself (must not be overwritten with a
     // confirmation).
     delivered
-        .map(|in_interaction| (parsed.platform, in_interaction))
+        .map(|(_, in_interaction)| (parsed.platform, in_interaction))
         .ok_or(ConvertError::Failed)
 }
 
@@ -436,25 +465,12 @@ async fn prepare_job(
     settings: &GuildSettings,
 ) -> Option<ConversionJob> {
     // Without a supported link there is nothing to do.
-    let parsed = parser::parse_message(&msg.content)?;
-
-    // 1. Module switch
-    if !settings.enabled(parsed.platform.into()) {
+    if parser::shared_links(&msg.content, &[]).is_empty() {
         return None;
     }
-
-    // 2. Role allowlist/blacklist of the module
-    let role_filter = settings.role_filter(parsed.platform.into());
     let guard = InFlight::new(msg.id, msg.guild_id)?;
-    if !crate::policy::allows(
-        ctx,
-        msg.guild_id,
-        msg.author.id,
-        msg.member.as_ref().map(|m| m.roles.as_slice()),
-        &role_filter,
-    )
-    .await
-    {
+    let posts = allowed_links(ctx, msg, settings).await;
+    if posts.is_empty() {
         return None;
     }
 
@@ -464,14 +480,53 @@ async fn prepare_job(
         client: client.clone(),
         config: config.clone(),
         settings: settings.clone(),
-        parsed,
+        posts,
         enqueued_at: std::time::Instant::now(),
-        guard,
+        _guard: guard,
     })
 }
 
-/// Runs the conversion end to end. Returns whether the card is the interaction response if it was
-/// sent, and `None` if the source could not be resolved, capacity was full or Discord rejected it.
+/// The links of a shared message that get a card: supported, module on, role filter passed, author
+/// not opted out.
+async fn allowed_links(
+    ctx: &Context,
+    msg: &Message,
+    settings: &GuildSettings,
+) -> Vec<parser::ParsedPost> {
+    let author = msg.author.id;
+    if crate::store::blocking(move || crate::store::is_ignored(author)).await {
+        return Vec::new();
+    }
+    let mut checked: Vec<parser::Platform> = Vec::new();
+    let mut refused: Vec<parser::Platform> = Vec::new();
+    // A refused platform makes room for a later link, so the list is read again until it is clean.
+    loop {
+        let posts = parser::shared_links(&msg.content, &refused);
+        let Some(platform) = posts
+            .iter()
+            .map(|post| post.platform)
+            .find(|platform| !checked.contains(platform))
+        else {
+            return posts;
+        };
+        checked.push(platform);
+        let allowed = settings.enabled(platform.into())
+            && crate::policy::allows(
+                ctx,
+                msg.guild_id,
+                author,
+                msg.member.as_ref().map(|m| m.roles.as_slice()),
+                &settings.role_filter(platform.into()),
+            )
+            .await;
+        if !allowed {
+            refused.push(platform);
+        }
+    }
+}
+
+/// Runs the conversion end to end. Returns the card and whether it is the interaction response if it
+/// was sent, and `None` if the source could not be resolved, capacity was full or Discord rejected it.
 /// Every platform gets a native card; a failed conversion leaves the original message as is.
 async fn process_message(
     ctx: &Context,
@@ -481,9 +536,12 @@ async fn process_message(
     settings: &GuildSettings,
     parsed: &parser::ParsedPost,
     delivery: Option<&builtin::InteractionDelivery>,
-) -> Option<bool> {
+) -> Option<(MessageId, bool)> {
     match builtin::handle(ctx, msg, client, parsed, config, &settings.engine, delivery).await {
-        builtin::HandleResult::Sent { in_interaction } => Some(in_interaction),
+        builtin::HandleResult::Sent {
+            message_id,
+            in_interaction,
+        } => Some((message_id, in_interaction)),
         builtin::HandleResult::Busy | builtin::HandleResult::Ambiguous => None,
         builtin::HandleResult::Failed => {
             warn!(

@@ -17,6 +17,7 @@ are checked when a server limits a feature to some roles.
 | Card records | Card message id, channel id, the id of the user who shared it, the original message id (if that message stayed), the link and the time. Used for delete and refresh permission and to follow edits. The newest 200,000 are kept. |
 | Server settings | Language, modules, translation and message options, role ids, channel ids, AI persona text. |
 | User language | Your user id and the language of your Discord app, saved when you use a command, button or menu. Used for the language of your cards. |
+| Opt-out list | Your user id, if you used `/ignore-me`. Using it again removes the id. |
 | Letterboxd follows | Server id, channel id, Letterboxd username and the last diary entry sent. |
 | X avatar counters | X usernames, the emoji made from their avatar and how often their posts were shared. This is about X accounts, not Discord users. The avatars are stored as emojis of the bot. |
 

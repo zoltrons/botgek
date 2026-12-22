@@ -47,13 +47,18 @@ One server can hold at most 16 jobs, running and queued (`GUILD_JOBS`), so a lin
 
 ### Interaction flow (`convert_now`)
 
+The automatic flow reads links with `parser::shared_links`: up to `MAX_LINKS` (4) per message, one card each, in
+order. The rest of the text goes on the first card. Links in code, in `<...>` or after a `$` are left alone. A
+link whose module is off or whose role rule fails stays in the text (`allowed_links`). Users on the
+`/ignore-me` list get no automatic cards.
+
 Differences from the automatic flow:
 
+- Converts one link, also a marked one (`parser::parse_message`).
+
 - Converts even if the platform module is off.
-- X translation is on (`interaction_settings`); an English post is still not translated when the target is
-  `tr`.
-- There is no source message to delete and no sender to impersonate: `delete_original` and `impersonate_user`
-  are off.
+- X translation is on (`interaction_settings`); excluded languages are still not translated.
+- There is no source message to delete: `delete_original` is off. Impersonation follows the server setting.
 - `actor` is the user of the command: checked by the role filter and recorded as the card's sharer.
 - At most 4 concurrent jobs, otherwise `ConvertError::Busy`.
 - The result goes back to the caller, which updates the command response.
