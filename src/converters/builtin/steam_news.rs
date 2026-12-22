@@ -349,8 +349,17 @@ fn normalize(text: &str) -> String {
     lines.join("\n")
 }
 
-/// Paragraf (boş satır) sınırından kısaltır; ilk paragraf tek başına uzunsa karakterden keser.
+/// [`cut`] ile kısaltır; kesik ortasında kalan `||` kapatılır ki spoiler açıkta kalmasın.
 fn excerpt(text: &str, limit: usize) -> String {
+    let mut out = cut(text, limit);
+    if out.matches("||").count() % 2 == 1 {
+        out.push_str("||");
+    }
+    out
+}
+
+/// Paragraf (boş satır) sınırından kısaltır; ilk paragraf tek başına uzunsa karakterden keser.
+fn cut(text: &str, limit: usize) -> String {
     let mut out = String::new();
     for paragraph in text.split("\n\n") {
         let next = if out.is_empty() {
@@ -535,6 +544,15 @@ mod tests {
         let dangling = "Giriş.\n\n**Ara başlık**\n\nUzun bir paragraf burada devam ediyor.";
         assert_eq!(excerpt(dangling, 30), "Giriş.\n\n…");
         assert_eq!(excerpt("çok uzun tek paragraf", 8).chars().count(), 8);
+    }
+
+    #[test]
+    fn excerpt_keeps_a_cut_spoiler_hidden() {
+        for text in ["||katil uşak çıktı|| son", "||katil\n\nuşak çıktı|| son"] {
+            let cut = excerpt(text, 12);
+            assert!(cut.starts_with("||") && cut.ends_with("||"), "{cut}");
+            assert_eq!(cut.matches("||").count(), 2, "{cut}");
+        }
     }
 
     #[tokio::test]
