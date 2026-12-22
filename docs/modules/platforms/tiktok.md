@@ -22,7 +22,7 @@ adresiyle kartta uzaktan oynatır.
    adresi kullanılır: çerezsiz, imzalı bir MP4'e 302 verir ve Discord videoyu uzaktan oynatır. Bot
    videoyu indirmez ve yüklemez (önceden kart bu indirme+yükleme yüzünden saniyelerce bekliyordu).
 3. tnktok.com çalışmazsa kartta video oynamaz; dosya eki yedeği yoktur.
-4. Sayfa okunamazsa oEmbed'e düşülür: yalnızca başlık, yazar ve kapak verir.
+4. Sayfa okunamazsa hata dönülür ve özgün mesaj kalır.
 
 ## Değişmezler
 

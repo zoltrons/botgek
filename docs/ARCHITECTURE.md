@@ -110,7 +110,7 @@ X verisi **her zaman FxTwitter'dan** çekilir; kart gönderimi veya webhook takl
   doğrulama, açıklama, sayılar, tarih, fotoğraflar ve h264 MP4 seçenekleri). Video adresi yalnızca o
   sayfayı veren isteğin `tt_chain_token` çereziyle ve TikTok Referer'ıyla verildiği için video dosya
   sınırına sığan en iyi h264 seçenekten indirilip mesaja eklenir; indirilemezse kapak gösterilir. Sayfa
-  okunamazsa oEmbed'e düşülür.
+  okunamazsa hata dönülür ve özgün mesaj kalır.
 - Tumblr önce fxtumblr uyumlu renderer'ı (`FXTUMBLR_DOMAIN`, varsayılan `tpmblr.com`) dener; böylece
   NPF/reblog zinciri ve çoklu medya tek güvenli render görselinde korunur. Renderer erişilemezse public
   OG fallback kullanılır.
