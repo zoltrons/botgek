@@ -1,8 +1,9 @@
-//! `/steam oyun:<ad>`: Steam mağazasında oyun arar ve oyunun kartını gönderir. Seçenek otomatik tamamlamalıdır: yazdıkça mağaza araması önerilir, seçilen öneri
-//! `app:{id}` değeriyle gelir. Öneri seçilmeden yazılan metin aranır ve ilk sonuç kullanılır;
-//! Steam bağlantısı yapıştırılırsa doğrudan o oyun açılır. Kart `/dönüştür` ile aynı yoldan gider.
+//! `/steam oyun:<name>`: searches the Steam store and sends the game's card. The option
+//! autocompletes with store results while typing; a picked suggestion arrives as `app:{id}`. Text
+//! typed without picking one is searched and the first result used; a pasted Steam link opens that
+//! game directly. The card takes the same path as `/dönüştür`.
 //!
-//! `/steamtop` ve `/steamoyuncu oyun:<ad>`: oyuncu sayısı kartları ([`steam_players`]).
+//! `/steamtop` and `/steamoyuncu oyun:<name>`: player count cards ([`steam_players`]).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -27,11 +28,11 @@ pub const STEAM_COMMAND: &str = "steam";
 const TOP_COMMAND: &str = "steamtop";
 const PLAYERS_COMMAND: &str = "steamoyuncu";
 const GAME_OPTION: &str = "oyun";
-/// Otomatik tamamlama önerisinin değeri: `app:1145360`.
+/// Value of an autocomplete suggestion: `app:1145360`.
 const APP_PREFIX: &str = "app:";
-/// Discord en çok 25 öneri gösterir; mağaza araması zaten ~10 döndürür.
+/// Discord shows at most 25 suggestions; the store search returns ~10 anyway.
 const MAX_CHOICES: usize = 10;
-/// Etkileşim üç saniye içinde yanıtlanmalı.
+/// The interaction must be answered within three seconds.
 const SEARCH_BUDGET: Duration = Duration::from_millis(2_200);
 
 pub fn definitions() -> Vec<CreateCommand> {
@@ -64,7 +65,7 @@ pub fn is_steam_command(command: &CommandInteraction) -> bool {
         && [STEAM_COMMAND, TOP_COMMAND, PLAYERS_COMMAND].contains(&command.data.name.as_str())
 }
 
-/// Yazılan metne mağaza önerileri. Arama başarısızsa boş liste döner (Discord "seçenek yok" der).
+/// Store suggestions for the typed text. Empty if the search fails (Discord shows "no options").
 pub async fn autocomplete(ctx: &Context, command: &CommandInteraction, client: &reqwest::Client) {
     let Some(focused) = command.data.autocomplete() else {
         return;
@@ -85,8 +86,8 @@ pub async fn autocomplete(ctx: &Context, command: &CommandInteraction, client: &
         .create_response(&ctx.http, CreateInteractionResponse::Autocomplete(response))
         .await
     {
-        // Kullanıcı yazmaya devam edince eski öneri isteği zaman aşımına düşer; olağan.
-        debug!("Steam önerisi gönderilemedi: {err:?}");
+        // When the user keeps typing, older suggestion requests time out; that is normal.
+        debug!("Steam suggestions could not be sent: {err:?}");
     }
 }
 
@@ -126,7 +127,7 @@ pub async fn handle(
     .await;
 }
 
-/// Seçenek değerinin oyun bağlantısı; hata kullanıcıya gösterilecek metindir.
+/// Game link of an option value; the error is text to show the user.
 async fn find_game(client: &reqwest::Client, input: &str) -> Result<String, String> {
     if let Some(link) = direct_link(input) {
         return Ok(link);
@@ -137,24 +138,25 @@ async fn find_game(client: &reqwest::Client, input: &str) -> Result<String, Stri
             .map(|hit| app_link(hit.appid))
             .ok_or_else(|| format!("Steam'de “{}” bulunamadı.", plain(input))),
         Err(err) => {
-            warn!("Steam araması başarısız: {err}");
+            warn!("Steam search failed: {err}");
             Err("Steam araması şu an yanıt vermiyor, biraz sonra yeniden dene.".into())
         }
     }
 }
 
-/// Yanıtı erteler, kart hazır olunca yerine koyar (SteamDB üç saniyeyi aşabilir).
+/// Defers the response and replaces it when the card is ready (SteamDB can take more than three
+/// seconds).
 async fn reply_card(
     ctx: &Context,
     command: &CommandInteraction,
     card: impl Future<Output = Result<Value, String>>,
 ) {
     if let Err(err) = command.defer(&ctx.http).await {
-        warn!(interaction = %command.id, "Etkileşim ertelenemedi: {err:?}");
+        warn!(interaction = %command.id, "Interaction could not be deferred: {err:?}");
         return;
     }
     let body = card.await.unwrap_or_else(|err| {
-        warn!("Steam oyuncu sayıları alınamadı: {err}");
+        warn!("Steam player counts could not be fetched: {err}");
         json!({ "content": "Steam oyuncu sayıları şu an alınamadı, biraz sonra yeniden dene." })
     });
     if let Err(err) = ctx
@@ -162,12 +164,11 @@ async fn reply_card(
         .edit_original_interaction_response(&command.token, &body, Vec::new())
         .await
     {
-        error!(interaction = %command.id, "Etkileşim yanıtı güncellenemedi: {err:?}");
+        error!(interaction = %command.id, "Interaction response could not be updated: {err:?}");
     }
 }
 
-/// Öneri değeri (`app:123`) ya da yapıştırılmış Steam bağlantısı (oyun ya da haber) → kart
-/// bağlantısı.
+/// Suggestion value (`app:123`) or pasted Steam link (game or news) → card link.
 fn direct_link(input: &str) -> Option<String> {
     if let Some(id) = input.strip_prefix(APP_PREFIX) {
         return id.trim().parse().ok().filter(|id| *id > 0).map(app_link);
@@ -184,10 +185,10 @@ fn app_link(appid: u64) -> String {
 async fn search(client: &reqwest::Client, term: &str) -> Result<Vec<SearchHit>, String> {
     tokio::time::timeout(SEARCH_BUDGET, steam::search(client, term))
         .await
-        .map_err(|_| "Steam araması zaman aşımına uğradı".to_string())?
+        .map_err(|_| "Steam search timed out".to_string())?
 }
 
-/// Kullanıcının yazdığı metin hata mesajında: markdown ve bahsetmeler etkisiz.
+/// The user's text goes into the error message: markdown and mentions are neutralized.
 fn plain(input: &str) -> String {
     crate::utils::truncate_chars(
         &crate::converters::builtin::render::escape_markdown(input).replace('@', "@\u{200b}"),
@@ -213,16 +214,21 @@ mod tests {
                 "https://store.steampowered.com/news/app/700330/view/685271070563894457?l=english"
             ),
             Some("https://store.steampowered.com/news/app/700330/view/685271070563894457".into()),
-            "haber bağlantısı haber kartına gider"
+            "a news link leads to the news card"
         );
         assert_eq!(direct_link("app:0"), None);
         assert_eq!(direct_link("hades"), None);
-        assert_eq!(direct_link("1984"), None, "sayı oyun adı olabilir: aranır");
+        assert_eq!(
+            direct_link("1984"),
+            None,
+            "a number may be a game name: it is searched"
+        );
     }
 
     #[test]
     fn command_option_autocompletes() {
-        let json = serde_json::to_value(&definitions()[0]).expect("komut JSON'a çevrilmeli");
+        let json =
+            serde_json::to_value(&definitions()[0]).expect("the command must serialize to JSON");
         assert_eq!(json["name"], STEAM_COMMAND);
         assert_eq!(json["options"][0]["name"], GAME_OPTION);
         assert_eq!(json["options"][0]["autocomplete"], true);

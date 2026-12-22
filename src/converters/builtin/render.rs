@@ -1,8 +1,7 @@
-//! Medya planlama ve indirme katmanı (kart **yalnızca** Components V2 olarak gönderilir).
+//! Media planning and download layer (the card is sent **only** as Components V2).
 //!
-//! Gönderinin medyası (video/görsel/GIF) bütçelerle paralel indirilir; indirilen dosyalar
-//! `attachment://` referansıyla kartın **Media Gallery** bileşenine bağlanır. Klasik
-//! `CreateEmbed` düzeni kaldırılmıştır.
+//! The post's media (video/image/GIF) are resolved in parallel within time budgets; downloaded
+//! files are linked to the card's **Media Gallery** as `attachment://` references.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -72,55 +71,56 @@ pub fn apply_visibility(
     visible
 }
 
-/// Video **birleştirme** bütçesi.
+/// Budget for **merging** a video.
 ///
-/// Kart "anında" görünmelidir; yalnızca sesi ayrı akışta gelen platformlarda (Reddit) video
-/// indirilip sesiyle birleştirilir ve bu iş bütçeyi aşarsa video kartta uzak bağlantıyla
-/// (sessiz) oynar. Diğer tüm medya **hiç indirilmez** — CDN bağlantısı yeterlidir.
+/// The card should appear instantly. Only platforms with a separate audio stream (Reddit) have
+/// their video downloaded and merged with its sound; past this budget the video plays in the card
+/// from the remote link (silent). All other media are **never downloaded**: the CDN link is enough.
 pub const VIDEO_MERGE_BUDGET: Duration = Duration::from_millis(5_000);
 
-/// Videosu **ayrı ses akışıyla** sunulan platformlar (Reddit): video ve ses ayrı medya
-/// playlist'lerinde gelir, sesli oynatma ancak ikisi indirilip tek MP4'e birleştirilerek
-/// mümkündür. Bu yüzden bu platformlarda video indirme **medya yöntemi ayarından bağımsız**
-/// olarak zorunludur (görseller ayarı izlemeye devam eder).
+/// Platforms whose video comes with a **separate audio stream** (Reddit): playback with sound
+/// requires downloading both and merging them into one MP4, so the video download is mandatory
+/// here, **regardless of the media method setting** (images still follow it).
 ///
-/// Spotify önizlemesi MP3'tür ve kartta oynamaz; kapakla tek MP4'e çevrilip ek olarak
-/// gönderilir (bkz. `spotify_video`).
+/// The Spotify preview is an MP3 and does not play on a card; it is turned into an MP4 with the
+/// cover and attached (see `spotify_video`).
 ///
-/// Facebook'un MP4 adresi imzalıdır ve süresi dolar; eski kartta da oynasın diye eklenir.
-/// Twitch'inki de öyledir ama kart beklemez: video sonradan eklenir ([`keeps_video`]).
+/// Facebook's MP4 address is signed and expires; the file is attached so old cards keep playing.
+/// The same holds for Twitch, but its card does not wait: the video is added later
+/// ([`keeps_video`]).
 fn video_requires_download(platform_key: &str) -> bool {
     matches!(platform_key, "reddit" | "spotify" | "facebook")
 }
 
-/// Kart uzak video adresiyle hemen gönderilir, ama adres kalıcı değildir (Twitch: ~20 saat; Kick:
-/// üçüncü taraf servis): video arka planda indirilip karta dosya olarak eklenir.
+/// The card goes out right away with the remote video address, which is not permanent (Twitch: ~20
+/// h; Kick: a third-party service): the video is downloaded in the background and attached to the
+/// card.
 pub fn keeps_video(platform: crate::converters::parser::Platform) -> bool {
     use crate::converters::parser::Platform;
     matches!(platform, Platform::Twitch | Platform::Kick)
 }
 
-/// Arka planda eklenen videonun üst sınırı: yükseltilmiş sunucuda da ortak bellek bütçesini
-/// ([`MEDIA_BUDGET_MIB`]) tüketip kullanıcının beklediği videoları engellemesin.
+/// Size limit of a video attached in the background: even in a boosted server it must not use up
+/// the shared memory budget ([`MEDIA_BUDGET_MIB`]) and block the videos users are waiting for.
 const KEPT_VIDEO_MAX_BYTES: u64 = 25 * 1024 * 1024;
-/// Arka planda ya da Apps → Yenile'de videonun beklendiği en uzun süre.
+/// Maximum wait for the video in the background or in Apps → Yenile.
 const KEPT_VIDEO_BUDGET: Duration = Duration::from_secs(15);
 
-/// Ayarlardan türetilen render davranışı (**tek mod: doğrudan**).
+/// Render behavior derived from the settings (**single mode: direct**).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "her bool ayrı bir sunucu ayarı; birbirinden bağımsız açılıp kapanır"
+    reason = "each bool is a separate server setting, toggled independently"
 )]
 pub struct RenderOptions {
-    /// Video **zorunlu** indirilir (platform gereği): Reddit'te ses ayrı akışta tutulduğu
-    /// için kart içi video ancak video+ses birleştirilerek sesli oynar.
+    /// The video **must** be downloaded (platform requirement): Reddit keeps audio in a separate
+    /// stream, so an in-card video has sound only after merging.
     pub video_requires_download: bool,
-    /// İndirmenin beklendiği en uzun süre.
+    /// Maximum wait for the download.
     pub video_budget: Duration,
     pub max_images: u8,
     pub max_video_mb: u8,
-    /// Hedef kanaldaki dosya başına Discord sınırı (bayt); bilinmiyorsa varsayılan.
+    /// Discord's per-file limit in the target channel (bytes); the default if unknown.
     pub file_limit: u64,
     pub show_metrics: bool,
     pub show_timestamp: bool,
@@ -129,16 +129,16 @@ pub struct RenderOptions {
 }
 
 impl RenderOptions {
-    /// Platforma göre uyarlanmış render seçenekleri.
+    /// Render options adapted to the platform.
     ///
-    /// Kart tek modda çalışır: **hiçbir medya indirilmez** (görseller/GIF'ler CDN
-    /// bağlantısıyla kartın içinde gösterilir). **İstisnalar** sesi ayrı akışta gelen
-    /// Reddit videosu ve Spotify önizlemesidir ([`Self::video_requires_download`]).
+    /// The card has a single mode: **no media are downloaded** (images/GIFs are shown from their
+    /// CDN links). The **exceptions** are Reddit videos with separate audio and the Spotify preview
+    /// ([`Self::video_requires_download`]).
     pub fn from_engine(engine: &EngineSettings, platform_key: &str) -> Self {
         Self {
             video_requires_download: video_requires_download(platform_key),
             video_budget: VIDEO_MERGE_BUDGET,
-            // Components V2 galerisi 10 öğeye kadar destekler.
+            // The Components V2 gallery supports up to 10 items.
             max_images: super::v2::MEDIA_GALLERY_LIMIT as u8,
             max_video_mb: engine.max_video_mb,
             file_limit: DISCORD_FILE_LIMIT,
@@ -149,7 +149,7 @@ impl RenderOptions {
         }
     }
 
-    /// Kalıcı olmayan video adresini ([`keeps_video`]) dosyaya çeviren seçenekler.
+    /// Options that turn a non-permanent video address ([`keeps_video`]) into a file.
     pub fn keeping_video(&self) -> Self {
         Self {
             video_requires_download: true,
@@ -159,52 +159,51 @@ impl RenderOptions {
         }
     }
 
-    /// Video indirme ve Discord'a yükleme üst sınırı: ayar ne olursa olsun hedefin dosya sınırını
-    /// aşmaz.
+    /// Limit for downloading a video and uploading it to Discord: never above the target's file
+    /// limit, whatever the setting.
     pub fn max_video_bytes(&self) -> u64 {
         (self.max_video_mb as u64 * 1024 * 1024).min(self.file_limit)
     }
 }
 
-/// İndirme planı (**tek mod: doğrudan**): hangi medya kartın içinde gösterilecek.
+/// Download plan (**single mode: direct**): which media are shown on the card.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MediaPlan {
-    /// Kartta gösterilecek görsel URL'leri (CDN bağlantısı; indirilmez).
+    /// Image URLs shown on the card (CDN links; not downloaded).
     pub remote_images: Vec<String>,
-    /// Kartın içinde oynayacak video URL'i.
+    /// URL of the video that plays on the card.
     pub video: Option<String>,
-    /// Animasyonlu GIF kaynakları (X: sessiz mp4) → kartta gerçek `.gif` olarak gösterilir.
+    /// Animated GIF sources (X: silent mp4) → shown on the card as a real `.gif`.
     pub gifs: Vec<String>,
 }
 
-/// Medya indirme sonucu.
+/// Result of the media download.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedMedia {
-    /// Embed'de gösterilecek görseller (`attachment://...` veya uzak URL).
+    /// Images shown in the embed (`attachment://...` or remote URL).
     pub images: Vec<String>,
-    /// Mesaja eklenecek dosyalar.
+    /// Files to attach to the message.
     pub attachments: Vec<CreateAttachment>,
-    /// Botun indirdiği ya da ürettiği videonun `attachment://` referansı.
+    /// `attachment://` reference of the video the bot downloaded or produced.
     pub attached_video: Option<String>,
-    /// Video eklenemediyse doğrudan bağlantı (mesaj metnine yazılır).
+    /// Direct link if the video could not be attached (written into the message text).
     pub video_link: Option<String>,
-    /// Ekler gönderilene dek bellekte durur; yuva bu değerle birlikte serbest kalır.
+    /// Attachments stay in memory until sent; the slot is released together with this value.
     pub(super) memory_slot: Option<Arc<OwnedSemaphorePermit>>,
 }
 
-/// Aynı anda bellekte tutulabilecek medya eki bütçesi (MiB). Bir ek gönderim sırasında iki kopya
-/// (dosya + multipart gövde) tutar: 100 MiB ~200 MB eder, 256 MB sınırına sığar. Kart üst sınırı
-/// kadar yer ayırır; yer yoksa beklemez, uzak bağlantıya düşer.
+/// Budget for media attachments held in memory at once (MiB). While sending, an attachment exists
+/// twice (file + multipart body): 100 MiB makes ~200 MB, which fits the 256 MB limit. A card
+/// reserves its upper limit; with no room it does not wait but falls back to the remote link.
 const MEDIA_BUDGET_MIB: usize = 100;
 static MEDIA_SLOTS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MEDIA_BUDGET_MIB)));
 
-/// Gönderi medyasını indirme planına çevirir.
+/// Turns the post's media into a download plan.
 ///
-/// Gönderiye **hiç medya eklenmemişse** (alıntılayan kişi görsel/video eklemediyse) alıntı
-/// **zincirindeki** ilk medya plana alınır: önce alıntılanan gönderi, o da medyasızsa onun
-/// alıntısı (3 seviyeye kadar). X'in kendi kartı da böyle yapar: alıntılayan medya
-/// eklemediyse alıntının (veya alıntının alıntısının) videosu kartın içinde oynar.
+/// If the post has **no media at all**, the first media in the quote **chain** are used: the quoted
+/// post, or, if it has none either, its own quote (up to 3 levels). X's card does the same: the
+/// quote's (or nested quote's) video plays in the card.
 pub fn plan_media(post: &BuiltinPost, options: &RenderOptions) -> MediaPlan {
     let mut plan = MediaPlan::default();
     let max_images = options.max_images as usize;
@@ -231,8 +230,8 @@ pub fn plan_media(post: &BuiltinPost, options: &RenderOptions) -> MediaPlan {
         next = candidate.quote.as_deref();
     }
 
-    // Link kartı (X'in link önizlemesi): gönderide gösterilecek medya yoksa önizleme görseli
-    // galeriye eklenir. İndirilmez: `og:image` adresi doğrudan gösterilir.
+    // Link card (X's link preview): if the post has no media to show, the preview image goes into
+    // the gallery. Not downloaded: the `og:image` address is shown directly.
     if max_images > 0
         && plan_is_empty(&plan)
         && let Some(image) = post
@@ -247,26 +246,25 @@ pub fn plan_media(post: &BuiltinPost, options: &RenderOptions) -> MediaPlan {
     plan
 }
 
-/// Planda gösterilecek medya var mı?
+/// Does the plan contain media to show?
 fn plan_is_empty(plan: &MediaPlan) -> bool {
     plan.video.is_none() && plan.gifs.is_empty() && plan.remote_images.is_empty()
 }
 
-/// Tek bir medyayı plana ekler: GIF'ler ayrı tutulur, ilk video kazanır, görseller
-/// `max_images` ile sınırlanır.
+/// Adds one media item to the plan: GIFs are kept apart, the first video wins, images are limited
+/// by `max_images`.
 fn push_media(plan: &mut MediaPlan, media: &Media, max_images: usize) {
-    // Animasyonlu GIF: sessiz mp4 olarak indirilir ve gerçek `.gif`'e çevrilir
-    // (video oynatıcısı çıkmasın diye video alanına konmaz).
-    // Ancak servis yalnızca belirli platformları (örn. Twitter) destekler;
-    // dönüştürülemeyen (Reddit vb.) mp4 formatındaki GIF'ler video olarak işlenir
-    // ki kartta kırık görsel yerine oynatılabilir bir video çıksın.
+    // Animated GIF: a silent mp4 turned into a real `.gif` (kept out of the video field so that no
+    // video player appears). The service supports only certain platforms (e.g. Twitter); mp4 GIFs
+    // it cannot convert (Reddit etc.) are treated as videos, giving a playable video instead of a
+    // broken image.
     if media.kind == MediaKind::Gif && media::gif_convert_url(&media.url).is_some() {
         if plan.gifs.len() < max_images {
             plan.gifs.push(media.url.clone());
         }
         return;
     }
-    // Servisin desteklemediği GIF (örn. Reddit i.redd.it/*.mp4): video olarak devam et.
+    // A GIF the service does not support (e.g. Reddit i.redd.it/*.mp4): continue as a video.
 
     if media.is_video() {
         if plan.video.is_none() {
@@ -281,11 +279,11 @@ fn push_media(plan: &mut MediaPlan, media: &Media, max_images: usize) {
     plan.remote_images.push(media.url.clone());
 }
 
-/// Planı uygular: **hiçbir medya indirilmez** (görseller/GIF'ler CDN bağlantısıyla kartta
-/// gösterilir). **Tek istisna** sesi ayrı akışta gelen Reddit videosudur: sesli oynatma için
-/// video+ses birleştirilir ve sonuç mesaja **ek** olarak gönderilir; bütçe dolarsa video
-/// kartta uzak bağlantıyla (sessiz) oynar. Spotify önizlemesi de aynı yoldan kapakla MP4'e
-/// çevrilir; üretilemezse Spotify kartı uzak bağlantıyı kullanmaz (bkz. `v2::build_payload`).
+/// Applies the plan: **no media are downloaded** (images/GIFs are shown from their CDN links). The
+/// exceptions are Reddit videos, whose separate audio is merged in and the result **attached**
+/// (past the budget the video plays from the remote link, silent), and the Spotify preview, which
+/// becomes an MP4 with the cover; if that fails the Spotify card does not use the remote link (see
+/// `v2::build_payload`).
 pub async fn resolve_media(
     client: &reqwest::Client,
     post: &BuiltinPost,
@@ -313,7 +311,8 @@ pub async fn resolve_media(
     resolved
 }
 
-/// Videoyu ek olarak indirmeyi dener; bellek yuvası yoksa ya da indirilemezse uzak yedeğe düşer.
+/// Tries to download the video as an attachment; without a memory slot or on failure falls back to
+/// the remote link.
 async fn attach_video(
     client: &reqwest::Client,
     post: &BuiltinPost,
@@ -321,8 +320,8 @@ async fn attach_video(
     options: &RenderOptions,
     resolved: &mut ResolvedMedia,
 ) {
-    // `download_video`: Reddit videolarında video+ses birleştirmesini, Spotify önizlemesinde
-    // kapak+ses MP4 üretimini dener (ffmpeg'siz). Spotify için kapak, medyanın posteridir.
+    // `download_video`: tries video+audio merging for Reddit and the cover+audio MP4 for a Spotify
+    // preview (without ffmpeg). For Spotify the cover is the media's poster.
     let max_bytes = options.max_video_bytes();
     let poster = post
         .media
@@ -337,14 +336,15 @@ async fn attach_video(
         });
         within(options.video_budget, handle).await
     } else {
-        debug!("Medya bellek yuvaları dolu, video indirilmiyor: {video_url}");
+        debug!("Media memory slots are full, not downloading the video: {video_url}");
         None
     };
 
     let Some(file) = file else {
-        // İndirilemedi ya da bütçe doldu: video kartın içinde uzak bağlantıyla (sessiz) oynar.
+        // Download failed or budget exhausted: the video plays in the card from the remote link
+        // (silent).
         debug!(
-            "Video ek olarak indirilemedi (bütçe {} ms), uzak bağlantı kullanılıyor: {video_url}",
+            "Video could not be downloaded as an attachment (budget {} ms), using the remote link: {video_url}",
             options.video_budget.as_millis()
         );
         return;
@@ -354,20 +354,20 @@ async fn attach_video(
         .attachments
         .push(media::to_attachment(file, post.sensitive));
     resolved.attached_video = Some(format!("attachment://{name}"));
-    // Video artık kartın içinde (ek olarak) oynar: uzak bağlantıya gerek yok.
+    // The video now plays in the card as an attachment: no remote link needed.
     resolved.video_link = None;
 }
 
-/// Medyayı **hiç indirmeden** karta bağlar (kartın tek modu).
+/// Links the media to the card **without downloading** (the card's only mode).
 ///
-/// - Görseller: CDN'in hafif `large` varyantı (kart anında yüklenir).
-/// - Video: veri aşamasında seçilen mp4 varyantı kartın içinde oynar.
-/// - GIF: vxTwitter gifconvert servisi → gerçek animasyonlu görsel olarak kartta oynar.
+/// - Images: the CDN's light `large` variant (the card loads instantly).
+/// - Video: the mp4 variant picked in the data phase plays in the card.
+/// - GIF: vxTwitter's gifconvert service → plays in the card as a real animated image.
 ///
-/// Hiçbir ağ isteği yapılmaz: bu yüzden medya fazı ~0 ms'dir ve Discord'a dosya yüklenmez.
+/// No network request is made, so the media phase takes ~0 ms and no file is uploaded to Discord.
 pub fn direct_media(plan: &MediaPlan) -> ResolvedMedia {
     let mut resolved = ResolvedMedia {
-        // Video kartın içinde oynar (medya galerisinin ilk öğesi).
+        // The video plays in the card (first item of the media gallery).
         video_link: plan.video.clone(),
         ..ResolvedMedia::default()
     };
@@ -384,20 +384,19 @@ pub fn direct_media(plan: &MediaPlan) -> ResolvedMedia {
     resolved
 }
 
-/// Dosya eki olarak indirilemeyen veya doğrudan moddaki GIF'in uzak bağlantısı:
-/// vxTwitter gifconvert servisi (`gifconvert.vxtwitter.com`) varsa animasyonlu AVIF
-/// bağlantısı kullanılır (kartta animasyonlu görsel gibi oynar), yoksa orijinal bağlantı korunur.
+/// Remote link of a GIF that is not downloaded: vxTwitter's gifconvert service
+/// (`gifconvert.vxtwitter.com`) supplies an animated AVIF link that plays like an animated image;
+/// otherwise the original link is kept.
 pub fn remote_gif_url(url: &str) -> String {
     media::gif_convert_url(url).unwrap_or_else(|| url.to_string())
 }
 
-/// Bir indirme görevini **süre bütçesi** içinde bekler. Bütçe dolarsa görev iptal edilir
-/// (yarıda kalan indirme ağ trafiğini de tüketmez) ve `None` döner; çağıran taraf uzak
-/// bağlantıya düşerek kartı yine anında gönderir.
+/// Waits for a download task within a **time budget**. Past the budget the task is cancelled (so it
+/// uses no more traffic) and `None` is returned; the caller falls back to the remote link.
 async fn within<T>(budget: Duration, mut handle: tokio::task::JoinHandle<Option<T>>) -> Option<T> {
     match tokio::time::timeout(budget, &mut handle).await {
         Ok(Ok(value)) => value,
-        // Görev panikledi: dönüşüm bozulmaz, medya uzak bağlantıya düşer.
+        // The task panicked: the conversion goes on, the media fall back to the remote link.
         Ok(Err(_)) => None,
         Err(_) => {
             handle.abort();
@@ -414,7 +413,7 @@ pub fn format_count(value: u64) -> String {
         format!("{text}{suffix}")
     }
 
-    // Üst sınırlar yuvarlamayı hesaba katar: 999_950 "1000K" değil "1M" yazılır.
+    // The limits account for rounding: 999_950 is written "1M", not "1000K".
     match value {
         0..=999 => value.to_string(),
         1_000..=999_949 => scaled(value, 1_000.0, "K"),
@@ -423,12 +422,11 @@ pub fn format_count(value: u64) -> String {
     }
 }
 
-/// Kullanıcı kaynaklı metinlerde Discord markdown'ını etkisiz hâle getirir.
+/// Neutralizes Discord markdown in user-supplied text.
 ///
-/// **`_` kaçırılmaz:** Discord (CommonMark) **kelime içindeki** alt çizgileri vurgu
-/// başlatıcı saymaz; `world_record_egg` gibi kullanıcı adları olduğu gibi görünür.
-/// Kaçırıldığında kart, kullanıcı adında olmayan bir `\` gösteriyordu
-/// (`world\_record\_egg`).
+/// **`_` is not escaped:** Discord (CommonMark) does not treat underscores **inside a word** as
+/// emphasis, so usernames like `world_record_egg` show as is. Escaping them put a stray `\` on the
+/// card (`world\_record\_egg`).
 pub fn escape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -440,7 +438,7 @@ pub fn escape_markdown(text: &str) -> String {
     out
 }
 
-/// Spoiler dosyalarında `attachment://` referansının gerçek dosya adını verir.
+/// Actual file name of the `attachment://` reference for spoiler files.
 fn attachment_name(filename: &str, spoiler: bool) -> String {
     if spoiler {
         format!("SPOILER_{filename}")
@@ -499,10 +497,10 @@ mod tests {
     fn sample_post() -> BuiltinPost {
         let mut post = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/kullanici/status/1",
-            Author::new("Ad", "kullanici"),
+            "https://x.com/user/status/1",
+            Author::new("Ad", "user"),
         );
-        post.text = "merhaba dünya".to_string();
+        post.text = "hello world".to_string();
         post
     }
 
@@ -526,11 +524,11 @@ mod tests {
         let engine = EngineSettings::default();
         assert!(
             RenderOptions::from_engine(&engine, "reddit").video_requires_download,
-            "Reddit: ses ayrı akışta → video zorunlu indirilir"
+            "Reddit: audio in a separate stream → the video must be downloaded"
         );
         assert!(
             RenderOptions::from_engine(&engine, "spotify").video_requires_download,
-            "Spotify: MP3 önizleme kapakla MP4'e çevrilir"
+            "Spotify: the MP3 preview becomes an MP4 with the cover"
         );
         assert!(RenderOptions::from_engine(&engine, "facebook").video_requires_download);
         for platform in [
@@ -543,7 +541,7 @@ mod tests {
         ] {
             assert!(
                 !RenderOptions::from_engine(&engine, platform).video_requires_download,
-                "{platform}: indirme yok"
+                "{platform}: no download"
             );
         }
     }
@@ -565,7 +563,7 @@ mod tests {
         assert_eq!(
             plan.video.as_deref(),
             Some("https://cdn/v1.mp4"),
-            "ilk video kazanır"
+            "the first video wins"
         );
         assert_eq!(
             plan.remote_images,
@@ -573,7 +571,7 @@ mod tests {
                 "https://cdn/1.jpg".to_string(),
                 "https://cdn/2.jpg".to_string()
             ],
-            "görseller `max_images` ile sınırlanır ve bağlantı olarak kalır"
+            "images are limited by `max_images` and stay links"
         );
     }
 
@@ -583,8 +581,11 @@ mod tests {
         post.media = vec![gif("https://video.twimg.com/tweet_video/x.mp4")];
 
         let plan = plan_media(&post, &options());
-        assert_eq!(plan.gifs.len(), 1, "GIF'ler ayrı tutulur");
-        assert!(plan.video.is_none(), "GIF video alanına konmaz");
+        assert_eq!(plan.gifs.len(), 1, "GIFs are kept apart");
+        assert!(
+            plan.video.is_none(),
+            "a GIF does not go into the video field"
+        );
     }
 
     #[test]
@@ -593,7 +594,7 @@ mod tests {
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            Author::new("Other", "diger"),
         );
         quote.media = vec![video("https://cdn/q.mp4", "https://cdn/q.jpg")];
         post.quote = Some(Box::new(quote));
@@ -613,7 +614,10 @@ mod tests {
         let plan = plan_media(&post, &options());
         let resolved = direct_media(&plan);
 
-        assert!(resolved.attachments.is_empty(), "Discord'a dosya yüklenmez");
+        assert!(
+            resolved.attachments.is_empty(),
+            "no file is uploaded to Discord"
+        );
         assert!(resolved.attached_video.is_none());
         assert_eq!(resolved.video_link.as_deref(), Some("https://cdn/v1.mp4"));
         assert_eq!(
@@ -622,7 +626,7 @@ mod tests {
                 "https://cdn/1.jpg".to_string(),
                 "https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2Fx.mp4".to_string(),
             ],
-            "görsel CDN bağlantısı + GIF servisi bağlantısı"
+            "image CDN link + GIF service link"
         );
     }
 
@@ -635,11 +639,12 @@ mod tests {
         let plan = plan_media(&post, &options);
 
         let resolved = resolve_media(&client, &post, &plan, &options).await;
-        assert!(resolved.attachments.is_empty(), "indirme yok");
+        assert!(resolved.attachments.is_empty(), "no download");
         assert_eq!(resolved.video_link.as_deref(), Some("https://cdn/v1.mp4"));
     }
 
-    /// Yuvalar doluyken video belleğe alınmaz, uzak bağlantıya düşülür; yuva boşalınca geri gelir.
+    /// With the slots full the video is not loaded into memory and falls back to the remote link;
+    /// it returns once a slot frees up.
     #[tokio::test]
     async fn full_media_slots_fall_back_to_the_remote_link() {
         let held = MEDIA_SLOTS
@@ -679,11 +684,12 @@ mod tests {
         assert_eq!(format_count(1_234), "1.2K");
         assert_eq!(format_count(2_500_000), "2.5M");
         assert_eq!(
-            escape_markdown("**kalın** [link]"),
-            "\\*\\*kalın\\*\\* \\[link\\]"
+            escape_markdown("**bold** [link]"),
+            "\\*\\*bold\\*\\* \\[link\\]"
         );
-        assert_eq!(escape_markdown("normal metin"), "normal metin");
-        // Discord kelime içi `_`yi vurgu saymaz: kaçış eklenirse kartta `\` görünür.
+        assert_eq!(escape_markdown("plain text"), "plain text");
+        // Discord does not treat an intra-word `_` as emphasis: an escape would show `\` on the
+        // card.
         assert_eq!(escape_markdown("world_record_egg"), "world_record_egg");
     }
 
@@ -696,10 +702,10 @@ mod tests {
         assert_eq!(
             plan_media(&post, &options).remote_images,
             vec!["https://cdn.example.com/onizleme.jpg".to_string()],
-            "medyasız gönderide önizleme görseli galeriye girer"
+            "without media the preview image goes into the gallery"
         );
 
-        // Gönderi kendi medyasını taşıyorsa link kartı görseli plana alınmaz.
+        // If the post has its own media, the link card image is not planned.
         post.media = vec![image("https://cdn/1.jpg")];
         assert_eq!(
             plan_media(&post, &options).remote_images,
@@ -716,7 +722,7 @@ mod tests {
         let plan = plan_media(&post, &options);
         assert!(
             plan.remote_images.is_empty(),
-            "görsel yoksa galeri boş kalır"
+            "without an image the gallery stays empty"
         );
         assert!(plan_is_empty(&plan));
     }
@@ -764,7 +770,7 @@ mod tests {
     fn visibility_applies_to_quotes_and_prevents_hidden_quote_media_fallback() {
         let mut post = sample_post();
         let mut quote = sample_post();
-        quote.text = "gizli alıntı".to_string();
+        quote.text = "hidden quote".to_string();
         quote.sensitive = true;
         quote.media = vec![image("https://cdn/hidden.jpg")];
         post.quote = Some(Box::new(quote));
@@ -805,12 +811,12 @@ mod tests {
         assert_eq!(attachment.filename, filename);
     }
 
-    /// Örnek link kartı (X'in harici bağlantı önizlemesi).
+    /// Sample link card (X's external link preview).
     fn link_preview(image: Option<&str>) -> LinkPreview {
         LinkPreview {
             url: "https://example.com/haber".to_string(),
-            title: Some("Haber başlığı".to_string()),
-            description: Some("Kısa açıklama".to_string()),
+            title: Some("News title".to_string()),
+            description: Some("Short description".to_string()),
             image: image.map(str::to_string),
             site_name: Some("example.com".to_string()),
         }

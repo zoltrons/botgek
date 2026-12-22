@@ -1,52 +1,52 @@
-// Sürüm türetme mantığı — **TEK KAYNAK**.
+// Version derivation logic, the **SINGLE SOURCE**.
 //
-// Bu dosya hem `build.rs` (derleme zamanı) hem `src/version.rs` (çalışma zamanı) tarafından
-// `include!` edilir: aynı girdiler → aynı sonuç. Kopya mantık yoktur, dış bağımlılık yoktur.
+// `include!`d by both `build.rs` (build time) and `src/version.rs` (runtime): same inputs → same
+// result. No external dependencies.
 //
-// Sözleşme (semver):
-//   * `Cargo.toml` sürümü **taban** sürümdür; release script'i onu güncelleyip `vX.Y.Z`
-//     etiketi atar.
-//   * Etiketin tam üstünde ve çalışma ağacı temizse → sürüm yalın `X.Y.Z` olur (`is_release`).
-//   * Etiketten sonraki commit'lerde → build metadata eklenir: `X.Y.Z+5.g8fc2692`
-//     (5 commit, kısa sha). Kirli ağaçta `.dirty` eklenir.
-//   * Hiç etiket yoksa → `X.Y.Z+dev.g8fc2692` (geliştirme sürümü).
-//   * Git/etiket bilgisi hiç yoksa → `X.Y.Z+local`.
+// Contract (semver):
+// * The `Cargo.toml` version is the **base**; the release script updates it and creates the
+//   `vX.Y.Z` tag.
+// * Exactly on the tag with a clean tree → plain `X.Y.Z` (`is_release`).
+// * Commits after the tag → build metadata `X.Y.Z+5.g8fc2692` (5 commits, short sha), plus `.dirty`
+//   for a dirty tree.
+// * No tag at all → `X.Y.Z+dev.g8fc2692` (development version).
+// * No git/tag information → `X.Y.Z+local`.
 
-/// Derlemeye gömülen (ve çalışma zamanında yeniden çözülen) ham sürüm girdileri.
+/// Raw version inputs embedded at build time (and derived again at runtime).
 #[derive(Debug, Clone, Default)]
 pub struct RawVersionInputs<'a> {
-    /// `Cargo.toml` sürümü — sürümün tabanı.
+    /// The `Cargo.toml` version, the base.
     pub pkg_version: &'a str,
-    /// Açık sürüm override'ı (`BOTGEK_BUILD_VERSION`; CI tag derlemesinde `vX.Y.Z`).
+    /// Explicit version override (`BOTGEK_BUILD_VERSION`; `vX.Y.Z` in a CI tag build).
     pub override_version: Option<&'a str>,
-    /// `git describe --tags --long --dirty --always --match "v[0-9]*"` çıktısı.
+    /// Output of `git describe --tags --long --dirty --always --match "v[0-9]*"`.
     pub describe: Option<&'a str>,
-    /// `git rev-parse --short HEAD` (describe yoksa kullanılır).
+    /// `git rev-parse --short HEAD` (used without a describe output).
     pub git_sha: Option<&'a str>,
 }
 
-/// Ham girdilerden türetilen sürüm bilgisi.
+/// Version information derived from the raw inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DerivedVersion {
-    /// Semver taban (ör. `X.Y.Z`) — API ve bildirimlerde bu kullanılır.
+    /// Semver base (e.g. `X.Y.Z`), used in the API and notifications.
     pub semver: String,
-    /// Tam gösterim (ör. `X.Y.Z+5.g8fc2692.dirty`).
+    /// Full version (e.g. `X.Y.Z+5.g8fc2692.dirty`).
     pub display: String,
-    /// `v` önekli tam gösterim (ör. `vX.Y.Z+5.g8fc2692`).
+    /// Full version with a `v` prefix (e.g. `vX.Y.Z+5.g8fc2692`).
     pub full: String,
-    /// Tam etiket isabeti + temiz ağaç → yayın sürümü.
+    /// Exact tag match + clean tree → release.
     pub is_release: bool,
-    /// Çalışma ağacı kirli mi (`git describe` `-dirty`)?
+    /// Is the working tree dirty (`-dirty` from `git describe`)?
     pub is_dirty: bool,
-    /// Etiketten bu yana commit sayısı (etiket yoksa `None`).
+    /// Commits since the tag (`None` without one).
     pub commits_since_tag: Option<u32>,
-    /// En yakın etiket (ör. `vX.Y.Z`), yoksa `None`.
+    /// Nearest tag (e.g. `vX.Y.Z`), or `None`.
     pub tag: Option<String>,
-    /// Kısaltılmış commit kimliği, yoksa `None`.
+    /// Short commit id, or `None`.
     pub git_sha: Option<String>,
 }
 
-/// `git describe` çıktısının çözümlenmiş hâli.
+/// Parsed `git describe` output.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct DescribeParts {
     tag: Option<String>,
@@ -55,10 +55,10 @@ struct DescribeParts {
     dirty: bool,
 }
 
-/// `git describe --tags --long --dirty --always --match "v[0-9]*"` çıktısını çözümler.
+/// Parses the output of `git describe --tags --long --dirty --always --match "v[0-9]*"`.
 ///
-/// Kabul edilen biçimler: `vX.Y.Z-5-g8fc2692`, `vX.Y.Z-0-g8fc2692-dirty`, `8fc2692`
-/// (etiket yok) ve `8fc2692-dirty`. Başka her şey `Default` (boş) döner.
+/// Accepted forms: `vX.Y.Z-5-g8fc2692`, `vX.Y.Z-0-g8fc2692-dirty`, `8fc2692` (no tag) and
+/// `8fc2692-dirty`. Anything else returns `Default` (empty).
 fn parse_describe(raw: &str) -> DescribeParts {
     let raw = raw.trim();
     let (rest, dirty) = match raw.strip_suffix("-dirty") {
@@ -66,7 +66,7 @@ fn parse_describe(raw: &str) -> DescribeParts {
         None => (raw, false),
     };
 
-    // "…-<n>-g<sha>" soneki: etiketli sürüm biçimi.
+    // "…-<n>-g<sha>" suffix: the tagged form.
     if let Some(index) = rest.rfind("-g") {
         let (left, sha_part) = rest.split_at(index);
         let sha = &sha_part[2..];
@@ -86,7 +86,7 @@ fn parse_describe(raw: &str) -> DescribeParts {
         }
     }
 
-    // Etiket yok: `git describe --always` yalnızca kısaltılmış SHA basar.
+    // No tag: `git describe --always` prints only the short SHA.
     if is_hex(rest) {
         return DescribeParts {
             tag: None,
@@ -104,13 +104,13 @@ fn parse_describe(raw: &str) -> DescribeParts {
     }
 }
 
-/// Yalnızca küçük harfli hex karakterlerden oluşuyor mu (boş hariç)?
+/// Only lowercase hex characters (and not empty)?
 fn is_hex(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Sürüm dizgesini normalize eder: baştaki `refs/tags/` ve `v` öneki atılır, semver
-/// biçimi doğrulanır. Geçersizse boş dizge döner.
+/// Normalizes a version string: strips a leading `refs/tags/` and `v` and validates the semver
+/// form. Returns an empty string if invalid.
 fn normalize_semver(raw: &str) -> String {
     let trimmed = raw.trim();
     let trimmed = trimmed.strip_prefix("refs/tags/").unwrap_or(trimmed);
@@ -122,7 +122,7 @@ fn normalize_semver(raw: &str) -> String {
     }
 }
 
-/// `MAJOR.MINOR.PATCH` (+ isteğe bağlı `-ön-sürüm`) biçiminde mi?
+/// Is it `MAJOR.MINOR.PATCH` (+ optional `-prerelease`)?
 fn is_semver(value: &str) -> bool {
     let (core, pre) = match value.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
@@ -145,21 +145,18 @@ fn is_semver(value: &str) -> bool {
     }
 }
 
-/// Unix zaman damgasını `YYYY-MM-DDTHH:MM:SSZ` (UTC) biçimine çevirir.
+/// Formats a Unix timestamp as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
 ///
-/// Tarih hesabı **Howard Hinnant'ın `civil_from_days`** algoritmasıyla yapılır: `chrono`/`time`
-/// gibi bir bağımlılık gerekmez ve `SOURCE_DATE_EPOCH` ile **tekrarlanabilir derleme**
-/// desteklenir (aynı girdi → aynı damga).
-///
-/// `build.rs` bunu üretimde kullanır; kütüphane tarafında damga zaten gömülü geldiği için
-/// yalnızca testler çağırır (çevirim bilinen tarihlerle doğrulanır).
+/// Uses **Howard Hinnant's `civil_from_days`**, so no `chrono`/`time` dependency is needed, and
+/// supports **reproducible builds** with `SOURCE_DATE_EPOCH`. `build.rs` uses it in production; at
+/// runtime the timestamp is already embedded and only tests call it.
 #[allow(dead_code, reason = "build.rs uses it; the binary calls it only from tests")]
 pub fn format_unix_utc(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let rem = seconds.rem_euclid(86_400);
     let (hour, minute, second) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
 
-    // civil_from_days: 1970-01-01 = gün 0.
+    // civil_from_days: 1970-01-01 = day 0.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097); // [0, 146096]
@@ -176,10 +173,8 @@ pub fn format_unix_utc(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-/// Ham girdilerden sürüm bilgisini türetir (saf; I/O yok).
-///
-/// **Tek kaynak:** `build.rs` (derleme zamanı) ve `src/version.rs` (çalışma zamanı) aynı
-/// fonksiyonu çağırır → gömülen sürüm ile çalışma zamanında raporlanan sürüm ayrışamaz.
+/// Derives the version information from the raw inputs (pure; no I/O). Called by both `build.rs`
+/// (build time) and `src/version.rs` (runtime).
 pub fn derive_version(inputs: &RawVersionInputs<'_>) -> DerivedVersion {
     let parts = inputs.describe.map(parse_describe).unwrap_or_default();
 
@@ -195,7 +190,7 @@ pub fn derive_version(inputs: &RawVersionInputs<'_>) -> DerivedVersion {
         .map(normalize_semver)
         .filter(|value| !value.is_empty());
 
-    // Öncelik: açık override (`BOTGEK_BUILD_VERSION`) → en yakın etiket → `Cargo.toml`.
+    // Precedence: explicit override (`BOTGEK_BUILD_VERSION`) → nearest tag → `Cargo.toml`.
     let semver = match (&override_version, &tag_version) {
         (Some(value), _) | (None, Some(value)) => value.clone(),
         (None, None) => pkg.clone(),
@@ -208,17 +203,17 @@ pub fn derive_version(inputs: &RawVersionInputs<'_>) -> DerivedVersion {
             .filter(|value| !value.is_empty())
     });
 
-    // Yayın sürümü: etiketin tam üstünde ve ağaç temiz. Git bilgisi hiç yoksa (ör. tarball
-    // derlemesi) açık override yalnızca `Cargo.toml` ile **aynıysa** yayın kabul edilir:
-    // böylece "etiketlendi ama sürüm güncellenmedi" durumu sessizce yayın sayılmaz.
+    // Release: exactly on the tag with a clean tree. Without git information (e.g. a tarball build)
+    // an explicit override counts as a release only if it **equals** `Cargo.toml`, so "tagged but
+    // version not bumped" is not taken for a release.
     let is_release = if parts.commits.is_some() {
         !parts.dirty && parts.commits == Some(0)
     } else {
         !parts.dirty && override_version.as_deref() == Some(pkg.as_str())
     };
 
-    // Build metadata: yayın sürümünde **boş** (yalın `X.Y.Z`), aksi hâlde
-    // `<commit sayısı | dev | local>[.g<sha>][.dirty]`.
+    // Build metadata: **empty** for a release (plain `X.Y.Z`), otherwise `<commit count | dev |
+    // local>[.g<sha>][.dirty]`.
     let mut metadata: Vec<String> = Vec::new();
     if !is_release {
         if parts.commits.is_none() && git_sha.is_none() {

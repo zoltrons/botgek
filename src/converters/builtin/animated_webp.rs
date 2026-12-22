@@ -1,21 +1,22 @@
-//! `/gif-yap`: X videosunu (H.264 MP4) **animasyonlu WebP**'ye çevirir. Dış GIF servisi ve
-//! ffmpeg yoktur, zincir hazır crate'lerden oluşur:
-//! `shiguredo_mp4` (demux) → `openh264` (H.264 çözme) → `webp-animation` (libwebp, kayıplı).
+//! `/gif-yap`: converts an X video (H.264 MP4) to **animated WebP** without an external GIF service
+//! or ffmpeg:
+//! `shiguredo_mp4` (demux) → `openh264` (H.264 decoding) → `webp-animation` (libwebp, lossy).
 //!
-//! Format seçimi ölçüme dayanır (540×370, 61 kare): WebP ~0,8 sn / ~1 MB / ~70 MB bellek;
-//! GIF aynı sürede 9 MB, APNG 19 MB, AVIF 3 kat yavaş ve tüm çekirdekleri kullanır.
-//! Kaynak çözünürlüğü korunur (en yüksek bit hızlı sürüm); boyut ve CPU kare hızı sınırıyla
-//! dizginlenir: 10 sn 1080p yatay video q80'de 30 fps ~30 MB (Discord sınırı 20 MB), 15 fps yarısı.
+//! The format was chosen by measurement (540×370, 61 frames): WebP ~0.8 s / ~1 MB / ~70 MB memory;
+//! in the same time GIF makes 9 MB and APNG 19 MB, while AVIF is 3 times slower and uses all cores.
+//! The source resolution is kept (highest-bitrate version); a frame rate limit curbs size and CPU:
+//! a 10 s 1080p landscape video at q80 takes ~30 MB at 30 fps (Discord's limit is 20 MB) and half
+//! of that at 15 fps.
 //!
-//! Değişmezler:
-//! - Çözücü kendiliğinden flush **yapmaz** (`Flush::NoFlush`): X videoları B-kare taşır;
-//!   her NAL'den sonra flush referans kareleri düşürür (61 karenin 9'u çıkar). Kalanlar en
-//!   sonda `flush_remaining` ile alınır.
-//! - Çözücü kareleri gösterim sırasıyla verir; k. kareye sıralanmış k. gösterim zamanı atanır.
-//! - [`MAX_DURATION_MS`]'den uzun video kesilmez, **reddedilir**; kare hızı [`MAX_FPS`] ile
-//!   sınırlanır. Kareler biriktirilmeden kodlayıcıya akıtılır.
-//! - Aynı anda tek komut çalışır: çağıran [`CONVERT_SLOT`]'u indirmeden **önce** alır ve sonuç
-//!   yüklenene dek tutar; bekleyen komutlar bellekte video tutmaz.
+//! Invariants:
+//! - The decoder does **not** flush by itself (`Flush::NoFlush`): X videos have B-frames, and
+//!   flushing after every NAL drops reference frames (9 of 61 frames come out). The rest is
+//!   collected at the end with `flush_remaining`.
+//! - The decoder outputs frames in display order; frame k gets the k-th sorted display time.
+//! - A video longer than [`MAX_DURATION_MS`] is **rejected**, not cut; the frame rate is limited by
+//!   [`MAX_FPS`]. Frames are streamed to the encoder without buffering.
+//! - One command at a time: the caller takes [`CONVERT_SLOT`] **before** downloading and holds it
+//!   until the result is uploaded, so waiting commands keep no video in memory.
 
 use openh264::OpenH264API;
 use openh264::decoder::{DecodedYUV, Decoder, DecoderConfig, Flush};
@@ -25,39 +26,40 @@ use shiguredo_mp4::boxes::SampleEntry;
 use shiguredo_mp4::demux::{Input, Mp4FileDemuxer};
 use tokio::sync::Semaphore;
 
-/// İndirilecek kaynak MP4'ün üst sınırı. ≤10 sn, 1080p (~10 Mbps) bir klip ~13 MB'tır.
+/// Limit of the source MP4 download. A ≤10 s clip in 1080p (~10 Mbps) is ~13 MB.
 pub const MAX_SOURCE_BYTES: u64 = 25 * 1024 * 1024;
-/// Çevrilen en uzun süre; daha uzun video reddedilir.
+/// Longest duration converted; longer videos are rejected.
 pub const MAX_DURATION_MS: u64 = 10_000;
-/// Kare hızı üst sınırı; fazlası atlanır (dosya boyutu ve CPU).
+/// Frame rate limit; extra frames are skipped (file size and CPU).
 const MAX_FPS: u64 = 15;
-/// libwebp kayıplı kalite (0-100) ve yöntem (0 en hızlı). 1080p grenli film klibinde (SSIM, 1:1
-/// kırpma) 80 kaynaktan ayırt edilemiyor; 90 boyutu 1,7 katına çıkarıyor, 60-70 greni yumuşatıyor.
+/// libwebp lossy quality (0-100) and method (0 is fastest). On a grainy 1080p film clip (SSIM, 1:1
+/// crop) 80 cannot be told from the source; 90 makes the file 1.7 times larger, 60-70 softens the
+/// grain.
 const QUALITY: f32 = 80.0;
 const METHOD: usize = 0;
 
-/// Aynı anda tek `/gif-yap`: indirme, dönüşüm ve yükleme.
+/// One `/gif-yap` at a time: download, conversion and upload.
 pub static CONVERT_SLOT: Semaphore = Semaphore::const_new(1);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConvertError {
     /// Video [`MAX_DURATION_MS`]'den uzun.
     TooLong,
-    /// İndirme, çözme ya da kodlama hatası.
+    /// Download, decoding or encoding error.
     Failed(String),
 }
 
-/// MP4 adresini indirip animasyonlu WebP'ye çevirir. Çağıran [`CONVERT_SLOT`]'u tutmalıdır.
+/// Downloads an MP4 and converts it to animated WebP. The caller must hold [`CONVERT_SLOT`].
 pub async fn from_url(url: &str) -> Result<Vec<u8>, ConvertError> {
     let file = super::media::download(url, MAX_SOURCE_BYTES)
         .await
-        .ok_or_else(|| ConvertError::Failed(format!("video indirilemedi: {url}")))?;
+        .ok_or_else(|| ConvertError::Failed(format!("video could not be downloaded: {url}")))?;
     tokio::task::spawn_blocking(move || convert(&file.bytes))
         .await
-        .map_err(|err| ConvertError::Failed(format!("dönüşüm görevi çöktü: {err}")))?
+        .map_err(|err| ConvertError::Failed(format!("conversion task crashed: {err}")))?
 }
 
-/// H.264 MP4 → animasyonlu WebP (sonsuz döngü, kayıplı).
+/// H.264 MP4 → animated WebP (endless loop, lossy).
 pub fn convert(mp4: &[u8]) -> Result<Vec<u8>, ConvertError> {
     let video = demux(mp4).map_err(ConvertError::Failed)?;
     let span = video.display_ms.last().unwrap_or(&0) - video.display_ms.first().unwrap_or(&0);
@@ -67,23 +69,23 @@ pub fn convert(mp4: &[u8]) -> Result<Vec<u8>, ConvertError> {
     encode(video).map_err(ConvertError::Failed)
 }
 
-/// Kareleri çözer ve WebP'ye kodlar.
+/// Decodes the frames and encodes them to WebP.
 fn encode(video: Video) -> Result<Vec<u8>, String> {
     let mut decoder = Decoder::with_api_config(
         OpenH264API::from_source(),
         DecoderConfig::new().flush_after_decode(Flush::NoFlush),
     )
-    .map_err(|err| format!("H.264 çözücü açılamadı: {err}"))?;
+    .map_err(|err| format!("H.264 decoder could not be opened: {err}"))?;
     let mut sink = FrameSink::new(video.display_ms);
 
     decoder
         .decode(&video.parameter_sets)
-        .map_err(|err| format!("SPS/PPS çözülemedi: {err}"))?;
+        .map_err(|err| format!("SPS/PPS could not be decoded: {err}"))?;
     for sample in &video.samples {
         if sink.done() {
             break;
         }
-        // Bozuk tek bir örnek bütün dönüşümü düşürmesin; OpenH264 hatayı gizler.
+        // A single broken sample must not fail the whole conversion; OpenH264 conceals the error.
         if let Ok(Some(frame)) = decoder.decode(sample) {
             sink.push(&frame)?;
         }
@@ -91,7 +93,7 @@ fn encode(video: Video) -> Result<Vec<u8>, String> {
     if !sink.done() {
         for frame in decoder
             .flush_remaining()
-            .map_err(|err| format!("kalan kareler alınamadı: {err}"))?
+            .map_err(|err| format!("remaining frames could not be read: {err}"))?
         {
             sink.push(&frame)?;
         }
@@ -99,7 +101,7 @@ fn encode(video: Video) -> Result<Vec<u8>, String> {
     sink.finish()
 }
 
-/// Demux sonucu: Annex B biçiminde SPS/PPS ve örnekler (çözme sırası), sıralı gösterim zamanları.
+/// Demux result: SPS/PPS and samples in Annex B form (decoding order), sorted display times.
 struct Video {
     parameter_sets: Vec<u8>,
     samples: Vec<Vec<u8>>,
@@ -109,11 +111,11 @@ struct Video {
 fn demux(mp4: &[u8]) -> Result<Video, String> {
     let mut demuxer = Mp4FileDemuxer::new();
     while let Some(required) = demuxer.required_input() {
-        let start = usize::try_from(required.position).map_err(|_| "MP4 konumu taştı")?;
+        let start = usize::try_from(required.position).map_err(|_| "MP4 position overflow")?;
         let end = required
             .size
             .map_or(mp4.len(), |size| start.saturating_add(size).min(mp4.len()));
-        let data = mp4.get(start..end).ok_or("MP4 eksik")?;
+        let data = mp4.get(start..end).ok_or("MP4 is incomplete")?;
         demuxer.handle_input(Input {
             position: required.position,
             data,
@@ -124,11 +126,11 @@ fn demux(mp4: &[u8]) -> Result<Video, String> {
     }
     let track_id = demuxer
         .tracks()
-        .map_err(|err| format!("MP4 okunamadı: {err}"))?
+        .map_err(|err| format!("MP4 could not be read: {err}"))?
         .iter()
         .find(|track| track.kind == TrackKind::Video)
         .map(|track| track.track_id)
-        .ok_or("MP4'te video izi yok")?;
+        .ok_or("no video track in the MP4")?;
 
     let mut video = Video {
         parameter_sets: Vec::new(),
@@ -138,7 +140,7 @@ fn demux(mp4: &[u8]) -> Result<Video, String> {
     let mut length_size = 4;
     while let Some(sample) = demuxer
         .next_sample()
-        .map_err(|err| format!("MP4 örneği okunamadı: {err}"))?
+        .map_err(|err| format!("MP4 sample could not be read: {err}"))?
     {
         if sample.track.track_id != track_id {
             continue;
@@ -152,12 +154,12 @@ fn demux(mp4: &[u8]) -> Result<Video, String> {
                 push_annex_b(&mut video.parameter_sets, nal);
             }
         } else if video.parameter_sets.is_empty() {
-            return Err("video H.264 değil".into());
+            return Err("the video is not H.264".into());
         }
-        let start = usize::try_from(sample.data_offset).map_err(|_| "örnek konumu taştı")?;
+        let start = usize::try_from(sample.data_offset).map_err(|_| "sample position overflow")?;
         let data = mp4
             .get(start..start.saturating_add(sample.data_size))
-            .ok_or("örnek dosyanın dışında")?;
+            .ok_or("sample outside the file")?;
         video.samples.push(avcc_to_annex_b(data, length_size)?);
 
         let timescale = u64::from(sample.track.timescale.get());
@@ -167,7 +169,7 @@ fn demux(mp4: &[u8]) -> Result<Video, String> {
         video.display_ms.push(pts * 1000 / timescale);
     }
     if video.samples.is_empty() {
-        return Err("videoda kare yok".into());
+        return Err("no frames in the video".into());
     }
     video.display_ms.sort_unstable();
     Ok(video)
@@ -178,28 +180,28 @@ fn push_annex_b(out: &mut Vec<u8>, nal: &[u8]) {
     out.extend_from_slice(nal);
 }
 
-/// MP4 örneği (uzunluk önekli NAL'ler) → Annex B (başlangıç kodlu).
+/// MP4 sample (NALs with a length prefix) → Annex B (with start codes).
 fn avcc_to_annex_b(mut data: &[u8], length_size: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(data.len() + 16);
     while !data.is_empty() {
         let (len, rest) = data
             .split_at_checked(length_size)
-            .ok_or("NAL uzunluğu eksik")?;
+            .ok_or("NAL length missing")?;
         let len = len
             .iter()
             .fold(0usize, |acc, &byte| (acc << 8) | usize::from(byte));
-        let (nal, rest) = rest.split_at_checked(len).ok_or("NAL kesik")?;
+        let (nal, rest) = rest.split_at_checked(len).ok_or("NAL is cut off")?;
         push_annex_b(&mut out, nal);
         data = rest;
     }
     Ok(out)
 }
 
-/// Çözülen kareleri sırayla alır, kare hızını/süreyi sınırlar ve kodlayıcıya akıtır.
+/// Takes decoded frames in order, limits frame rate/duration and streams them to the encoder.
 struct FrameSink {
     display_ms: Vec<u64>,
     index: usize,
-    /// Son tutulan karenin 1/[`MAX_FPS`] sn'lik dilimi.
+    /// 1/[`MAX_FPS`] s slice of the last frame kept.
     last_slot: Option<u64>,
     last_ms: u64,
     rgba: Vec<u8>,
@@ -227,15 +229,17 @@ impl FrameSink {
         self.display_ms.get(index).map_or(u64::MAX, |ms| ms - first)
     }
 
-    /// Sıradaki karenin zamanı; kare hızı/süre sınırı içindeyse `Some`.
+    /// Time of the next frame; `Some` if it is within the frame rate/duration limit.
     fn next_kept_ms(&mut self) -> Option<u64> {
-        // Çözücü örnek sayısından fazla kare verirse zamanı yoktur; atlanır.
+        // If the decoder returns more frames than samples, the extra ones have no time and are
+        // skipped.
         if self.done() {
             return None;
         }
         let ms = self.relative_ms(self.index);
         self.index += 1;
-        // Her 1/MAX_FPS sn'lik dilime en çok bir kare: 20 fps kaynak 15'e iner, kayma birikmez.
+        // At most one frame per 1/MAX_FPS s slice: a 20 fps source drops to 15 without accumulating
+        // drift.
         let slot = ms * MAX_FPS / 1000;
         if self.last_slot.is_some_and(|last| slot <= last) {
             return None;
@@ -260,32 +264,32 @@ impl FrameSink {
                 ..Default::default()
             };
             let size = (
-                u32::try_from(width).map_err(|_| "genişlik taştı")?,
-                u32::try_from(height).map_err(|_| "yükseklik taştı")?,
+                u32::try_from(width).map_err(|_| "width overflow")?,
+                u32::try_from(height).map_err(|_| "height overflow")?,
             );
             self.encoder = Some(
                 webp_animation::Encoder::new_with_options(size, options)
-                    .map_err(|err| format!("WebP kodlayıcı açılamadı: {err:?}"))?,
+                    .map_err(|err| format!("WebP encoder could not be opened: {err:?}"))?,
             );
             self.rgba = vec![0; width * height * 4];
         }
         if self.rgba.len() != width * height * 4 {
-            return Err("video ortasında çözünürlük değişti".into());
+            return Err("the resolution changed mid-video".into());
         }
         frame.write_rgba8(&mut self.rgba);
-        let timestamp = i32::try_from(ms).map_err(|_| "zaman damgası taştı")?;
+        let timestamp = i32::try_from(ms).map_err(|_| "timestamp overflow")?;
         self.encoder
             .as_mut()
-            .ok_or("kodlayıcı yok")?
+            .ok_or("no encoder")?
             .add_frame(&self.rgba, timestamp)
-            .map_err(|err| format!("kare kodlanamadı: {err:?}"))?;
+            .map_err(|err| format!("frame could not be encoded: {err:?}"))?;
         self.last_ms = ms;
         Ok(())
     }
 
     fn finish(self) -> Result<Vec<u8>, String> {
-        // Son kare, kaynaktaki bir sonraki karenin zamanına kadar durur; sonraki kare yoksa
-        // kaynağın kare süresi kadar.
+        // The last frame lasts until the next frame's time in the source, or for the source's frame
+        // duration if there is none.
         let next = if self.index < self.display_ms.len() {
             self.relative_ms(self.index)
         } else {
@@ -296,12 +300,12 @@ impl FrameSink {
             self.relative_ms(self.display_ms.len() - 1) + source_step
         };
         let end = next.max(self.last_ms + 1);
-        let end = i32::try_from(end).map_err(|_| "süre taştı")?;
+        let end = i32::try_from(end).map_err(|_| "duration overflow")?;
         self.encoder
-            .ok_or("hiç kare çözülemedi")?
+            .ok_or("no frame could be decoded")?
             .finalize(end)
             .map(|data| data.to_vec())
-            .map_err(|err| format!("WebP tamamlanamadı: {err:?}"))
+            .map_err(|err| format!("WebP could not be finished: {err:?}"))
     }
 }
 
@@ -319,18 +323,18 @@ mod tests {
         assert!(avcc_to_annex_b(&[0, 0, 0, 9, 1], 4).is_err());
     }
 
-    /// ffmpeg `testsrc2`, 160×96, 20 fps, 1 sn, Main profil, B-kareli (I B B P …).
+    /// ffmpeg `testsrc2`, 160×96, 20 fps, 1 s, Main profile, with B-frames (I B B P …).
     const B_FRAME_MP4: &[u8] =
         include_bytes!("../../../tests/fixtures/testsrc-main-bframes-1s.mp4");
 
     #[test]
     fn b_frame_video_converts_to_animated_webp_at_capped_rate() {
-        let webp = convert(B_FRAME_MP4).expect("dönüşüm başarılı olmalı");
-        let decoder = webp_animation::Decoder::new(&webp).expect("WebP çözülmeli");
+        let webp = convert(B_FRAME_MP4).expect("the conversion must succeed");
+        let decoder = webp_animation::Decoder::new(&webp).expect("the WebP must decode");
         assert_eq!(decoder.dimensions(), (160, 96));
         let timestamps: Vec<i32> = decoder.into_iter().map(|frame| frame.timestamp()).collect();
-        // 20 karenin hepsi çözülür (flush hatası 20'den azını verir); 15 fps'e inince 15 kalır.
-        // Çözücü her karenin bitiş zamanını verir: kareler 0, 100, 150 … 950 ms'de başlar.
+        // All 20 frames are decoded (the flush bug gives fewer); at 15 fps 15 remain. The decoder
+        // reports the end time of each frame: frames start at 0, 100, 150 … 950 ms.
         assert_eq!(
             timestamps,
             vec![
@@ -341,7 +345,7 @@ mod tests {
 
     #[test]
     fn frame_rate_is_capped_without_drift() {
-        // 30 fps, 9 sn: 15 fps'e iner, tam sayı bölmesi kayma biriktirmez.
+        // 30 fps, 9 s: drops to 15 fps without accumulating drift from integer division.
         let display_ms: Vec<u64> = (0..270).map(|i| i * 1000 / 30).collect();
         let mut sink = FrameSink::new(display_ms);
         let mut kept = 0;

@@ -14,13 +14,13 @@ use tracing::{error, warn};
 use crate::config::Config;
 use crate::settings::GuildSettings;
 
-/// Tek tüketicili dönüşüm kuyruğu, Discord olayları başına sınırsız görev birikmesini önler.
-/// Kuyruk dolduğunda yeni bağlantı sessizce bekletilmez; özgün mesaj korunarak açıkça reddedilir.
+/// The single-consumer conversion queue prevents unbounded tasks per Discord event. When it is full
+/// a new link is not silently delayed but explicitly rejected, keeping the original message.
 pub const CONVERSION_QUEUE_CAPACITY: usize = 32;
 
-/// Aynı anda yürüyen dönüşüm sayısı. Tek bir yavaş iş (Reddit videosu, 30 sn zaman aşımı)
-/// diğer sunucuların kartlarını bekletmesin diye işler paralel yürür; sınır, native akışın
-/// kendi kapasitesinin (`builtin::handle`, 16) altında tutulur.
+/// Number of conversions running at once. Jobs run in parallel so that a single slow one (Reddit
+/// video, 30 s timeout) does not delay the cards of other servers; the limit stays below the native
+/// flow's own capacity (`builtin::handle`, 16).
 const CONVERSION_WORKERS: usize = 8;
 
 struct ConversionJob {
@@ -30,9 +30,9 @@ struct ConversionJob {
     config: Config,
     settings: GuildSettings,
     parsed: parser::ParsedPost,
-    /// Kuyruğa giriş anı; işçi aldığında bekleme süresi metriklenir.
+    /// When the job entered the queue; the wait is measured when a worker takes it.
     enqueued_at: std::time::Instant,
-    /// Kaynak mesaj iş bitene kadar "dönüşümde" sayılır.
+    /// The source message counts as "converting" until the job ends.
     guard: InFlight,
 }
 
@@ -49,7 +49,7 @@ enum Change {
 #[derive(Default)]
 struct Active {
     change: Change,
-    // İş bırakılınca gönderici düşer ve bekleyen olaylar uyanır.
+    // Dropping the job drops the sender and wakes the waiting events.
     done: tokio::sync::watch::Sender<()>,
 }
 
@@ -80,7 +80,7 @@ impl Jobs {
     }
 }
 
-/// Yeni kabulü durdur ve kuyruk dahil mevcut işlerin bırakılmasını bekle.
+/// Stop accepting jobs and wait until existing ones, including the queue, are released.
 pub async fn drain() {
     let pending = in_flight().close();
     for mut done in pending {
@@ -137,8 +137,8 @@ fn spawn_job(job: ConversionJob, permit: tokio::sync::OwnedSemaphorePermit) {
         crate::telemetry::Phase::QueueWait,
         job.enqueued_at.elapsed(),
     );
-    // Her iş kendi görevinde yürür: bir işteki panik yalnızca o kartı düşürür,
-    // kuyruk tüketicisini öldürmez.
+    // Each job runs in its own task: a panic loses only that card and does not kill the queue
+    // consumer.
     tokio::spawn(async move {
         let _permit = permit;
         let _guard = job.guard;
@@ -162,8 +162,8 @@ fn conversion_sender() -> &'static Sender<ConversionJob> {
         let (sender, mut receiver) = mpsc::channel::<ConversionJob>(CONVERSION_QUEUE_CAPACITY);
         tokio::spawn(async move {
             loop {
-                // Kuyruktan yalnızca boş yuva varken alınır: bekleyen işler kanal kapasitesini
-                // tüketmeye devam eder, böylece backpressure (`try_send` → Full) korunur.
+                // Jobs are taken only when a slot is free: waiting jobs keep using channel
+                // capacity, which preserves the backpressure (`try_send` → Full).
                 let Ok(permit) = CONVERSION_SLOTS.clone().acquire_owned().await else {
                     break;
                 };
@@ -179,11 +179,11 @@ fn conversion_sender() -> &'static Sender<ConversionJob> {
     })
 }
 
-/// Kullanıcının mesajındaki desteklenen sosyal medya linkini kuyruğa alır.
+/// Queues the supported social media link in the user's message.
 ///
-/// Kuyruk doluysa iş düşürülür ve metriklenir (ölçülebilir backpressure): özgün mesaj
-/// korunur ve çağıran taraf AI akışına devam edebilir. Link/module/rol kontrolleri kuyruğa
-/// girmeden önce yapılır; böylece yetkisiz işler kapasite tüketmez.
+/// If the queue is full the job is dropped and counted: the original message stays and the caller
+/// can go on to the AI flow. Link/module/role checks run before queueing, so unauthorized jobs use
+/// no capacity.
 pub async fn enqueue_message(
     ctx: &Context,
     msg: &Message,
@@ -195,7 +195,7 @@ pub async fn enqueue_message(
         return;
     };
 
-    // Hızlı yol: boş işçi yuvası varsa `mpsc` kanalı ve tüketici uyanma sıçraması atlanır.
+    // Fast path: with a free worker slot, skip the `mpsc` channel and the consumer wakeup.
     if let Ok(permit) = CONVERSION_SLOTS.clone().try_acquire_owned() {
         crate::telemetry::CONVERSION_QUEUE_ENQUEUED
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -223,30 +223,30 @@ pub async fn enqueue_message(
     }
 }
 
-/// `/dönüştür` gibi etkileşimlerin **eşzamanlı** dönüşüm sayısı.
+/// **Concurrent** conversions from interactions such as `/dönüştür`.
 ///
-/// Etkileşim yanıtı kullanıcıyı beklettiği için otomatik mesaj kuyruğundan ayrı, küçük bir
-/// kapasiteyle sınırlanır: yoğunlukta komut anında "meşgul" yanıtı alır, kuyruktaki
-/// konuşmaların kartları gecikmez.
+/// An interaction keeps the user waiting, so it has a small capacity of its own, separate from the
+/// automatic queue: under load the command answers "busy" right away and queued cards are not
+/// delayed.
 const INTERACTION_WORKERS: usize = 4;
 pub(crate) static INTERACTION_SLOTS: LazyLock<Semaphore> =
     LazyLock::new(|| Semaphore::new(INTERACTION_WORKERS));
 
-/// Etkileşimden (slash/mesaj komutu) yapılan dönüşümün sonucu.
+/// Result of a conversion from an interaction (slash/message command).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConvertError {
-    /// Mesajda/argümanda desteklenen bir bağlantı yok.
+    /// No supported link in the message/argument.
     Unsupported,
-    /// Rol filtresi kullanıcıya bu dönüşümü izin vermiyor.
+    /// The role filter does not allow this conversion for the user.
     RoleDenied,
-    /// Eşzamanlı etkileşim dönüşüm kapasitesi dolu.
+    /// The capacity for concurrent interaction conversions is full.
     Busy,
-    /// Bağlantı çözümlenemedi veya kart gönderilemedi.
+    /// The link could not be resolved or the card could not be sent.
     Failed,
 }
 
 impl ConvertError {
-    /// Discord'a gösterilecek kısa, sır içermeyen açıklama.
+    /// Short explanation without secrets for Discord.
     pub fn message(self) -> &'static str {
         match self {
             Self::Unsupported => {
@@ -261,12 +261,12 @@ impl ConvertError {
     }
 }
 
-/// Etkileşim dönüşümünün ayar kopyası.
+/// Settings copy for an interaction conversion.
 ///
-/// - Kaynak mesaj/taklit yok: `impersonate_user` kapatılır.
-/// - X çevirisi komut için **varsayılan olarak açıktır**: WebUI'daki `auto_translate`
-///   anahtarı kapalı olsa bile `/dönüştür` Türkçe/İngilizce olmayan tweetleri hedef dile çevirir.
-///   Hedef dil ayarı korunur (varsayılan `tr`).
+/// - No source message/impersonation: `impersonate_user` is turned off.
+/// - X translation is **on by default** for the command: even with `auto_translate` off in the
+///   WebUI, `/dönüştür` translates tweets that are not in Turkish/English. The target language
+///   setting stays (default `tr`).
 fn interaction_settings(settings: &GuildSettings) -> GuildSettings {
     let mut settings = settings.clone();
     settings.engine.impersonate_user = false;
@@ -274,30 +274,30 @@ fn interaction_settings(settings: &GuildSettings) -> GuildSettings {
     settings
 }
 
-/// Komuttan dönüştürülecek metni ve yanıtlanacak mesajı çıkarır.
+/// Extracts the text to convert and the message to reply to from the command.
 pub(crate) struct CommandSource {
     pub content: String,
-    /// Mesaj komutunda hedef mesaj; sohbet komutunda `None`.
+    /// The target message of a message command; `None` for a chat command.
     pub reply_to: Option<MessageId>,
-    /// `kaynak:vxTwitter` seçildi: X verisi yedek kaynaktan çekilir.
+    /// `kaynak:vxTwitter` was chosen: X data comes from the fallback source.
     pub alternative_x_source: bool,
 }
 
-/// Etkileşimden gelen bağlantıyı **bekleyerek** dönüştürür.
+/// Converts a link from an interaction and **waits** for the result.
 ///
-/// Otomatik mesaj akışından farkları:
-/// - **Platform modülü açık/kapalı ayarına bakmaz:** komut kullanıcı tarafından açıkça
-///   çağrıldığı için, WebUI'da o platform kapalı olsa bile dönüştürür. Rol filtresi ve
-///   kanal/thread motor ayarları yine uygulanır.
-/// - **X çevirisi varsayılan olarak açıktır:** WebUI'daki `auto_translate` kapalı olsa bile
-///   tweetler hedef dile çevrilir; hedef dil ayarı (`translation_target`) korunur.
-/// - Kullanıcının yazdığı bir mesaj yoktur: silinecek kaynak ve taklit edilecek gönderen
-///   bulunmaz, bu yüzden `delete_original` ve `impersonate_user` bu iş için kapatılır.
-/// - Sonuç çağırana döner; slash komutu yanıtı bu sonuca göre güncellenir.
+/// Differences from the automatic message flow:
+/// - **Ignores the platform module switch:** the user called the command explicitly, so it converts
+///   even if the platform is off in the WebUI. The role filter and channel/thread engine settings
+///   still apply.
+/// - **X translation is on by default**, even with `auto_translate` off in the WebUI; the target
+///   language (`translation_target`) stays.
+/// - There is no user message to delete or sender to impersonate, so `delete_original` and
+///   `impersonate_user` are off for this job.
+/// - The result goes back to the caller, which updates the command response with it.
 ///
-/// `actor` **komutu kullanan** kullanıcıdır: rol filtresinden o geçer, kartın "Gönderen"
-/// etiketinde o görünür ve kartı silme yetkisi ona kaydedilir (mesaj komutunda da hedef
-/// mesajın yazarı değil).
+/// `actor` is the user **of the command**: they pass the role filter, appear in the card's
+/// "Gönderen" mention and get the permission to delete the card (not the author of the target
+/// message).
 pub async fn convert_now(
     ctx: &Context,
     source: &CommandSource,
@@ -317,8 +317,9 @@ pub async fn convert_now(
         return Err(ConvertError::Unsupported);
     };
 
-    // Komut açıkça çağrıldığı için platform modülünün WebUI'da kapalı olması engel değildir.
-    // Rol filtresi yine uygulanır: modül anahtarı kartın/rol filtresinin platformunu belirler.
+    // The command was called explicitly, so a platform switched off in the WebUI is no obstacle.
+    // The role filter still applies: the module key determines the platform of card and role
+    // filter.
     let role_filter = settings.role_filter(parsed.platform.into());
     if !crate::policy::allows(
         ctx,
@@ -352,8 +353,8 @@ pub async fn convert_now(
         msg.message_reference = Some(reference);
     }
 
-    // Kaynak mesaj yok: ne silinecek bir kullanıcı mesajı ne de taklit edilecek bir gönderen var.
-    // X çevirisi etkileşim dönüşümünde varsayılan olarak açıktır (bkz. `interaction_settings`).
+    // There is no source message, so no user message to delete and no sender to impersonate. X
+    // translation is on by default for interactions (see `interaction_settings`).
     let mut job_config = config.clone();
     job_config.delete_original = false;
     let job_settings = interaction_settings(settings);
@@ -368,17 +369,18 @@ pub async fn convert_now(
         delivery,
     )
     .await;
-    // `bool`: kart etkileşim yanıtının kendisi (onay mesajıyla üzerine yazılmamalı).
+    // `bool`: the card is the interaction response itself (must not be overwritten with a
+    // confirmation).
     delivered
         .map(|in_interaction| (parsed.platform, in_interaction))
         .ok_or(ConvertError::Failed)
 }
 
-/// Etkileşim için üretilen yapay mesajın kimliği.
+/// Id of the artificial message made for an interaction.
 ///
-/// Gerçek bir Discord mesajına işaret etmez; yalnızca `Message` tipinin zorunlu alanını
-/// doldurur. Bu işte silme ve taklit kapalıdır, dolayısıyla kimlik hiçbir REST çağrısında
-/// kullanılmaz. Yine de sıfır olmayan, tarihçe olarak tutarlı bir snowflake üretilir.
+/// It points at no real Discord message and only fills the required field of `Message`. Deletion
+/// and impersonation are off for this job, so no REST call uses it. Still, it is a non-zero
+/// snowflake with a plausible time.
 fn generated_message_id() -> serenity::all::MessageId {
     let now_ms = crate::utils::unix_millis();
     serenity::all::MessageId::new(now_ms.saturating_sub(crate::utils::DISCORD_EPOCH_MS) << 22)
@@ -391,15 +393,15 @@ async fn prepare_job(
     config: &Config,
     settings: &GuildSettings,
 ) -> Option<ConversionJob> {
-    // Desteklenen bir bağlantı yoksa iş yok.
+    // Without a supported link there is nothing to do.
     let parsed = parser::parse_message(&msg.content)?;
 
-    // 1. Modül Etkinlik Kontrolü
+    // 1. Module switch
     if !settings.enabled(parsed.platform.into()) {
         return None;
     }
 
-    // 2. Modüle Özel Rol Tabanlı Allowlist / Blacklist Filtresi
+    // 2. Role allowlist/blacklist of the module
     let role_filter = settings.role_filter(parsed.platform.into());
     let guard = InFlight::new(msg.id)?;
     if !crate::policy::allows(
@@ -426,10 +428,9 @@ async fn prepare_job(
     })
 }
 
-/// Dönüşümü uçtan uca yürütür. Kart gerçekten gönderildiyse `true` döner; kaynak
-/// çözümlenemediğinde, kapasite dolduğunda veya Discord gönderimi reddettiğinde `None`;
-/// gönderildiyse kartın etkileşim yanıtı olup olmadığı.
-/// Bütün platformlar native karttır: başarısız dönüşümde özgün mesaj olduğu gibi kalır.
+/// Runs the conversion end to end. Returns whether the card is the interaction response if it was
+/// sent, and `None` if the source could not be resolved, capacity was full or Discord rejected it.
+/// Every platform gets a native card; a failed conversion leaves the original message as is.
 async fn process_message(
     ctx: &Context,
     msg: &Message,
@@ -444,7 +445,7 @@ async fn process_message(
         builtin::HandleResult::Busy | builtin::HandleResult::Ambiguous => None,
         builtin::HandleResult::Failed => {
             warn!(
-                "Native kart üretilemedi, dönüştürme atlandı: {}",
+                "Native card could not be made, conversion skipped: {}",
                 parsed.original_url
             );
             None
@@ -516,15 +517,15 @@ mod tests {
 
         assert!(
             resolved.engine.auto_translate,
-            "etkileşim dönüşümü X çevirisini varsayılan olarak açmalı"
+            "an interaction conversion must turn X translation on by default"
         );
         assert!(
             !resolved.engine.impersonate_user,
-            "etkileşim dönüşümünde taklit kapalı olmalı"
+            "impersonation must be off in an interaction conversion"
         );
         assert_eq!(
             resolved.engine.translation_target, "de",
-            "hedef dil ayarı korunmalı"
+            "the target language setting must be kept"
         );
     }
 }

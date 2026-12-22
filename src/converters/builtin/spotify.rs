@@ -1,15 +1,15 @@
-//! Spotify gönderi verisi (önizleme çekme) ve modern (Components V2) kartı.
+//! Spotify post data (preview fetching) and its modern (Components V2) card.
 //!
-//! Bu modül iki referans servisin yaklaşımını birleştirir:
-//! - **Önizleme çekme (fxspotify):** `open.spotify.com/embed/{kind}/{id}` HTML sayfasındaki
-//!   `__NEXT_DATA__` JSON'undan parça adı, sanatçılar, 30 sn `audioPreview.url`, albüm
-//!   görseli ve çıkış tarihi okunur (Spotify API anahtarı gerekmez).
-//! - **Modern embed (fixspotify):** veri Discord'un bileşen düzeniyle (Components V2) tek
-//!   kart olarak gönderilir — Spotify yeşili `accent_color`, `Section` + `Thumbnail`,
-//!   `Separator` ve `Action Row` içinde Spotify / Apple Music / YouTube Music butonları.
+//! Combines the approaches of two reference services:
+//! - **Preview (fxspotify):** the `__NEXT_DATA__` JSON on the `open.spotify.com/embed/{kind}/{id}`
+//!   page has the track name, artists, 30 s `audioPreview.url`, cover image and release date (no
+//!   Spotify API key needed).
+//! - **Modern embed (fixspotify):** the data are sent as a single Components V2 card: Spotify green
+//!   `accent_color`, `Section` + `Thumbnail`, `Separator` and an `Action Row` with Spotify / Apple
+//!   Music / YouTube Music buttons.
 //!
-//! `track`, `album`, `playlist`, `artist`, `episode` ve `show` bağlantıları desteklenir;
-//! `spotify.link` kısa linkleri native motorda hedefe çözülür.
+//! `track`, `album`, `playlist`, `artist`, `episode` and `show` links are supported; `spotify.link`
+//! short links are resolved in the native engine.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -25,53 +25,52 @@ use crate::utils::truncate_chars;
 
 const SPOTIFY_OPEN: &str = "https://open.spotify.com";
 const SPOTIFY_EMBED: &str = "https://open.spotify.com/embed";
-/// `spotify.link` kısa linklerinin çözüldüğü Branch uç noktası (fixspotify ile aynı).
+/// Branch endpoint that resolves `spotify.link` short links (same as fixspotify).
 const SPOTIFY_LINK: &str = "https://spotify.app.link";
-/// Spotify embed sayfası tarayıcı benzeri bir User-Agent bekler.
+/// Spotify's embed page expects a browser-like User-Agent.
 const BROWSER_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0";
-/// Spotify yeşili (`0x1DB954`).
+/// Spotify green (`0x1DB954`).
 const SPOTIFY_GREEN: u32 = 0x1DB954;
-/// Buton logoları: botun kendi (application) emojileri — her sunucuda görünür. Kart
-/// gönderimden bağımsız önbelleğe alındığı için ayar değil sabittir (Bluesky logosu gibi).
+/// Button logos: the bot's own (application) emojis, visible in every server. The card is cached
+/// independently of sending, so they are constants rather than settings (like the Bluesky logo).
 const SPOTIFY_EMOJI: (&str, &str) = ("spotify", "1563861508482666616");
 const APPLE_MUSIC_EMOJI: (&str, &str) = ("applemusic", "1563861231931236452");
 const YOUTUBE_MUSIC_EMOJI: (&str, &str) = ("youtubemusic", "1563862603413983365");
-/// Dış isteklere zaman aşımı.
+/// Timeout for external requests.
 const TIMEOUT: Duration = Duration::from_secs(8);
 
-// Components V2 bileşen türleri (yalnızca burada kullanılanlar).
+// Components V2 component types (only those used here).
 
-/// Parça listesinde sayfa başına parça.
+/// Tracks per page of the track list.
 const TRACKS_PER_PAGE: usize = 10;
-/// Parça adı bu uzunluktan sonra `…` ile kısaltılır (liste satırı tek satırda kalsın).
+/// A track name longer than this is shortened with `…` (a list row stays on one line).
 const MAX_TRACK_TITLE_CHARS: usize = 60;
-/// Sayfa değişiminde yerinde güncellenen bileşenlerin Components V2 `id`'leri: işleyici
-/// mesajın geri kalanına (kullanıcı notu, gönderen, spoiler) dokunmadan yalnızca bunları değiştirir.
+/// Components V2 `id`s of the components updated in place on a page change: the handler replaces
+/// only these and leaves the rest of the message (user note, sender, spoiler) alone.
 const TRACK_LIST_COMPONENT_ID: u64 = 7301;
 const PAGER_COMPONENT_ID: u64 = 7302;
-/// Sayfa butonlarının `custom_id` öneki: `spotify:page:{kind}:{id}:{page}`.
+/// `custom_id` prefix of the page buttons: `spotify:page:{kind}:{id}:{page}`.
 pub const PAGE_CUSTOM_ID_PREFIX: &str = "spotify:page:";
-/// Sayfa göstergesi (devre dışı buton) için sabit kimlik.
+/// Constant id of the page indicator (a disabled button).
 const PAGE_INDICATOR_CUSTOM_ID: &str = "spotify:noop";
 
-/// `open.spotify.com/(intl-xx/)?(kind)/id` — adres içinde (redirect/HTML gövdesi) aranır.
+/// `open.spotify.com/(intl-xx/)?(kind)/id`, searched inside an address (redirect/HTML body).
 static OPEN_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)open\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist|episode|show)/([a-zA-Z0-9]{16,40})")
-        .expect("geçerli Spotify link regex")
+        .expect("valid Spotify link regex")
 });
-/// Embed sayfasındaki Next.js veri bloğu.
+/// Next.js data block of the embed page.
 static NEXT_DATA_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<script id="__NEXT_DATA__" type="application/json">(.*?)</script>"#)
-        .expect("geçerli __NEXT_DATA__ regex")
+        .expect("valid __NEXT_DATA__ regex")
 });
-/// Sayfanın kanonik adresi (`og:url`) — kısa link çözümlemesinde yedek yol.
+/// Canonical address of the page (`og:url`), the fallback when resolving a short link.
 static OG_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<meta\s+property="og:url"\s+content="([^"]+)""#)
-        .expect("geçerli og:url regex")
+    Regex::new(r#"(?i)<meta\s+property="og:url"\s+content="([^"]+)""#).expect("valid og:url regex")
 });
 
-/// Çözümlenmiş Spotify hedefi.
+/// A resolved Spotify target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     kind: String,
@@ -79,14 +78,14 @@ struct Target {
     open_url: String,
 }
 
-/// Spotify gönderisini çeker ve modern karta dönüştürür.
+/// Fetches a Spotify post and turns it into a modern card.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let target = resolve_target(client, &parsed.original_url).await?;
     let entity = fetch_entity(client, &target).await?;
 
     let view = EntityView::from(&entity, &target.kind);
     if view.title.is_none() {
-        return Err(format!("Spotify başlığı okunamadı: {}", target.open_url));
+        return Err(format!("Spotify title unreadable: {}", target.open_url));
     }
 
     let mut post = BuiltinPost::new(
@@ -107,7 +106,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     Ok(post)
 }
 
-/// Embed sayfasındaki `entity` ağacını indirir.
+/// Downloads the `entity` tree of the embed page.
 async fn fetch_entity(client: &reqwest::Client, target: &Target) -> Result<Value, String> {
     let embed_url = format!(
         "{SPOTIFY_EMBED}/{}/{}?utm_source=botgek",
@@ -116,7 +115,7 @@ async fn fetch_entity(client: &reqwest::Client, target: &Target) -> Result<Value
     let html = get_html(client, &embed_url).await?;
 
     let next = extract_next_data(&html)
-        .ok_or_else(|| format!("Spotify verisi çözümlenemedi: {}", target.open_url))?;
+        .ok_or_else(|| format!("Spotify data could not be parsed: {}", target.open_url))?;
 
     let page_props = next.get("props").and_then(|value| value.get("pageProps"));
     if let Some(status) = page_props
@@ -124,7 +123,7 @@ async fn fetch_entity(client: &reqwest::Client, target: &Target) -> Result<Value
         .and_then(Value::as_i64)
         && (status == 404 || status == 500)
     {
-        return Err(format!("Spotify içeriği bulunamadı: {}", target.open_url));
+        return Err(format!("Spotify content not found: {}", target.open_url));
     }
 
     page_props
@@ -132,16 +131,16 @@ async fn fetch_entity(client: &reqwest::Client, target: &Target) -> Result<Value
         .and_then(|state| state.get("data"))
         .and_then(|data| data.get("entity"))
         .cloned()
-        .ok_or_else(|| format!("Spotify varlık verisi yok: {}", target.open_url))
+        .ok_or_else(|| format!("No Spotify entity data: {}", target.open_url))
 }
 
-/// Hedefi `original_url`'den okur; `spotify.link` kısa linki ise hedefe çözer.
+/// Reads the target from `original_url`, resolving a `spotify.link` short link.
 async fn resolve_target(_client: &reqwest::Client, original_url: &str) -> Result<Target, String> {
     if let Some(target) = target_from_url(original_url) {
         return Ok(target);
     }
 
-    // spotify.link/token → spotify.app.link/token üzerinden hedefe yönlendirilir.
+    // spotify.link/token is redirected to its target through spotify.app.link/token.
     let token = original_url
         .trim_end_matches('/')
         .rsplit('/')
@@ -149,37 +148,37 @@ async fn resolve_target(_client: &reqwest::Client, original_url: &str) -> Result
         .unwrap_or("")
         .trim();
     if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(format!("Spotify link biçimi tanınamadı: {original_url}"));
+        return Err(format!("Unknown Spotify link format: {original_url}"));
     }
 
     let url = format!("{SPOTIFY_LINK}/{}", urlencoding::encode(token));
-    // Kısa linkler güvenilmeyen bir redirect/HTML sınırıdır. Ortak güvenli HTTP yolu;
-    // durum kodunu doğrular, yönlendirmeleri elle ve sınırlı sayıda takip eder, her hedefi
-    // public HTTP endpoint olarak doğrular ve gövdeyi akış sırasında sınırlar.
+    // Short links are an untrusted redirect/HTML boundary. The shared safe HTTP path checks the
+    // status code, follows a limited number of redirects by hand, verifies that every target is a
+    // public HTTP endpoint and limits the body while streaming.
     let (resolved_url, body) = super::safe_http::preview(&url)
         .await
-        .map_err(|e| format!("Spotify kısa link çözümlenemedi ({url}): {e}"))?;
+        .map_err(|e| format!("Spotify short link could not be resolved ({url}): {e}"))?;
 
-    // 1) Yönlendirme sonrası adres zaten open.spotify.com olabilir.
+    // 1) The address after redirects may already be open.spotify.com.
     if let Some(target) = target_from_url(&resolved_url) {
         return Ok(target);
     }
-    // 2) Aksi halde gövdedeki kanonik adres (og:url) okunur.
+    // 2) Otherwise the canonical address (og:url) in the body.
     if let Some(og) = OG_URL_REGEX.captures(&body).and_then(|caps| caps.get(1))
         && let Some(target) = target_from_url(og.as_str())
     {
         return Ok(target);
     }
-    // 3) Son çare: gövdedeki ilk open.spotify.com bağlantısı.
+    // 3) Last resort: the first open.spotify.com link in the body.
     if let Some(target) = target_from_url(&body) {
         return Ok(target);
     }
     Err(format!(
-        "Spotify kısa link hedefi bulunamadı: {original_url}"
+        "Spotify short link target not found: {original_url}"
     ))
 }
 
-/// Adres metninden (tam URL, redirect adresi veya HTML gövdesi) Spotify hedefi çıkarır.
+/// Extracts the Spotify target from address text (full URL, redirect address or HTML body).
 fn target_from_url(candidate: &str) -> Option<Target> {
     let caps = OPEN_URL_REGEX.captures(candidate)?;
     let kind = caps.get(1)?.as_str().to_string();
@@ -191,7 +190,7 @@ fn target_from_url(candidate: &str) -> Option<Target> {
     })
 }
 
-/// HTML sayfasını tarayıcı benzeri başlıklarla indirir; gövde `MAX_BODY_BYTES` ile sınırlıdır.
+/// Downloads an HTML page with browser-like headers; the body is limited to `MAX_BODY_BYTES`.
 async fn get_html(client: &reqwest::Client, url: &str) -> Result<String, String> {
     let response = client
         .get(url)
@@ -204,41 +203,41 @@ async fn get_html(client: &reqwest::Client, url: &str) -> Result<String, String>
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Spotify sayfası alınamadı ({url}): {e}"))?;
+        .map_err(|e| format!("Spotify page could not be fetched ({url}): {e}"))?;
 
     if !response.status().is_success() {
         return Err(format!(
-            "Spotify sayfası {} döndü ({url})",
+            "Spotify page returned {} ({url})",
             response.status()
         ));
     }
     let body = crate::utils::read_limited_bytes(response, MAX_BODY_BYTES)
         .await
-        .map_err(|e| format!("Spotify gövdesi okunamadı ({url}): {e}"))?;
-    String::from_utf8(body).map_err(|_| format!("Spotify yanıtı UTF-8 değil ({url})"))
+        .map_err(|e| format!("Spotify body unreadable ({url}): {e}"))?;
+    String::from_utf8(body).map_err(|_| format!("Spotify response is not UTF-8 ({url})"))
 }
 
-/// Embed sayfasındaki `__NEXT_DATA__` JSON bloğunu çözümler.
+/// Parses the `__NEXT_DATA__` JSON block of the embed page.
 fn extract_next_data(html: &str) -> Option<Value> {
     let caps = NEXT_DATA_REGEX.captures(html)?;
     serde_json::from_str(caps.get(1)?.as_str()).ok()
 }
 
-/// `entity` ağacından çıkarılan, karta hazır Spotify görünüm verisi.
+/// Card-ready Spotify view data extracted from the `entity` tree.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct EntityView {
     title: Option<String>,
     subtitle: Option<String>,
-    /// Alt detay parçaları (ör. `["3:21", "Çıkış 2025-03-14"]`).
+    /// Detail parts (e.g. `["3:21", "Çıkış 2025-03-14"]`).
     details: Vec<String>,
     image: Option<String>,
-    /// 30 sn önizleme sesi (`audioPreview.url`, MP3).
+    /// 30 s preview audio (`audioPreview.url`, MP3).
     preview: Option<String>,
-    /// Albüm/playlist/podcast parçaları (`trackList`; embed en fazla 100 parça verir).
+    /// Album/playlist/podcast tracks (`trackList`; the embed has at most 100).
     tracks: Vec<TrackLine>,
 }
 
-/// Parça listesinin tek satırı.
+/// One row of the track list.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TrackLine {
     title: String,
@@ -345,7 +344,7 @@ impl EntityView {
             details,
             image,
             preview,
-            // Tek parçalık türlerde (track/episode) liste gösterilmez.
+            // No list for single-track kinds (track/episode).
             tracks: if matches!(kind, "track" | "episode") {
                 Vec::new()
             } else {
@@ -355,8 +354,8 @@ impl EntityView {
     }
 }
 
-/// Önizleme + kapak varsa karta video olarak eklenecek medya: gönderimde
-/// `spotify_video` MP3'ü kapakla tek MP4'e çevirir ve kartın galerisinde oynatır.
+/// Media to attach as a video when there are a preview and a cover: when sending, `spotify_video`
+/// turns the MP3 and cover into one MP4 that plays in the card's gallery.
 fn preview_media(view: &EntityView) -> Option<Media> {
     let preview = view
         .preview
@@ -377,15 +376,14 @@ fn preview_media(view: &EntityView) -> Option<Media> {
     })
 }
 
-/// Components V2 kart gövdesini (bölüm + ayraç + buton satırı) üretir.
+/// Builds the Components V2 card body (section + divider + button row).
 ///
-/// Kart **kaynak verisi** olarak üretilir ve önbelleğe alınır: spoiler görünümü gönderim başına
-/// `render::apply_visibility` tarafından uygulanır (aynı gönderi hem spoiler'lı hem spoiler'sız
-/// kanalda gösterilebilir).
+/// The card is built as **source data** and cached: `render::apply_visibility` applies the spoiler
+/// per send, as the same post can appear in channels with and without spoilers.
 ///
-/// Buton satırı: Spotify (asıl) + Apple Music ve YouTube Music aramaları. 30 sn önizleme
-/// kartta değil, gönderimde üretilen video olarak eklenir (bkz. [`preview_media`]); video
-/// eklenebilirse kapak zaten videoda göründüğü için [`compact_video_components`] kullanılır.
+/// Button row: Spotify (main) + Apple Music and YouTube Music searches. The 30 s preview is not on
+/// the card but attached as a video produced when sending (see [`preview_media`]); the video
+/// already shows the cover, so [`compact_video_components`] is used with it.
 fn build_card(view: &EntityView, open_url: &str) -> CustomCard {
     let title = escape_markdown(view.title.as_deref().unwrap_or("Spotify"));
     let subtitle_line = match view
@@ -447,9 +445,9 @@ fn build_card(view: &EntityView, open_url: &str) -> CustomCard {
     }
 }
 
-/// Video eklendiğinde kullanılan kompakt düzen: küçük görsel yok, başlık + sanatçı tek satırda,
-/// detaylar küçük yazıyla altında; video (V2 tarafından) başlığın hemen altına, butonlar
-/// ayraçsız en alta gelir.
+/// Compact layout used with a video: no thumbnail, title + artist on one line, details in small
+/// print below; the video goes right below the title (added by V2) and the buttons last, without a
+/// divider.
 fn compact_video_components(view: &EntityView, open_url: &str, button_row: Value) -> Vec<Value> {
     let title = escape_markdown(view.title.as_deref().unwrap_or("Spotify"));
     let mut header = format!("**[{title}]({open_url})**");
@@ -467,8 +465,8 @@ fn compact_video_components(view: &EntityView, open_url: &str, button_row: Value
     vec![text(header), button_row]
 }
 
-/// `page` sayfasının parça listesi (metin) ve birden fazla sayfa varsa sayfa butonları.
-/// Parça yoksa ya da sayfa aralık dışındaysa `None`.
+/// Track list (text) of page `page`, plus page buttons if there is more than one. `None` without
+/// tracks or for a page out of range.
 fn track_page(
     view: &EntityView,
     kind: &str,
@@ -480,7 +478,7 @@ fn track_page(
         return None;
     }
     let start = page * TRACKS_PER_PAGE;
-    // Albümde her parçanın sanatçısı genelde albümünkiyle aynıdır: tekrar yazılmaz.
+    // An album's tracks usually share the album's artist: do not repeat it.
     let owner = view.subtitle.as_deref().map(str::trim);
     let lines: Vec<String> = view
         .tracks
@@ -529,17 +527,17 @@ fn track_page(
     Some((list, pager))
 }
 
-/// Sayfa butonu tıklaması: `custom_id`'den hedefi ve sayfayı okur, parça listesini yeniden
-/// çeker ve mesajın bileşen ağacında yalnızca liste + sayfa butonlarını değiştirir.
+/// Page button click: reads target and page from the `custom_id`, fetches the track list again and
+/// replaces only the list + page buttons in the message's component tree.
 ///
-/// `components` mesajın mevcut (Discord'dan okunan) bileşenleridir. Spoiler'lı kartta liste
-/// metni spoiler olarak kalır.
+/// `components` are the message's current components (read from Discord). On a spoiler card the
+/// list text stays a spoiler.
 pub async fn turn_page(
     client: &reqwest::Client,
     custom_id: &str,
     components: &mut Value,
 ) -> Result<(), String> {
-    let (kind, id, page) = parse_page_custom_id(custom_id).ok_or("geçersiz sayfa kimliği")?;
+    let (kind, id, page) = parse_page_custom_id(custom_id).ok_or("invalid page id")?;
     let target = Target {
         open_url: format!("{SPOTIFY_OPEN}/{kind}/{id}"),
         kind: kind.to_string(),
@@ -547,11 +545,11 @@ pub async fn turn_page(
     };
     let entity = fetch_entity(client, &target).await?;
     let view = EntityView::from(&entity, kind);
-    let (list, pager) = track_page(&view, kind, id, page).ok_or("sayfa yok")?;
+    let (list, pager) = track_page(&view, kind, id, page).ok_or("no such page")?;
     if replace_page_components(components, &list, pager.as_ref()) {
         Ok(())
     } else {
-        Err("parça listesi mesajda bulunamadı".into())
+        Err("track list not found in the message".into())
     }
 }
 
@@ -572,7 +570,8 @@ fn parse_page_custom_id(custom_id: &str) -> Option<(&str, &str, usize)> {
     (page < 100).then_some((kind, id, page))
 }
 
-/// Bileşen ağacında `id`'si eşleşen liste ve sayfa satırını değiştirir; liste bulunduysa `true`.
+/// Replaces the list and page row with matching `id`s in the component tree; `true` if the list was
+/// found.
 fn replace_page_components(tree: &mut Value, list: &Value, pager: Option<&Value>) -> bool {
     match tree {
         Value::Array(items) => {
@@ -613,14 +612,14 @@ fn replace_page_components(tree: &mut Value, list: &Value, pager: Option<&Value>
     }
 }
 
-/// Kart butonları için arama sorgusu (`Başlık Sanatçı`).
+/// Search query for the card buttons (`Title Artist`).
 fn search_query(view: &EntityView) -> String {
     let title = view.title.as_deref().unwrap_or("").trim();
     let artists = view.subtitle.as_deref().unwrap_or("").trim();
     format!("{title} {artists}").trim().to_string()
 }
 
-/// Apple Music arama bağlantısı.
+/// Apple Music search link.
 fn apple_music_search_url(view: &EntityView) -> String {
     format!(
         "https://music.apple.com/search?term={}",
@@ -628,7 +627,7 @@ fn apple_music_search_url(view: &EntityView) -> String {
     )
 }
 
-/// YouTube Music arama bağlantısı.
+/// YouTube Music search link.
 fn youtube_music_search_url(view: &EntityView) -> String {
     format!(
         "https://music.youtube.com/search?q={}",
@@ -636,12 +635,12 @@ fn youtube_music_search_url(view: &EntityView) -> String {
     )
 }
 
-/// Platform logolu bağlantı butonu.
+/// Link button with a platform logo.
 fn link_button(label: &str, url: &str, (name, id): (&str, &str)) -> Value {
     components::link_button(label, url, Some(json!({ "name": name, "id": id })))
 }
 
-/// Nesne alanından boş olmayan metin okur.
+/// Reads non-empty text from an object field.
 fn json_str(value: &Value, key: &str) -> Option<String> {
     value
         .get(key)
@@ -651,7 +650,7 @@ fn json_str(value: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `artists` dizisindeki sanatçı adlarını `, ` ile birleştirir.
+/// Joins the artist names of the `artists` array with `, `.
 fn artists_joined(entity: &Value) -> Option<String> {
     let artists = entity.get("artists").and_then(Value::as_array)?;
     let names: Vec<String> = artists
@@ -662,7 +661,7 @@ fn artists_joined(entity: &Value) -> Option<String> {
     (!names.is_empty()).then(|| names.join(", "))
 }
 
-/// `genres` dizisini `, ` ile birleştirir (sanatçı kartında alt başlık).
+/// Joins the `genres` array with `, ` (subtitle of an artist card).
 fn genres_joined(entity: &Value) -> Option<String> {
     let genres = entity.get("genres").and_then(Value::as_array)?;
     let names: Vec<String> = genres
@@ -673,7 +672,7 @@ fn genres_joined(entity: &Value) -> Option<String> {
     (!names.is_empty()).then(|| names.join(", "))
 }
 
-/// `visualIdentity.image` içinden en yüksek genişlikteki kapağı seçer.
+/// Picks the widest cover from `visualIdentity.image`.
 fn best_image(entity: &Value) -> Option<String> {
     let images = entity
         .get("visualIdentity")
@@ -692,7 +691,7 @@ fn best_image(entity: &Value) -> Option<String> {
     best.map(|(_, url)| url)
 }
 
-/// Milisaniyeyi `d:ss` biçimine çevirir.
+/// Formats milliseconds as `m:ss`.
 fn format_duration_ms(ms: u64) -> String {
     let total_seconds = ms / 1000;
     format!("{}:{:02}", total_seconds / 60, total_seconds % 60)
@@ -721,7 +720,7 @@ mod tests {
                 "37i9dQZF1DXcBWIGoYBM5M",
             ),
         ] {
-            let target = target_from_url(input).expect("hedef çözümlenmeli");
+            let target = target_from_url(input).expect("the target must be resolved");
             assert_eq!(target.kind, kind);
             assert_eq!(target.id, id);
             assert_eq!(
@@ -736,17 +735,17 @@ mod tests {
         let client = reqwest::Client::new();
         let error = resolve_target(&client, "https://spotify.link/not-a-valid-token!")
             .await
-            .expect_err("geçersiz kısa link ağ isteği yapmamalı");
-        assert!(error.contains("link biçimi tanınamadı"));
+            .expect_err("an invalid short link must not make a network request");
+        assert!(error.contains("Unknown Spotify link format"));
     }
 
     #[test]
     fn next_data_is_extracted_from_embed_html() {
-        let html = r#"<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Şarkı"}}}}}}</script></body></html>"#;
-        let value = extract_next_data(html).expect("JSON çözümlenmeli");
+        let html = r#"<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Song"}}}}}}</script></body></html>"#;
+        let value = extract_next_data(html).expect("the JSON must parse");
         assert_eq!(
             value["props"]["pageProps"]["state"]["data"]["entity"]["name"],
-            "Şarkı"
+            "Song"
         );
     }
 
@@ -780,8 +779,12 @@ mod tests {
             "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
         )
         .video_components
-        .expect("önizlemeli parçada kompakt video düzeni");
-        assert_eq!(compact.len(), 2, "başlık + butonlar (video arasına girer)");
+        .expect("compact video layout for a track with a preview");
+        assert_eq!(
+            compact.len(),
+            2,
+            "title + buttons (the video goes between them)"
+        );
         assert_eq!(
             compact[0]["content"],
             "**[Never Gonna Give You Up](https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT)** \
@@ -789,11 +792,11 @@ mod tests {
         );
         assert!(
             !compact.iter().any(|c| c["type"] == components::SECTION),
-            "küçük görsel yok"
+            "no thumbnail"
         );
         assert_eq!(compact[1]["type"], components::ACTION_ROW);
 
-        let media = preview_media(&view).expect("önizleme + kapak → video medyası");
+        let media = preview_media(&view).expect("preview + cover → video media");
         assert_eq!(media.kind, MediaKind::Video);
         assert_eq!(media.url, "https://p.scdn.co/mp3-preview/abc.mp3");
         assert_eq!(
@@ -818,7 +821,7 @@ mod tests {
                 .contains("[Never Gonna Give You Up](https://open.spotify.com/track/")
         );
 
-        // Buton satırı: Spotify + Apple Music + YouTube Music (önizleme butonu yok).
+        // Button row: Spotify + Apple Music + YouTube Music (no preview button).
         let buttons = card.components[2]["components"].as_array().unwrap();
         assert_eq!(buttons.len(), 3);
         assert_eq!(
@@ -840,7 +843,7 @@ mod tests {
         for button in buttons {
             assert_eq!(button["style"], 5);
         }
-        // Her butonda platform logosu (botun application emojisi) etiketin yanında durur.
+        // Every button has the platform logo (the bot's application emoji) beside its label.
         assert_eq!(buttons[0]["emoji"]["id"], SPOTIFY_EMOJI.1);
         assert_eq!(buttons[1]["emoji"]["id"], APPLE_MUSIC_EMOJI.1);
         assert_eq!(buttons[2]["emoji"]["name"], "youtubemusic");
@@ -849,13 +852,13 @@ mod tests {
 
     #[test]
     fn entity_without_artists_or_preview_still_builds() {
-        let entity = json!({ "name": "Keşfet", "visualIdentity": { "image": [] } });
+        let entity = json!({ "name": "Discover", "visualIdentity": { "image": [] } });
         let view = EntityView::from(&entity, "playlist");
-        assert_eq!(view.title.as_deref(), Some("Keşfet"));
+        assert_eq!(view.title.as_deref(), Some("Discover"));
         assert!(view.subtitle.is_none());
         assert!(
             preview_media(&view).is_none(),
-            "önizleme yoksa video da yok"
+            "without a preview there is no video"
         );
         assert!(
             build_card(&view, "https://open.spotify.com/playlist/x")
@@ -864,9 +867,9 @@ mod tests {
         );
 
         let card = build_card(&view, "https://open.spotify.com/playlist/x");
-        // Görsel yoksa bölüm erişilebilirliği bir bağlantı butonu olur.
+        // Without an image the section accessory is a link button.
         assert_eq!(card.components[0]["accessory"]["type"], 2);
-        // Müzik butonları her zaman vardır (Spotify + Apple Music + YouTube Music).
+        // The music buttons are always there (Spotify + Apple Music + YouTube Music).
         assert_eq!(
             card.components[2]["components"].as_array().unwrap().len(),
             3
@@ -875,7 +878,7 @@ mod tests {
 
     #[test]
     fn cached_spotify_card_stays_plain_for_per_send_spoilers() {
-        let entity = json!({ "name": "Gizli parça", "artists": [{ "name": "Biri" }] });
+        let entity = json!({ "name": "Hidden track", "artists": [{ "name": "Someone" }] });
         let view = EntityView::from(&entity, "track");
         let card = build_card(&view, "https://open.spotify.com/track/x");
         assert!(
@@ -891,13 +894,13 @@ mod tests {
             .map(|i| {
                 json!({
                     "uri": format!("spotify:track:id{i:02}"),
-                    "title": format!("Parça [{i}]"),
-                    "subtitle": if i % 2 == 0 { "Sanatçı A" } else { "Liste Sahibi" },
+                    "title": format!("Track [{i}]"),
+                    "subtitle": if i % 2 == 0 { "Artist A" } else { "List Owner" },
                     "duration": 149_772,
                 })
             })
             .collect();
-        json!({ "name": "Liste", "subtitle": "Liste Sahibi", "trackList": tracks })
+        json!({ "name": "List", "subtitle": "List Owner", "trackList": tracks })
     }
 
     fn component_with_id(tree: &Value, id: u64) -> Option<&Value> {
@@ -925,30 +928,33 @@ mod tests {
         );
         let components = Value::Array(card.components.clone());
 
-        let list = component_with_id(&components, TRACK_LIST_COMPONENT_ID).expect("liste");
+        let list = component_with_id(&components, TRACK_LIST_COMPONENT_ID).expect("list");
         let content = list["content"].as_str().unwrap();
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 10);
         assert_eq!(
             lines[0],
-            "`01` [Parça \\[0\\]](https://open.spotify.com/track/id00) — Sanatçı A · 2:29"
+            "`01` [Track \\[0\\]](https://open.spotify.com/track/id00) — Artist A · 2:29"
         );
-        // Liste sahibiyle aynı sanatçı tekrar yazılmaz.
+        // An artist equal to the list's owner is not repeated.
         assert_eq!(
             lines[1],
-            "`02` [Parça \\[1\\]](https://open.spotify.com/track/id01) · 2:29"
+            "`02` [Track \\[1\\]](https://open.spotify.com/track/id01) · 2:29"
         );
 
-        let pager = component_with_id(&components, PAGER_COMPONENT_ID).expect("sayfa butonları");
+        let pager = component_with_id(&components, PAGER_COMPONENT_ID).expect("page buttons");
         let buttons = pager["components"].as_array().unwrap();
-        assert_eq!(buttons[0]["disabled"], true, "ilk sayfada geri kapalı");
+        assert_eq!(
+            buttons[0]["disabled"], true,
+            "back is disabled on the first page"
+        );
         assert_eq!(buttons[1]["label"], "1/3");
         assert_eq!(
             buttons[2]["custom_id"],
             "spotify:page:playlist:0ej4YNptsYtdPEYN5y4bvc:1"
         );
         assert_eq!(buttons[2]["disabled"], false);
-        // Sıra: bölüm, ayraç, liste, sayfa, ayraç, bağlantı butonları.
+        // Order: section, divider, list, page, divider, link buttons.
         assert_eq!(card.components.len(), 6);
         assert_eq!(card.components[5]["components"][0]["label"], "Spotify");
     }
@@ -971,11 +977,11 @@ mod tests {
     #[test]
     fn last_page_disables_next_and_out_of_range_is_rejected() {
         let view = EntityView::from(&playlist_entity(23), "playlist");
-        let (list, pager) = track_page(&view, "playlist", "abc", 2).expect("son sayfa");
+        let (list, pager) = track_page(&view, "playlist", "abc", 2).expect("last page");
         let content = list["content"].as_str().unwrap();
         assert_eq!(content.lines().count(), 3);
         assert!(content.starts_with("`21` "));
-        let pager = pager.expect("sayfa butonları");
+        let pager = pager.expect("page buttons");
         assert_eq!(pager["components"][1]["label"], "3/3");
         assert_eq!(pager["components"][2]["disabled"], true);
         assert!(track_page(&view, "playlist", "abc", 3).is_none());
@@ -998,7 +1004,7 @@ mod tests {
             assert!(parse_page_custom_id(bad).is_none(), "{bad}");
         }
         let longest = format!("{PAGE_CUSTOM_ID_PREFIX}playlist:{}:99", "a".repeat(40));
-        assert!(longest.len() <= 100, "Discord custom_id sınırı");
+        assert!(longest.len() <= 100, "Discord custom_id limit");
     }
 
     #[test]
@@ -1009,17 +1015,17 @@ mod tests {
             "https://open.spotify.com/playlist/0ej4YNptsYtdPEYN5y4bvc",
         );
         let mut children = card.components;
-        // Gönderimde spoiler uygulanmış liste metni.
+        // List text with the spoiler applied when sending.
         children[2]["content"] = json!(format!("||{}||", children[2]["content"].as_str().unwrap()));
         let mut message = json!([
-            { "type": 10, "id": 1, "content": "kullanıcı notu" },
+            { "type": 10, "id": 1, "content": "user note" },
             { "type": 17, "id": 2, "components": children },
         ]);
 
         let (list, pager) = track_page(&view, "playlist", "abc", 1).unwrap();
         assert!(replace_page_components(&mut message, &list, pager.as_ref()));
 
-        assert_eq!(message[0]["content"], "kullanıcı notu");
+        assert_eq!(message[0]["content"], "user note");
         let list = component_with_id(&message, TRACK_LIST_COMPONENT_ID).unwrap();
         let content = list["content"].as_str().unwrap();
         assert!(content.starts_with("||`11` "), "{content}");

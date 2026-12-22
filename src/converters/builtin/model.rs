@@ -4,7 +4,7 @@ use crate::converters::parser::Platform;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     pub name: String,
-    /// Kullanıcı adı, @ işareti olmadan.
+    /// Username without the @ sign.
     pub handle: String,
     pub avatar: Option<String>,
     pub verified: bool,
@@ -31,7 +31,7 @@ impl Author {
     }
 }
 
-/// Etkileşim metrikleri. Reddit'in skoru mevcut `likes` alanında taşınır.
+/// Engagement metrics. Reddit's score uses the `likes` field.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
     pub replies: u64,
@@ -60,14 +60,15 @@ pub enum MediaKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Media {
     pub kind: MediaKind,
-    /// Doğrudan görsel/mp4/HLS adresi.
+    /// Direct image/mp4/HLS address.
     pub url: String,
     pub poster: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    /// Saniye.
+    /// Seconds.
     pub duration: Option<u64>,
-    /// Platformun verdiği alt metin (erişilebilirlik); kartta galeri öğesinin `description`'ı olur.
+    /// Alt text supplied by the platform (accessibility); becomes the `description` of the gallery
+    /// item on the card.
     pub alt: Option<String>,
 }
 impl Media {
@@ -82,14 +83,14 @@ impl Media {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Translation {
-    /// Kaynak dil kodu; platform bildirmediyse None.
+    /// Source language code; None if the platform did not report it.
     pub source: Option<String>,
 }
 
-/// Medyasız gönderide public hedef sayfanın önizlemesi. Görsel indirilmez.
+/// Preview of a public target page for a post without media. The image is not downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkPreview {
-    /// DNS ve yönlendirme doğrulamasından geçen son URL; og:url güvenilmez.
+    /// Final URL after DNS and redirect validation; og:url is not trusted.
     pub url: String,
     pub title: Option<String>,
     pub description: Option<String>,
@@ -102,23 +103,24 @@ impl LinkPreview {
     }
 }
 
-/// Spotify gibi platformların hazır V2 container içeriği.
+/// Ready-made V2 container content of platforms like Spotify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomCard {
     pub components: Vec<serde_json::Value>,
     pub accent_color: Option<u32>,
-    /// Gönderimde video eki üretilebildiğinde `components` yerine kullanılan düzen (ör. Spotify:
-    /// kapak videoda göründüğü için küçük görselsiz, kompakt başlık). Video ilk bileşenin
-    /// altına eklenir. `None`: video olsa da `components` kullanılır.
+    /// Layout used instead of `components` when a video attachment could be produced (e.g. Spotify:
+    /// a compact title without the thumbnail, since the video shows the cover). The video goes
+    /// below the first component. `None`:
+    /// `components` is used even with a video.
     pub video_components: Option<Vec<serde_json::Value>>,
-    /// Kartın (container) dışında, altında duran bileşenler: bağlantı butonu satırları.
+    /// Components outside the card (container), below it: link button rows.
     pub buttons: Vec<serde_json::Value>,
-    /// Klasik (v1) embed: doluysa mesaj Components V2 yerine bu embed + `buttons` ile gider,
-    /// `components` kullanılmaz (ör. mağaza ürün kartı: gerçek sütunlu künye alanları).
+    /// Classic (v1) embed: if set, the message carries this embed + `buttons` instead of Components
+    /// V2 and `components` is unused (e.g. the shop product card with its real columns of details).
     pub embed: Option<serde_json::Value>,
 }
 
-/// Render katmanının platformdan bağımsız girdisi.
+/// Platform-independent input of the render layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltinPost {
     pub platform: Platform,
@@ -126,23 +128,23 @@ pub struct BuiltinPost {
     pub author: Author,
     pub title: Option<String>,
     pub text: String,
-    /// Unix saniye.
+    /// Unix seconds.
     pub created_at: Option<i64>,
     pub stats: Stats,
     pub media: Vec<Media>,
-    /// Adapter tarafından sınırlandırılan alıntı zinciri.
+    /// Quote chain, limited by the adapter.
     pub quote: Option<Box<BuiltinPost>>,
-    /// Yanıtlanan üst gönderi (iplik bağlamı). Alıntıdan ayrıdır: kartta gönderinin **üstünde**
-    /// küçük bağlam satırı olarak çizilir. Metni boş olabilir (yalnızca yazar ve bağlantı).
+    /// The replied-to parent post (thread context). Unlike a quote it is drawn as a small context
+    /// line **above** the post. Its text may be empty (author and link only).
     pub reply_to: Option<Box<BuiltinPost>>,
-    /// Yazarın kendi ipliğindeki yeri: (kaçıncı, toplam). Alt bilgide `🧵 2/4` olarak görünür.
+    /// Position in the author's own thread: (index, total). Shown as `🧵 2/4` in the footer.
     pub thread_position: Option<(u32, u32)>,
-    /// İplik konumu henüz çözülmedi: kart gönderildikten sonra [`super::enrich`] çözer ve kartı
-    /// yerinde günceller (iplik istekleri kartı geciktirmesin diye).
+    /// Thread position not resolved yet: [`super::enrich`] resolves it after the card is sent and
+    /// updates the card in place, so thread requests do not delay it.
     pub thread_lookup: bool,
     pub community_note: Option<String>,
-    /// Kaynağın açıkça spoiler olarak işaretlediği içerik (Reddit `spoiler`).
-    /// NSFW kanalda bile hiçbir zaman otomatik olarak açılmaz.
+    /// Content the source explicitly marked as a spoiler (Reddit `spoiler`). Never opened
+    /// automatically, not even in an NSFW channel.
     pub source_spoiler: bool,
     pub sensitive: bool,
     pub extra_label: Option<String>,

@@ -1,22 +1,22 @@
-//! Reddit gönderi verisi.
+//! Reddit post data.
 //!
-//! Veri, Reddit'in **OAuth API'sinden** (`oauth.reddit.com`) çekilir: gönderi başlığı, selftext,
-//! skor, yorum sayısı, video/galeri medyası ve crosspost verisi içerir.
+//! Data comes from Reddit's **OAuth API** (`oauth.reddit.com`): post title, selftext, score,
+//! comment count, video/gallery media and crosspost data.
 //!
-//! Reddit, kimliksiz `.json` isteklerini `403` (JS meydan okuması) ile engellediği için
-//! **`installed_client`** OAuth akışı kullanılır: kullanıcı izni/parolası gerekmez, yalnızca
-//! herkese açık istemci kimliği yeterlidir (redlib'in kullandığı yöntem). Token bellekte
-//! önbelleklenir ve süresi dolmadan yenilenir. Kimlik doğrulama başarısız olursa (engellenmemiş
-//! IP'lerde çalışan) kimliksiz `www.reddit.com` yolu denenir; o da başarısız olursa hata döner.
+//! Reddit blocks unauthenticated `.json` requests with `403` (a JS challenge), so the
+//! **`installed_client`** OAuth flow is used: it needs no user permission or password, only a
+//! public client id (redlib does the same). The token is cached in memory and renewed before it
+//! expires. If authentication fails, the unauthenticated `www.reddit.com` path is tried (it works
+//! on IPs that are not blocked); if that fails too, an error is returned.
 //!
-//! Reddit `/comments/` JSON yolunu anonim istemcilere (kodlanmış ayırıcı dahil) kapattığı için
-//! gönderi verisi `oauth.reddit.com/by_id/t3_{id}.json` ile alınır. Yorum bağlantılarının
-//! bağlam metni Android GraphQL `PostComments` işleminden gelir, bkz. [`reddit_gql`].
+//! Reddit closed the `/comments/` JSON path to anonymous clients (encoded separators included), so
+//! post data comes from `oauth.reddit.com/by_id/t3_{id}.json`. Context for comment links comes from
+//! the Android GraphQL operation `PostComments`, see [`reddit_gql`].
 //!
-//! Video: Reddit'in verdiği mp4 (`fallback_url`, genelde `CMAF_*.mp4`) **video-only**'dir,
-//! Reddit sesi ayrı akışta tutar. Ses ve görüntü gönderimde [`super::reddit_video`] ile tek
-//! MP4'te birleştirilir; birleştirme başarısız olursa kart sessiz uzak videoyla gider.
-//! `secure_media` alanı da (bazı gönderilerde medya yalnızca orada) desteklenir.
+//! Video: the mp4 Reddit supplies (`fallback_url`, usually `CMAF_*.mp4`) is **video-only**; Reddit
+//! keeps the audio in a separate stream. [`super::reddit_video`] merges both into one MP4 when
+//! sending; if that fails the card goes out with the silent remote video. `secure_media` is
+//! supported too (some posts have their media only there).
 
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -34,110 +34,112 @@ use crate::converters::parser::{ParsedPost, Platform};
 use serde::de::DeserializeOwned;
 use url::Url;
 
-/// Reddit, `installed_client` token'ıyla gelen `/by_id` ve GraphQL isteklerini tarayıcı
-/// User-Agent'ı (Firefox, iOS Safari) ile 403'le reddediyor; istemci kimliği Android
-/// uygulamasınınki olduğu için redlib gibi Android uygulamasının User-Agent'ı gönderilir.
+/// Reddit rejects `/by_id` and GraphQL requests that combine an `installed_client` token with a
+/// browser User-Agent (Firefox, iOS Safari) with 403. The client id belongs to the Android app, so
+/// its User-Agent is sent, as redlib does.
 const REDDIT_USER_AGENT: &str = "Reddit/Version 2025.40.0/Build 2160000/Android 14";
 
-/// Kalıcı adresteki gönderi kimliğini (`.../comments/{id}`) yakalar.
+/// Captures the post id in a permalink (`.../comments/{id}`).
 static COMMENTS_ID_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/comments/([A-Za-z0-9]+)").expect("geçerli reddit regex"));
+    LazyLock::new(|| Regex::new(r"/comments/([A-Za-z0-9]+)").expect("valid reddit regex"));
 
-/// `redd.it/{id}` biçimindeki kısa linkteki gönderi kimliğini yakalar.
+/// Captures the post id in a `redd.it/{id}` short link.
 static SHORT_ID_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"redd\.it/([A-Za-z0-9]+)").expect("geçerli reddit regex"));
+    LazyLock::new(|| Regex::new(r"redd\.it/([A-Za-z0-9]+)").expect("valid reddit regex"));
 
 static COMMENT_ID_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"/comments/[A-Za-z0-9]+/[^/?#]+/([A-Za-z0-9]+)")
-        .expect("geçerli reddit yorum regex")
+        .expect("valid reddit comment regex")
 });
 
-/// Art arda boş satırlar: Reddit markdown'ı bunları tek paragraf aralığına indirir, Discord ise her
-/// boş satırı ayrıca çizer (eski düzenleyici paragraflar arasına `\n\n\n\n` koyuyor).
+/// Consecutive blank lines: Reddit's markdown collapses them into one paragraph gap, while Discord
+/// draws each one (the old editor puts `\n\n\n\n` between paragraphs).
 static BLANK_LINES_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\n(?:[ \t]*\n){2,}").expect("geçerli boş satır regex"));
+    LazyLock::new(|| Regex::new(r"\n(?:[ \t]*\n){2,}").expect("valid blank line regex"));
 
-/// Reddit etiketindeki özel emoji kodu (`:br1:`, `:discussion:`).
+/// Custom emoji code in a Reddit flair (`:br1:`, `:discussion:`).
 static FLAIR_EMOJI_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r":[A-Za-z][A-Za-z0-9_-]*:").expect("geçerli etiket emoji regex"));
+    LazyLock::new(|| Regex::new(r":[A-Za-z][A-Za-z0-9_-]*:").expect("valid flair emoji regex"));
 
-/// Yorum metnindeki gömülü medya yer tutucusu: `![video](hnvft7osm54i1)`, `![gif](giphy|id)`.
-/// Kimlik bir adres değildir, Discord'da ham metin olarak görünürdü; medya karta ayrıca konur.
+/// Embedded media placeholder in a comment: `![video](hnvft7osm54i1)`, `![gif](giphy|id)`. The id
+/// is not an address and would show as raw text in Discord; the media goes into the card
+/// separately.
 static INLINE_MEDIA_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!\[(?:img|video|gif)\]\([^)\s/:]+\)").expect("geçerli gömülü medya regex")
+    Regex::new(r"!\[(?:img|video|gif)\]\([^)\s/:]+\)").expect("valid embedded media regex")
 });
 
-/// Etiketi de adres olan markdown bağlantısı: `[https://a.com/x\_y](https://a.com/x_y)`.
-/// Discord etiketi adres olan maskeli bağlantıyı çizmez, kaçışlı hâliyle ham gösterir.
+/// Markdown link whose label is an address too: `[https://a.com/x\_y](https://a.com/x_y)`. Discord
+/// does not render a masked link with an address as label; it shows the escaped raw text.
 static URL_LABEL_LINK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[https?://[^\]\s]*\]\((https?://[^)\s]+)\)")
-        .expect("geçerli adres bağlantı regex")
+    Regex::new(r"\[https?://[^\]\s]*\]\((https?://[^)\s]+)\)").expect("valid address link regex")
 });
 
-/// Gönderi/yorum metnini Discord'da Reddit'teki gibi görünecek hâle getirir.
+/// Makes post/comment text look in Discord as it does on Reddit.
 fn reddit_text(text: &str) -> String {
     let text = BLANK_LINES_REGEX.replace_all(text.trim(), "\n\n");
     URL_LABEL_LINK_REGEX.replace_all(&text, "$1").into_owned()
 }
 
-/// Harici bağlantı önizlemesi için toplam süre.
+/// Total time for the external link preview.
 ///
-/// Önizleme kart gönderildikten **sonra** çekilir ([`enrich`]) ve kart yerinde düzenlenir; kritik
-/// yolda olmadığı için yavaş siteye de zaman tanınır. Süre dolarsa satır alan adıyla kalır.
+/// The preview is fetched **after** the card is sent ([`enrich`]) and the card is edited in place,
+/// so slow sites get some time as well. On timeout the line keeps the domain name.
 const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(3);
-/// Harici bağlantı satırındaki başlık sınırı (Discord'un yerleşik önizlemesi gibi tek satır).
+/// Title limit of the external link line (a single line, like Discord's built-in preview).
 const LINK_PREVIEW_TITLE_LIMIT: usize = 180;
-/// Alan adı etiketi sınırı.
+/// Limit of the domain label.
 const LINK_PREVIEW_SITE_LIMIT: usize = 80;
 
-// =====================================================================================
+//
 // OAUTH (installed_client)
-// =====================================================================================
+//
 
-/// Reddit'in **herkese açık** OAuth istemci kimliği (redlib'in de kullandığı Android uygulama
-/// kimliği). `installed_client` akışı kullanıcı izni/parolası istemez. `.env`'deki
-/// `REDDIT_CLIENT_ID` ile kendi uygulamanızın kimliğiyle değiştirilebilir.
+/// Reddit's **public** OAuth client id (the Android app id that redlib uses too). The
+/// `installed_client` flow asks for no user permission or password. Can be replaced with your own
+/// app's id through `REDDIT_CLIENT_ID` in `.env`.
 #[cfg(test)]
 pub const DEFAULT_CLIENT_ID: &str = crate::config::DEFAULT_REDDIT_CLIENT_ID;
 
-/// Token uç noktası ve OAuth API tabanı.
+/// Token endpoint and OAuth API base.
 const OAUTH_TOKEN_URL: &str = "https://www.reddit.com/api/v1/access_token";
 const OAUTH_API_BASE: &str = "https://oauth.reddit.com";
-/// `installed_client` akışında `device_id` zorunludur; "izleme yok" değeri kabul edilir.
+/// The `installed_client` flow requires a `device_id`; the "do not track" value is accepted.
 const OAUTH_DEVICE_ID: &str = "DO_NOT_TRACK_THIS_DEVICE";
-/// Token süresi dolmadan bu kadar önce yenilenir.
+/// The token is renewed this long before it expires.
 pub(crate) const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(600);
 
-/// Bellekte tutulan OAuth token'ı (süre bitince yenilenir).
+/// OAuth token kept in memory (renewed on expiry).
 #[derive(Debug, Clone)]
 struct TokenEntry {
     token: String,
     expires_at: Instant,
 }
 
-/// Süreç genelinde paylaşılan token önbelleği: her gönderi için yeni token alınmaz.
+/// Process-wide token cache: not every post requests a new token.
 static TOKEN: LazyLock<Mutex<Option<TokenEntry>>> = LazyLock::new(|| Mutex::new(None));
-/// Başarısız token isteğinden sonra yeniden denemenin en erken anı.
+/// Earliest retry after a failed token request.
 static TOKEN_RETRY_AFTER: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
-/// Token ucu çöktüğünde her Reddit dönüşümü aynı kilitte sırayla zaman aşımını beklemesin:
-/// başarısızlık bu süre boyunca hatırlanır ve doğrudan kimliksiz yola düşülür.
+/// When the token endpoint is down, Reddit conversions must not queue on the same lock and each
+/// wait for the timeout: the failure is remembered for this long and the unauthenticated path is
+/// used directly.
 const TOKEN_FAILURE_BACKOFF: Duration = Duration::from_secs(60);
 
-/// `Basic` kimlik doğrulaması için base64.
+/// base64 for `Basic` authentication.
 fn base64_ascii(input: &str) -> String {
     crate::utils::base64_encode(input.as_bytes())
 }
 
-/// `installed_client` akışıyla bearer token döner (önbellekten tazeyse ağ isteği yapılmaz).
+/// Returns a bearer token through the `installed_client` flow (no network request if the cache is
+/// fresh).
 ///
-/// Herhangi bir hata `None` döner; çağıran taraf kimliksiz yola düşer, akış bozulmaz.
+/// Any error returns `None`; the caller falls back to the unauthenticated path.
 pub(crate) async fn oauth_token(client: &reqwest::Client, client_id: &str) -> Option<String> {
-    // Taze token varken yenileme kilidi hiç beklenmez.
+    // With a fresh token the renewal lock is never awaited.
     if let Some(token) = cached_token().await {
         return Some(token);
     }
     let _refresh = super::coordination::lock("reddit:oauth".into()).await;
-    // Kilidi bekleyen başka bir çağrı token'ı bu arada almış ya da az önce başarısız olmuş olabilir.
+    // Another call may have obtained the token, or just failed, while this one waited for the lock.
     if let Some(token) = cached_token().await {
         return Some(token);
     }
@@ -164,9 +166,9 @@ async fn cached_token() -> Option<String> {
         .map(|entry| entry.token.clone())
 }
 
-/// Token ucundan yeni token alır ve önbelleğe yazar; herhangi bir hata `None` döner.
+/// Gets a new token from the endpoint and caches it; any error returns `None`.
 async fn request_token(client: &reqwest::Client, client_id: &str) -> Option<String> {
-    // Reddit `installed_client` akışında istemci kimliği Basic kullanıcı adı, parola boştur.
+    // In the `installed_client` flow the client id is the Basic username and the password is empty.
     let credentials = base64_ascii(&format!("{client_id}:"));
     let body = format!(
         "grant_type=https%3A%2F%2Foauth.reddit.com%2Fgrants%2Finstalled_client&device_id={OAUTH_DEVICE_ID}"
@@ -186,14 +188,11 @@ async fn request_token(client: &reqwest::Client, client_id: &str) -> Option<Stri
     let response = match response {
         Ok(response) if response.status().is_success() => response,
         Ok(response) => {
-            debug!(
-                "Reddit OAuth token isteği reddedildi: {}",
-                response.status()
-            );
+            debug!("Reddit OAuth token request rejected: {}", response.status());
             return None;
         }
         Err(err) => {
-            debug!("Reddit OAuth token isteği başarısız: {err}");
+            debug!("Reddit OAuth token request failed: {err}");
             return None;
         }
     };
@@ -212,33 +211,34 @@ async fn request_token(client: &reqwest::Client, client_id: &str) -> Option<Stri
         expires_at: Instant::now() + lifetime,
     });
     debug!(
-        "Reddit OAuth token alındı ({} sn geçerli)",
+        "Reddit OAuth token obtained (valid for {} s)",
         lifetime.as_secs()
     );
 
     Some(token)
 }
 
-/// Gönderi verisini Reddit'ten çeker: önce **OAuth** (`oauth.reddit.com`, bearer token),
-/// olmazsa kimliksiz `www.reddit.com` yolu.
+/// Fetches the post from Reddit: **OAuth** first (`oauth.reddit.com`, bearer token), then the
+/// unauthenticated `www.reddit.com` path.
 pub async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
     client_id: &str,
 ) -> Result<BuiltinPost, String> {
-    // Paylaşım linki bir yoruma çıkabilir: yorum kimliği de çözülen kalıcı adresten okunur.
+    // A share link can lead to a comment: the comment id is read from the resolved permalink too.
     let url = resolve_permalink(client, &parsed.original_url).await?;
     let id = post_id_from_url(&url).ok_or_else(|| {
         format!(
-            "Reddit gönderi kimliği çözümlenemedi: {}",
+            "Reddit post id could not be resolved: {}",
             parsed.original_url
         )
     })?;
     let comment_id = comment_id_from_url(&url);
     let query = comments_query(comment_id);
 
-    // 1) OAuth: gönderi verisi `/by_id` ile alınır. Reddit `/comments/` JSON yolunu anonim
-    //    istemcilere kapattığı için gönderi meta verisi ayrı uçtan, yorum bağlamı GraphQL'den gelir.
+    // 1) OAuth: post data from `/by_id`, comment context from GraphQL, because Reddit closed the
+    // `/comments/`
+    //    JSON path to anonymous clients.
     if let Some(token) = oauth_token(client, client_id).await {
         let url = by_id_url(&id);
         match get_json_with_bearer::<RedditListing>(client, &url, &token).await {
@@ -250,13 +250,13 @@ pub async fn fetch(
                     prefill_link_preview(&mut post);
                     return Ok(post);
                 }
-                Err(err) => debug!("Reddit OAuth yanıtı kullanılamadı ({id}): {err}"),
+                Err(err) => debug!("Reddit OAuth response unusable ({id}): {err}"),
             },
-            Err(err) => debug!("Reddit OAuth isteği başarısız ({id}): {err}"),
+            Err(err) => debug!("Reddit OAuth request failed ({id}): {err}"),
         }
     }
 
-    // 2) Kimliksiz yol: engellenmemiş IP'lerde (ör. ev bağlantısı) çalışır.
+    // 2) Unauthenticated path: works on IPs that are not blocked (e.g. a home connection).
     let url = format!("https://www.reddit.com/comments/{id}.json?{query}");
     let listings: Vec<RedditListing> = get_reddit_json(client, &url).await?;
     let mut post = listings_to_post(&listings, comment_id)?;
@@ -264,17 +264,17 @@ pub async fn fetch(
     Ok(post)
 }
 
-/// Gönderi meta verisinin adresi: `/by_id` tek bir `t3` listesi döndürür.
+/// Address of the post metadata: `/by_id` returns a single `t3` list.
 ///
-/// `/comments/{id}` yolunun aksine bu uç anonim OAuth istemcilerine açık; aynı gönderi alanlarını
-/// (`selftext`, medya, crosspost) taşır.
+/// Unlike `/comments/{id}`, this endpoint is open to anonymous OAuth clients; it has the same post
+/// fields (`selftext`, media, crosspost).
 fn by_id_url(id: &str) -> String {
     format!("{OAUTH_API_BASE}/by_id/t3_{id}.json?raw_json=1")
 }
 
-/// Yorum bağlantısını GraphQL'den gelen yorumla yanıt kartına çevirir.
+/// Turns a comment link into a reply card with the comment from GraphQL.
 ///
-/// Yorum bulunamazsa veya GraphQL isteği başarısız olursa gönderi kartı döner.
+/// Returns the post card if the comment is not found or the GraphQL request fails.
 async fn graph_reply_card(
     client: &reqwest::Client,
     post: BuiltinPost,
@@ -285,15 +285,16 @@ async fn graph_reply_card(
     let comments =
         reddit_gql::comments(client, token, REDDIT_USER_AGENT, post_id, Some(comment_id)).await;
     let Some(comment) = comments.iter().find(|comment| comment.id == comment_id) else {
-        debug!("Reddit yorumu bulunamadı ({post_id}/{comment_id})");
+        debug!("Reddit comment not found ({post_id}/{comment_id})");
         return post;
     };
-    // Silinmiş üst yorum listede yoktur: kart o zaman doğrudan gönderiye yanıt gibi görünür.
+    // A deleted parent comment is missing from the list: the card then looks like a direct reply to
+    // the post.
     let parent = comment
         .parent_id
         .as_deref()
         .and_then(|id| comments.iter().find(|comment| comment.id == id));
-    // Videolar yalnız kartta görünen iki yorum için çözülür (listede 200 yorum olabilir).
+    // Videos are resolved only for the two comments shown on the card (the list can have 200).
     let (media, parent_media) = tokio::join!(
         reddit_gql::playable(client, &comment.media),
         reddit_gql::playable(client, parent.map_or(&[][..], |parent| &parent.media)),
@@ -316,9 +317,11 @@ fn gql_comment(comment: &reddit_gql::Comment, inline_media: Vec<Media>) -> Reddi
     }
 }
 
-/// Yorum listesi sorgusu; `raw_json=1` her zaman bulunur çünkü metin alanları bir daha HTML çözülmez.
+/// Query of the comment list; `raw_json=1` is always present because text fields are not
+/// HTML-decoded again.
 ///
-/// Yorum bağlantısında `comment` + `context=0` istenir: varsayılan ilk 20 yorumda bulunmayan yorum da `listings[1]`'in kökü olarak gelir.
+/// A comment link asks for `comment` + `context=0`: even a comment outside the default first 20
+/// then arrives as the root of `listings[1]`.
 fn comments_query(comment_id: Option<&str>) -> String {
     match comment_id {
         Some(comment_id) => {
@@ -328,7 +331,7 @@ fn comments_query(comment_id: Option<&str>) -> String {
     }
 }
 
-/// JSON gönderi listesini karta çevirir (crosspost ise asıl içerik ebeveyn gönderdedir).
+/// Turns the JSON post list into a card (for a crosspost the actual content is in the parent post).
 fn listings_to_post(
     listings: &[RedditListing],
     comment_id: Option<&str>,
@@ -337,7 +340,7 @@ fn listings_to_post(
         .first()
         .and_then(|listing| listing.data.children.first())
         .map(|child| &child.data)
-        .ok_or_else(|| "Reddit gönderisi bulunamadı".to_string())?;
+        .ok_or_else(|| "Reddit post not found".to_string())?;
 
     let content = post
         .crosspost_parent_list
@@ -352,17 +355,19 @@ fn listings_to_post(
     })
 }
 
-/// Gönderi kimliği linkte varsa linki olduğu gibi döner; yoksa (mobil paylaşım linki)
-/// linki yönlendirme izleyerek kalıcı adrese çözer.
+/// Returns the link as is if it contains the post id; otherwise (mobile share link) follows
+/// redirects to the permalink.
 async fn resolve_permalink(client: &reqwest::Client, original_url: &str) -> Result<String, String> {
-    // 1) Adres üzerinde gömülü kimlik (normal linkler ve kısa linkler).
+    // 1) Id in the address (normal links and short links).
     if post_id_from_url(original_url).is_some() {
         return Ok(original_url.to_string());
     }
 
-    // 2) Mobil paylaşım linki (`/r/{sub}/s/{kod}`): Reddit içeriği yalnızca hedef adrese
-    //    yönlendirerek verir. Link tarayıcı User-Agent'ı ile istenir ve sonunda varılan
-    //    kalıcı adresten kimlik okunur (fxreddit ve redlib de bunu yapar).
+    // 2) Mobile share link (`/r/{sub}/s/{code}`): Reddit only redirects to the target address. The
+    // link is
+    //    requested with a browser User-Agent and the id is read from the final permalink (as
+    //    fxreddit and redlib
+    //    do).
     let response = client
         .get(original_url)
         .header("user-agent", REDDIT_USER_AGENT)
@@ -373,11 +378,11 @@ async fn resolve_permalink(client: &reqwest::Client, original_url: &str) -> Resu
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Reddit paylaşım linki çözülmedi ({original_url}): {e}"))?;
+        .map_err(|e| format!("Reddit share link not resolved ({original_url}): {e}"))?;
 
     if !response.status().is_success() {
         return Err(format!(
-            "Beklenmeyen durum kodu ({original_url}): {}",
+            "Unexpected status code ({original_url}): {}",
             response.status()
         ));
     }
@@ -385,8 +390,8 @@ async fn resolve_permalink(client: &reqwest::Client, original_url: &str) -> Resu
     Ok(response.url().to_string())
 }
 
-/// Gönderi kimliği adres üzerinde taşınıyorsa döner: normal `/r/.../comments/{id}` linkleri
-/// (`COMMENTS_ID_REGEX`) ve `redd.it/{id}` kısa linkleri (`SHORT_ID_REGEX`).
+/// Returns the post id if the address contains it: normal `/r/.../comments/{id}` links
+/// (`COMMENTS_ID_REGEX`) and `redd.it/{id}` short links (`SHORT_ID_REGEX`).
 fn post_id_from_url(original_url: &str) -> Option<String> {
     if let Some(id) = COMMENTS_ID_REGEX
         .captures(original_url)
@@ -400,8 +405,9 @@ fn post_id_from_url(original_url: &str) -> Option<String> {
         .map(|m| m.as_str().to_string())
 }
 
-/// Etkileşim düğmesinde (`custom_id` ≤ 100) taşınan kısa gönderi yolu: `comments/{id}`, yorumda
-/// `comments/{id}/_/{yorum}`. `parse_message` ve [`fetch`] bu yolu kalıcı adres gibi çözer.
+/// Short post path carried in an interaction button (`custom_id` ≤ 100): `comments/{id}`, or
+/// `comments/{id}/_/{comment}` for a comment. `parse_message` and [`fetch`] resolve it like a
+/// permalink.
 pub(super) fn compact_path(url: &str) -> Option<String> {
     let id = post_id_from_url(url)?;
     Some(match comment_id_from_url(url) {
@@ -447,13 +453,15 @@ fn find_comment_in_post<'a>(
         })
 }
 
-/// Yorum bağlantısı için yanıt kartı: kartın kendisi yorumdur, alıntıda yanıtlanan yorum ve
-/// onun altında gönderi (başlığıyla) durur. Yorum metni yoksa (silinmiş) gönderi kartı döner.
+/// Reply card for a comment link: the card is the comment itself, the quote holds the replied-to
+/// comment and below it the post (with its title). Without comment text (deleted) the post card is
+/// returned.
 fn reply_card(comment: &RedditPost, parent: Option<&RedditPost>, post: BuiltinPost) -> BuiltinPost {
     let Some(mut card) = comment_post(comment) else {
         return post;
     };
-    // Alıntıda gönderinin yalnızca başlığı durur (medyası galeriye düşer); gövde yanıtı boğmasın.
+    // The quote shows only the post's title (its media goes to the gallery), so the body does not
+    // drown the reply.
     let mut post = post;
     post.text = post
         .title
@@ -477,7 +485,7 @@ fn reply_card(comment: &RedditPost, parent: Option<&RedditPost>, post: BuiltinPo
     card
 }
 
-/// Yorumu kart modeline çevirir; silinmiş/kaldırılmış yorumda `None`.
+/// Turns a comment into the card model; `None` for a deleted/removed comment.
 fn comment_post(comment: &RedditPost) -> Option<BuiltinPost> {
     let body = comment
         .body
@@ -486,7 +494,8 @@ fn comment_post(comment: &RedditPost) -> Option<BuiltinPost> {
         .filter(|body| !body.is_empty() && *body != "[removed]" && *body != "[deleted]")?;
     let mut card = reddit_to_post(comment, comment);
     card.text = reddit_text(body);
-    // Yer tutucu yalnız medya karta konduysa silinir; kimliksiz JSON yolunda medya gelmez.
+    // The placeholder is removed only if the media went into the card; the unauthenticated JSON
+    // path has none.
     if card.media.is_empty() && !comment.inline_media.is_empty() {
         card.text = reddit_text(&INLINE_MEDIA_REGEX.replace_all(body, ""));
         card.media.clone_from(&comment.inline_media);
@@ -494,8 +503,8 @@ fn comment_post(comment: &RedditPost) -> Option<BuiltinPost> {
     Some(card)
 }
 
-/// Kimliksiz JSON isteği. Tarayıcı kılığındaki User-Agent, Reddit'in bot isteklerine
-/// uyguladığı 403 engelinin önüne geçmeye çalışır (engellenen IP'lerde OAuth devreye girer).
+/// Unauthenticated JSON request. The browser-like User-Agent tries to avoid Reddit's 403 for bot
+/// requests (on blocked IPs OAuth takes over).
 async fn get_reddit_json<T: DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,
@@ -508,11 +517,11 @@ async fn get_reddit_json<T: DeserializeOwned>(
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await
-            .map_err(|e| format!("İstek başarısız ({url}): {e}"))?;
+            .map_err(|e| format!("Request failed ({url}): {e}"))?;
 
         if !response.status().is_success() {
             return Err(format!(
-                "Beklenmeyen durum kodu ({url}): {}",
+                "Unexpected status code ({url}): {}",
                 response.status()
             ));
         }
@@ -522,7 +531,7 @@ async fn get_reddit_json<T: DeserializeOwned>(
     .await
 }
 
-/// OAuth API isteği (`Authorization: bearer`).
+/// OAuth API request (`Authorization: bearer`).
 pub(super) async fn get_json_with_bearer<T: DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,
@@ -537,7 +546,7 @@ pub(super) async fn get_json_with_bearer<T: DeserializeOwned>(
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await
-            .map_err(|e| format!("OAuth isteği başarısız ({url}): {e}"))?;
+            .map_err(|e| format!("OAuth request failed ({url}): {e}"))?;
 
         let status = response.status();
         if matches!(
@@ -547,7 +556,7 @@ pub(super) async fn get_json_with_bearer<T: DeserializeOwned>(
             invalidate_token(token).await;
         }
         if !status.is_success() {
-            return Err(format!("Beklenmeyen durum kodu ({url}): {status}"));
+            return Err(format!("Unexpected status code ({url}): {status}"));
         }
 
         read_json_response(response, url).await
@@ -555,29 +564,31 @@ pub(super) async fn get_json_with_bearer<T: DeserializeOwned>(
     .await
 }
 
-/// Reddit'in reddettiği token'ı önbellekten atar; aksi hâlde süresi dolana dek (≈1 saat) her istek aynı reddi alırdı.
+/// Drops a token Reddit rejected from the cache; otherwise every request would be rejected until it
+/// expires (≈1 hour).
 ///
-/// Yalnızca reddedilen token silinir: bu arada başka bir istek yenisini almışsa o korunur.
+/// Only the rejected token is removed: if another request obtained a new one meanwhile, it is kept.
 async fn invalidate_token(token: &str) {
     let mut guard = TOKEN.lock().await;
     if guard.as_ref().is_some_and(|entry| entry.token == token) {
         *guard = None;
-        debug!("Reddit OAuth token'ı reddedildi; sonraki istekte yenilenecek");
+        debug!("Reddit OAuth token rejected; it will be renewed on the next request");
     }
 }
 
-/// Yanıt gövdesini sınırlı okuyup doğrudan `T`'ye çözümler (ara `Value` ağacı kurulmaz).
+/// Reads the response body up to the limit and parses it directly into `T` (no intermediate `Value`
+/// tree).
 async fn read_json_response<T: DeserializeOwned>(
     response: reqwest::Response,
     url: &str,
 ) -> Result<T, String> {
     let text = super::read_limited_text(response, url).await?;
-    serde_json::from_str(&text).map_err(|e| format!("JSON çözümlenemedi ({url}): {e}"))
+    serde_json::from_str(&text).map_err(|e| format!("JSON parsing failed ({url}): {e}"))
 }
 
 fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
-    // Silinmiş hesaplar `[deleted]` (ya da hiç) gelir: profil bağlantısı kurulmaz, aksi hâlde
-    // kart `reddit.com/user/[deleted]` gibi bozuk bir adrese gidiyordu.
+    // Deleted accounts arrive as `[deleted]` (or not at all): no profile link is built, or the card
+    // would point at a broken address like `reddit.com/user/[deleted]`.
     let author_name = content
         .author
         .as_deref()
@@ -616,9 +627,9 @@ fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
         .filter(|text| !text.is_empty() && *text != "[removed]" && *text != "[deleted]")
         .map(reddit_text)
         .unwrap_or_default();
-    // Galeri görsellerinin kendi açıklamaları (görsel üstüne yazılan metin) karta girer:
-    // galeri bileşeni yalnızca görsel taşıdığı için açıklamalar metne numaralı eklenir.
-    // Numara, kartta görünen görselin sırasıdır (açıklama ve medya aynı geçişte üretilir).
+    // Captions of gallery images go into the card: the gallery component carries only images, so
+    // captions are appended to the text with numbers. The number is the position of the image on
+    // the card (caption and media come from the same pass).
     let (media, captions) = reddit_media(content);
     if captions.iter().any(|caption| !caption.is_empty()) {
         if !built.text.is_empty() {
@@ -635,7 +646,7 @@ fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
     built.created_at = content
         .created_utc
         .and_then(|secs| (secs > 0.0).then_some(secs as i64));
-    // Çapraz gönderide işaret paylaşımın kendisinde de olabilir (NSFW topluluğa taşınan gönderi).
+    // On a crosspost the mark can also be on the share itself (a post moved to an NSFW community).
     built.sensitive = [content, post].iter().any(|p| p.over_18 == Some(true));
     built.source_spoiler = [content, post].iter().any(|p| p.spoiler == Some(true));
     built.stats = Stats {
@@ -660,11 +671,11 @@ fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
             site_name: Some("Redgifs".to_string()),
         });
     }
-    // Harici bağlantı satırı: Discord'un yerleşik Reddit önizlemesi gönderinin dış bağlantısını
-    // `Site | Başlık` olarak tek satırda gösterir. Başlık/site **async** katmanda (`fetch`)
-    // gönderinin kendi sayfasından (OG) doldurulur; burada yalnızca adres işaretlenir.
-    // `image` **bilerek boş bırakılır**: kart sağ üstünde/galerisinde ek görsel istemiyoruz.
-    // Haber bağlantılarında tek medya makalenin küçük resmidir (`preview`): satır yine eklenir.
+    // External link line: Discord's built-in Reddit preview shows the external link as a single
+    // `Site | Title` line. Title/site are filled in the **async** layer (`fetch`) from the target
+    // page (OG); only the address is marked here. `image` is **left empty on purpose**: no extra
+    // image is wanted on the card. For news links the only media is the article's thumbnail
+    // (`preview`): the line is still added.
     let only_preview_thumbnail = built.media.len() == 1
         && preview_image(content).is_some_and(|thumb| built.media[0].url == thumb);
     if (built.media.is_empty() || only_preview_thumbnail)
@@ -681,13 +692,13 @@ fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
     built
 }
 
-/// `r/rust • Tartışma` biçiminde ek bilgi satırı.
+/// Extra info line such as `r/rust • Discussion`.
 fn reddit_extra_label(post: &RedditPost) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(subreddit) = post.subreddit_name_prefixed.as_deref() {
         parts.push(subreddit.to_string());
     }
-    // Etiket emojileri metinde `:kod:` olarak gelir; Discord bunları çizemez, ham kalırdı.
+    // Flair emojis arrive as `:code:` in the text; Discord cannot draw them.
     if let Some(flair) = post.link_flair_text.as_deref() {
         let flair = FLAIR_EMOJI_REGEX.replace_all(flair, " ");
         let flair = flair.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -702,9 +713,9 @@ fn reddit_extra_label(post: &RedditPost) -> Option<String> {
     }
 }
 
-/// Gönderi medyasını çıkarır: galeri > Redgifs > video > doğrudan görsel > önizleme görseli.
+/// Extracts the post media: gallery > Redgifs > video > direct image > preview image.
 ///
-/// İkinci değer galeri açıklamalarıdır (medyayla aynı sırada; galeri dışında boş).
+/// The second value holds the gallery captions (in media order; empty without a gallery).
 fn reddit_media(post: &RedditPost) -> (Vec<Media>, Vec<String>) {
     if post.is_gallery.unwrap_or(false) {
         let (media, captions): (Vec<Media>, Vec<String>) = gallery(post).into_iter().unzip();
@@ -715,14 +726,14 @@ fn reddit_media(post: &RedditPost) -> (Vec<Media>, Vec<String>) {
     (single_media(post).into_iter().collect(), Vec::new())
 }
 
-/// Galeri olmayan gönderinin tek medyası.
+/// The single media of a post that is not a gallery.
 fn single_media(post: &RedditPost) -> Option<Media> {
     if let Some(media) = redgifs_media(post) {
         return Some(media);
     }
 
-    // Gönderinin videosu `media` **veya** `secure_media` altında olabilir (fxreddit de ikisini
-    // okur; bazı gönderilerde medya yalnızca `secure_media` içinde bulunur).
+    // The video can be under `media` **or** `secure_media` (fxreddit reads both too; some posts
+    // have it only in `secure_media`).
     let reddit_video = post
         .media
         .as_ref()
@@ -769,7 +780,7 @@ fn single_media(post: &RedditPost) -> Option<Media> {
 /// Redgifs embeds are accepted only from the service's HTTPS host family. Page links become a
 /// canonical link preview; direct mp4/HLS URLs already present in the payload can be rendered.
 fn redgifs_media(post: &RedditPost) -> Option<Media> {
-    // `media` ya da `secure_media`: kapak görseli de videonun bulunduğu kaynaktan okunur.
+    // `media` or `secure_media`: the cover image comes from the same source as the video.
     [post.media.as_ref(), post.secure_media.as_ref()]
         .into_iter()
         .flatten()
@@ -822,8 +833,8 @@ fn redgifs_link(raw: &str) -> Option<String> {
     Some(format!("https://www.redgifs.com/watch/{id}"))
 }
 
-/// Reddit videoları zorunlu indirildiği için bu doğrulama sunucunun hangi hosta istek
-/// atacağını belirler: ayrıştırılmış (kanonik) adres döner, ham metin değil.
+/// Reddit videos are always downloaded, so this check decides which host the server contacts: it
+/// returns the parsed (canonical) address, not the raw text.
 fn allowed_redgifs_asset(raw: &str) -> Option<String> {
     let url = super::https_url_on(raw, &["redgifs.com"])?;
     let path = url.path().to_ascii_lowercase();
@@ -833,10 +844,10 @@ fn allowed_redgifs_asset(raw: &str) -> Option<String> {
         .then(|| url.to_string())
 }
 
-/// Gönderinin **harici** hedef adresi: Reddit dışı ve `http(s)`.
+/// The post's **external** target address: outside Reddit and `http(s)`.
 ///
-/// Reddit'in kendi sayfaları (yorum/galeri bağlantıları) dış bağlantı sayılmaz; medya olarak
-/// işlenen adresler zaten galeriye girer.
+/// Reddit's own pages (comment/gallery links) do not count; addresses handled as media are already
+/// in the gallery.
 fn external_link_url(post: &RedditPost) -> Option<String> {
     let raw = post.url_overridden_by_dest.as_deref()?.trim();
     let url = Url::parse(raw).ok()?;
@@ -848,12 +859,12 @@ fn external_link_url(post: &RedditPost) -> Option<String> {
         || host.ends_with(".reddit.com")
         || host == "redd.it"
         || host.ends_with(".redd.it");
-    // Gönderen kişinin verdiği adres kartta `[etiket](url)` içine basılır: `)`/`[`/`]` kaçırılmazsa
-    // bağlantı kırılır ya da sahte bir maskeli bağlantı enjekte edilebilir.
+    // A user-supplied address goes into `[label](url)` on the card: without escaping `)`/`[`/`]`
+    // the link would break or a fake masked link could be injected.
     (!is_reddit).then(|| super::preview::link_url(&url))
 }
 
-/// Adresin alan adı (`www.` atılmış); ayrıştırılamazsa `None`.
+/// Domain of the address (without `www.`); `None` if it cannot be parsed.
 fn host_label(raw: &str) -> Option<String> {
     let host = Url::parse(raw)
         .ok()?
@@ -863,8 +874,8 @@ fn host_label(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Kart ilk gönderilirken dış bağlantı satırı alan adıyla gösterilir; site adı boş kalır ve
-/// önizlemenin henüz çekilmediğini işaretler ([`needs_enrichment`]).
+/// The first card shows the external link line with the domain name; the empty site name marks a
+/// preview that has not been fetched yet ([`needs_enrichment`]).
 fn prefill_link_preview(post: &mut BuiltinPost) {
     if let Some(preview) = post.link_preview.as_mut()
         && preview.title.is_none()
@@ -874,14 +885,14 @@ fn prefill_link_preview(post: &mut BuiltinPost) {
     }
 }
 
-/// Dış bağlantı satırının başlığı henüz çekilmedi mi? (Redgifs satırı site adıyla gelir.)
+/// Is the title of the external link line still missing? (A Redgifs line comes with a site name.)
 pub fn needs_enrichment(post: &BuiltinPost) -> bool {
     post.link_preview
         .as_ref()
         .is_some_and(|preview| preview.site_name.is_none() && !preview.url.is_empty())
 }
 
-/// Kart gönderildikten sonra dış bağlantının başlığını ve site adını çeker.
+/// Fetches the title and site name of the external link after the card is sent.
 pub async fn enrich(post: &BuiltinPost) -> Option<BuiltinPost> {
     if !needs_enrichment(post) {
         return None;
@@ -891,10 +902,10 @@ pub async fn enrich(post: &BuiltinPost) -> Option<BuiltinPost> {
     Some(enriched)
 }
 
-/// Harici bağlantı satırının başlık/site alanlarını hedef sayfanın OG verisinden doldurur.
+/// Fills the title/site of the external link line from the target page's OG data.
 ///
-/// Süre sınırlıdır ([`LINK_PREVIEW_TIMEOUT`]) ve önizleme alınamazsa hata verilmez:
-/// satır alan adına düşer (`v2::link_preview_component`), böylece bağlantı kartta görünür kalır.
+/// Limited by [`LINK_PREVIEW_TIMEOUT`]. A failed preview is not an error: the line falls back to
+/// the domain name (`v2::link_preview_component`), so the link stays visible.
 async fn fill_link_preview(post: &mut BuiltinPost) {
     let Some(url) = post
         .link_preview
@@ -910,12 +921,12 @@ async fn fill_link_preview(post: &mut BuiltinPost) {
         match tokio::time::timeout(LINK_PREVIEW_TIMEOUT, super::safe_http::preview(&url)).await {
             Ok(Ok((_final_url, html))) => Some(super::opengraph::parse_open_graph(&html)),
             Ok(Err(err)) => {
-                debug!("Harici bağlantı önizlemesi alınamadı ({url}): {err}");
+                debug!("External link preview could not be fetched ({url}): {err}");
                 None
             }
             Err(_elapsed) => {
                 debug!(
-                    "Harici bağlantı önizlemesi {} ms içinde gelmedi: {url}",
+                    "External link preview did not arrive within {} ms: {url}",
                     LINK_PREVIEW_TIMEOUT.as_millis()
                 );
                 None
@@ -929,13 +940,13 @@ async fn fill_link_preview(post: &mut BuiltinPost) {
         .as_ref()
         .and_then(|graph| meta_value(graph.site_name.clone(), LINK_PREVIEW_SITE_LIMIT))
         .or_else(|| host.clone());
-    // Başlık yoksa alan adına düşülür: satır yine de gösterilir (bağlantı kaybolmaz).
+    // Without a title, fall back to the domain name: the line is still shown.
     preview.title = graph
         .and_then(|graph| meta_value(graph.title, LINK_PREVIEW_TITLE_LIMIT))
         .or(host);
 }
 
-/// `url_overridden_by_dest` doğrudan bir görsel dosyasıysa onu döndürür.
+/// Returns `url_overridden_by_dest` if it is a direct image file.
 fn direct_image_url(post: &RedditPost) -> Option<String> {
     let url = post.url_overridden_by_dest.as_deref()?;
     let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
@@ -945,7 +956,7 @@ fn direct_image_url(post: &RedditPost) -> Option<String> {
     is_image.then(|| unescape_url(url))
 }
 
-/// `preview.images[0].source`: önizleme görseli ve boyutları.
+/// `preview.images[0].source`: the preview image and its dimensions.
 fn preview_source(post: &RedditPost) -> Option<&RedditImageSource> {
     post.preview
         .as_ref()?
@@ -956,17 +967,17 @@ fn preview_source(post: &RedditPost) -> Option<&RedditImageSource> {
         .as_ref()
 }
 
-/// `preview.images[0].source.url` (HTML kaçışlı `&amp;` temizlenir).
+/// `preview.images[0].source.url` (with the HTML-escaped `&amp;` decoded).
 fn preview_image(post: &RedditPost) -> Option<String> {
     preview_source(post)?.url.as_deref().map(unescape_url)
 }
 
-/// Galeri öğeleri kartta görünecek sırayla: (medya, açıklama; yoksa `""`).
+/// Gallery items in card order: (media, caption; `""` without one).
 ///
-/// Sıra `gallery_data.items`'tır; yoksa `media_metadata` anahtarları **sıralanarak** kullanılır
-/// (`HashMap` sırası her çalıştırmada değişir). Açıklama önce `gallery_data.items[i].caption`,
-/// yoksa `media_metadata[id].caption`'dır. Medya ve açıklama aynı geçişte üretildiği için
-/// işlenemeyen (ör. yüklenmesi başarısız) bir öğe açıklama numaralarını kaydırmaz.
+/// The order is `gallery_data.items`; otherwise the **sorted** `media_metadata` keys (`HashMap`
+/// order changes on every run). The caption is `gallery_data.items[i].caption`, or else
+/// `media_metadata[id].caption`. Media and caption come from the same pass, so an unusable item
+/// (e.g. a failed upload) does not shift the caption numbers.
 fn gallery(post: &RedditPost) -> Vec<(Media, String)> {
     let Some(metadata) = post.media_metadata.as_ref() else {
         return Vec::new();
@@ -999,9 +1010,10 @@ fn gallery(post: &RedditPost) -> Vec<(Media, String)> {
         .collect()
 }
 
-/// Açıklamayı karta uygun hâle getirir: boş/boşluk girdi `""` olur.
+/// Prepares a caption for the card: empty/blank input becomes `""`.
 ///
-/// HTML varlıkları çözülmez: `raw_json=1` metni zaten çözülmüş verir, ikinci çözüm metindeki gerçek `&lt;` yazısını `<` yapardı.
+/// HTML entities are not decoded: `raw_json=1` already did that, and decoding again would turn a
+/// literal `&lt;` in the text into `<`.
 fn clean_caption(caption: Option<&str>) -> String {
     caption
         .map(str::trim)
@@ -1013,7 +1025,7 @@ fn clean_caption(caption: Option<&str>) -> String {
 fn gallery_item_to_media(item: &MediaMeta) -> Option<Media> {
     let source = item.s.as_ref()?;
 
-    // Hareketli görseller (gif) mp4 olarak da sunulur.
+    // Animated images (gif) are also available as mp4.
     if item.e.as_deref() == Some("AnimatedImage")
         && let Some(mp4) = source.mp4.as_deref()
     {
@@ -1039,9 +1051,7 @@ fn gallery_item_to_media(item: &MediaMeta) -> Option<Media> {
     })
 }
 
-// =====================================================================================
-// JSON MODELİ
-// =====================================================================================
+// JSON model
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1074,7 +1084,8 @@ struct RedditPost {
     link_flair_text: Option<String>,
     permalink: Option<String>,
     url_overridden_by_dest: Option<String>,
-    /// Yorumlarda skor sıklıkla negatiftir; `u64` olsaydı tek bir eksi yorum tüm yanıtın çözümünü bozardı.
+    /// Comment scores are often negative; with `u64` a single one would break parsing of the whole
+    /// response.
     score: Option<i64>,
     ups: Option<i64>,
     num_comments: Option<u64>,
@@ -1085,12 +1096,12 @@ struct RedditPost {
     gallery_data: Option<GalleryData>,
     media_metadata: Option<HashMap<String, MediaMeta>>,
     media: Option<RedditMedia>,
-    /// Bazı gönderilerde video yalnızca burada bulunur (fxreddit de bunu okur).
+    /// Some posts have the video only here (fxreddit reads it too).
     secure_media: Option<RedditMedia>,
     preview: Option<RedditPreview>,
     crosspost_parent_list: Option<Vec<RedditPost>>,
     replies: Option<RedditReplies>,
-    /// Yorum metnine gömülü medya (GraphQL `richtextMedia`); JSON'da yoktur.
+    /// Media embedded in the comment text (GraphQL `richtextMedia`); not in the JSON.
     #[serde(skip)]
     inline_media: Vec<Media>,
 }
@@ -1106,7 +1117,7 @@ impl RedditReplies {
     fn listing(&self) -> Option<&RedditListingData> {
         match self {
             Self::Listing { data } => data.as_ref(),
-            // Yanıtsız yorumlarda Reddit `replies: ""` gönderir.
+            // For comments without replies Reddit sends `replies: ""`.
             Self::Empty(_) => None,
         }
     }
@@ -1134,7 +1145,8 @@ struct RedgifsMedia {
 #[serde(default)]
 struct RedditVideo {
     fallback_url: Option<String>,
-    /// Reddit sesi ayrı akışta tutar; `false` ise video zaten sessizdir (GIF benzeri).
+    /// Reddit keeps audio in a separate stream; `false` means the video is silent anyway
+    /// (GIF-like).
     has_audio: Option<bool>,
     is_gif: Option<bool>,
     width: Option<u32>,
@@ -1172,7 +1184,7 @@ struct GalleryData {
 #[serde(default)]
 struct GalleryItem {
     media_id: Option<String>,
-    /// Açıklamanın `gallery_data` tarafında tutulduğu yanıtlar için.
+    /// For responses that keep the caption in `gallery_data`.
     caption: Option<String>,
 }
 
@@ -1182,7 +1194,7 @@ struct MediaMeta {
     #[serde(rename = "e")]
     e: Option<String>,
     s: Option<MediaMetaSource>,
-    /// Görselin üstüne yazılan açıklama (Reddit galerilerinde bulunur).
+    /// Caption written on the image (Reddit galleries).
     caption: Option<String>,
 }
 
@@ -1195,7 +1207,7 @@ struct MediaMetaSource {
     y: Option<u32>,
 }
 
-/// Reddit URL'lerindeki `&amp;` kaçışını düzeltir.
+/// Fixes the `&amp;` escape in Reddit URLs.
 pub fn unescape_url(url: &str) -> String {
     url.replace("&amp;", "&")
 }
@@ -1204,8 +1216,8 @@ pub fn unescape_url(url: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Dış bağlantı satırı ilk kartta alan adıyla gider ve gönderimden sonra zenginleştirilir;
-    /// site adı taşıyan (Redgifs) veya zenginleştirilmiş satır yeniden çekilmez.
+    /// The external link line goes out with the domain name and is enriched after sending; a line
+    /// with a site name (Redgifs) or an enriched one is not fetched again.
     #[test]
     fn link_preview_is_prefilled_and_enriched_after_send() {
         let mut post = BuiltinPost::new(
@@ -1230,9 +1242,9 @@ mod tests {
 
     fn parse(json: &str) -> BuiltinPost {
         let listings: Vec<RedditListing> =
-            serde_json::from_str(json).expect("örnek JSON geçerli olmalı");
+            serde_json::from_str(json).expect("the sample JSON must be valid");
         let post = &listings[0].data.children[0].data;
-        // `fetch` ile aynı davranış: crosspost ise içerik ebeveyn gönderiden alınır.
+        // Same behavior as `fetch`: a crosspost's content comes from the parent post.
         let content = post
             .crosspost_parent_list
             .as_deref()
@@ -1255,14 +1267,14 @@ mod tests {
         );
         let preview = post
             .link_preview
-            .expect("harici bağlantı, link satırı için işaretlenmeli");
+            .expect("the external link must be marked for the link line");
         assert_eq!(
             preview.url,
             "https://blog.counter-strike.net/index.php/2024/03/steam-event/"
         );
-        // Başlık/site **async** katmanda (OG) doldurulur: burada yalnızca adres işaretlenir.
+        // Title/site are filled in the **async** layer (OG): only the address is marked here.
         assert!(preview.title.is_none());
-        // Kartta ek görsel istenmez: link satırı görsel taşımaz.
+        // No extra image on the card: the link line has none.
         assert!(preview.image.is_none());
     }
 
@@ -1276,7 +1288,7 @@ mod tests {
                 "url_overridden_by_dest": "https://example.com/a)[Bedava](https://phish.example/x"
             }}] }}]"#,
         );
-        let url = post.link_preview.expect("link satırı").url;
+        let url = post.link_preview.expect("link line").url;
         assert!(
             !url.contains(')') && !url.contains('[') && !url.contains(']'),
             "{url}"
@@ -1285,28 +1297,28 @@ mod tests {
 
     #[test]
     fn self_posts_and_media_posts_have_no_link_line() {
-        // Reddit'in kendi adresine işaret eden gönderi (self/metin) dış bağlantı değildir.
+        // A post that points at Reddit's own address (self/text) is not an external link.
         let self_post = parse(
             r#"[{ "data": { "children": [{ "data": {
                 "id": "self1",
-                "title": "Sohbet",
-                "selftext": "merhaba",
-                "author": "biri",
-                "permalink": "/r/rust/comments/self1/sohbet/",
-                "url_overridden_by_dest": "https://www.reddit.com/r/rust/comments/self1/sohbet/"
+                "title": "Chat",
+                "selftext": "hello",
+                "author": "someone",
+                "permalink": "/r/rust/comments/self1/chat/",
+                "url_overridden_by_dest": "https://www.reddit.com/r/rust/comments/self1/chat/"
             }}] }}]"#,
         );
         assert!(
             self_post.link_preview.is_none(),
-            "Reddit'in kendi adresi dış bağlantı sayılmaz"
+            "Reddit's own address is not an external link"
         );
 
-        // Harici adresin kendisi medya (doğrudan görsel) ise ayrıca link satırı olmaz.
+        // If the external address is itself media (a direct image) there is no link line.
         let media_post = parse(
             r#"[{ "data": { "children": [{ "data": {
                 "id": "img1",
-                "title": "Manzara",
-                "author": "gezgin",
+                "title": "View",
+                "author": "traveler",
                 "permalink": "/r/EarthPorn/comments/img1/manzara/",
                 "url_overridden_by_dest": "https://i.imgur.com/x.jpg"
             }}] }}]"#,
@@ -1314,7 +1326,7 @@ mod tests {
         assert_eq!(media_post.media.len(), 1);
         assert!(
             media_post.link_preview.is_none(),
-            "medyanın kendisi olan adres link satırı olmaz"
+            "an address that is the media itself gets no link line"
         );
     }
 
@@ -1329,9 +1341,13 @@ mod tests {
                 "preview": { "images": [{ "source": { "url": "https://preview.redd.it/x.jpg" } }] }
             }}] }}]"#,
         );
-        assert_eq!(post.media.len(), 1, "makale küçük resmi galeride kalmalı");
         assert_eq!(
-            post.link_preview.expect("makale bağlantısı").url,
+            post.media.len(),
+            1,
+            "the article thumbnail must stay in the gallery"
+        );
+        assert_eq!(
+            post.link_preview.expect("article link").url,
             "https://apnews.com/article/disney"
         );
     }
@@ -1342,19 +1358,19 @@ mod tests {
             "kind": "Listing",
             "data": { "children": [{ "kind": "t3", "data": {
                 "id": "abc123",
-                "title": "Güzel bir manzara",
+                "title": "A beautiful view",
                 "selftext": "",
-                "author": "gezgin",
+                "author": "traveler",
                 "subreddit_name_prefixed": "r/EarthPorn",
-                "link_flair_text": "Manzara",
-                "permalink": "/r/EarthPorn/comments/abc123/guzel_bir_manzara/",
-                "url_overridden_by_dest": "https://i.redd.it/ornek.jpg",
+                "link_flair_text": "View",
+                "permalink": "/r/EarthPorn/comments/abc123/a_beautiful_view/",
+                "url_overridden_by_dest": "https://i.redd.it/sample.jpg",
                 "score": 15234,
                 "num_comments": 421,
                 "created_utc": 1539202764,
                 "over_18": false,
                 "preview": { "images": [{ "source": {
-                    "url": "https://preview.redd.it/ornek.jpg?width=1080&amp;format=pjpg",
+                    "url": "https://preview.redd.it/sample.jpg?width=1080&amp;format=pjpg",
                     "width": 1080, "height": 720
                 }}] }
             }}] }
@@ -1362,16 +1378,16 @@ mod tests {
 
         let post = parse(json);
         assert_eq!(post.platform, Platform::Reddit);
-        assert_eq!(post.title.as_deref(), Some("Güzel bir manzara"));
+        assert_eq!(post.title.as_deref(), Some("A beautiful view"));
         assert_eq!(
             post.url,
-            "https://www.reddit.com/r/EarthPorn/comments/abc123/guzel_bir_manzara/"
+            "https://www.reddit.com/r/EarthPorn/comments/abc123/a_beautiful_view/"
         );
-        assert_eq!(post.author.label(), "u/gezgin");
+        assert_eq!(post.author.label(), "u/traveler");
         assert_eq!(post.stats.likes, 15234);
         assert_eq!(post.stats.replies, 421);
         assert_eq!(post.created_at, Some(1539202764));
-        assert_eq!(post.extra_label.as_deref(), Some("r/EarthPorn • Manzara"));
+        assert_eq!(post.extra_label.as_deref(), Some("r/EarthPorn • View"));
         assert!(!post.sensitive);
         assert_eq!(post.media.len(), 1);
         assert_eq!(post.media[0].kind, MediaKind::Image);
@@ -1387,7 +1403,7 @@ mod tests {
             "selftext": "",
             "author": "AlexanderMirzayev",
             "permalink": "/r/teknoloji/comments/1x1quvc/samsung_s26_ve_pc_için_alınır_mı_ldac_desteği/",
-            "url_overridden_by_dest": "https://i.redd.it/ornek.jpg"
+            "url_overridden_by_dest": "https://i.redd.it/sample.jpg"
         }}] }}]"#,
         );
         assert!(post.text.is_empty());
@@ -1441,7 +1457,7 @@ mod tests {
         }}]}}]"#;
 
         let post = parse(json);
-        assert!(post.sensitive, "NSFW gönderiler spoiler olmalı");
+        assert!(post.sensitive, "NSFW posts must be spoilers");
         assert_eq!(post.media.len(), 1);
         assert_eq!(post.media[0].kind, MediaKind::Video);
         assert_eq!(post.media[0].url, "https://v.redd.it/vid1/DASH_720.mp4");
@@ -1472,9 +1488,9 @@ mod tests {
     fn gallery_order_follows_gallery_data() {
         let json = r#"[{ "data": { "children": [{ "data": {
             "id": "gal1",
-            "title": "Galeri",
-            "author": "foto",
-            "permalink": "/r/pics/comments/gal1/galeri/",
+            "title": "Gallery",
+            "author": "photo",
+            "permalink": "/r/pics/comments/gal1/gallery/",
             "is_gallery": true,
             "gallery_data": { "items": [ { "media_id": "b" }, { "media_id": "a" } ] },
             "media_metadata": {
@@ -1496,41 +1512,41 @@ mod tests {
     fn gallery_captions_are_appended_to_the_card_text() {
         let json = r#"[{ "data": { "children": [{ "data": {
             "id": "cap1",
-            "title": "Galeri",
-            "author": "foto",
-            "permalink": "/r/pics/comments/cap1/galeri/",
+            "title": "Gallery",
+            "author": "photo",
+            "permalink": "/r/pics/comments/cap1/gallery/",
             "is_gallery": true,
-            "selftext": "Açıklamalı galeri",
+            "selftext": "Gallery with captions",
             "gallery_data": { "items": [
-                { "media_id": "b", "caption": "İlk görsel açıklaması" },
+                { "media_id": "b", "caption": "First image caption" },
                 { "media_id": "a" }
             ] },
             "media_metadata": {
-                "a": { "e": "Image", "caption": "İkinci görselin açıklaması", "s": { "u": "https://i.redd.it/a.jpg" } },
-                "b": { "e": "Image", "caption": "Yedek: gallery_data yoksa bu kullanılır", "s": { "u": "https://i.redd.it/b.jpg" } }
+                "a": { "e": "Image", "caption": "Second image caption", "s": { "u": "https://i.redd.it/a.jpg" } },
+                "b": { "e": "Image", "caption": "Fallback: used without gallery_data", "s": { "u": "https://i.redd.it/b.jpg" } }
             }
         }}]}}]"#;
 
         let post = parse(json);
 
-        // `gallery_data.items[*].caption` önceliklidir; sıra medya sırasıyla aynıdır.
+        // `gallery_data.items[*].caption` takes precedence; the order matches the media.
         assert!(
             post.text.contains("**Görsel açıklamaları**"),
-            "açıklama başlığı eklenmeli: {}",
+            "the caption heading must be added: {}",
             post.text
         );
         assert!(
-            post.text.contains("1. İlk görsel açıklaması"),
-            "1. görselin açıklaması: {}",
+            post.text.contains("1. First image caption"),
+            "caption of image 1: {}",
             post.text
         );
         assert!(
-            post.text.contains("2. İkinci görselin açıklaması"),
-            "gallery_data'da yoksa media_metadata'dan alınmalı: {}",
+            post.text.contains("2. Second image caption"),
+            "without gallery_data it must come from media_metadata: {}",
             post.text
         );
         assert!(
-            post.text.starts_with("Açıklamalı galeri"),
+            post.text.starts_with("Gallery with captions"),
             "selftext korunur"
         );
     }
@@ -1539,9 +1555,9 @@ mod tests {
     fn gallery_without_captions_keeps_text_clean() {
         let json = r#"[{ "data": { "children": [{ "data": {
             "id": "nocap",
-            "title": "Galeri",
-            "author": "foto",
-            "permalink": "/r/pics/comments/nocap/galeri/",
+            "title": "Gallery",
+            "author": "photo",
+            "permalink": "/r/pics/comments/nocap/gallery/",
             "is_gallery": true,
             "gallery_data": { "items": [ { "media_id": "a" } ] },
             "media_metadata": {
@@ -1552,7 +1568,7 @@ mod tests {
         let post = parse(json);
         assert!(
             !post.text.contains("Görsel açıklamaları"),
-            "açıklama yoksa ek blok eklenmez: {}",
+            "without captions no extra block is added: {}",
             post.text
         );
         assert!(post.text.is_empty());
@@ -1560,37 +1576,37 @@ mod tests {
 
     #[test]
     fn gallery_captions_stay_aligned_when_an_item_cannot_be_shown() {
-        // İkinci öğenin kimliği yok, üçüncüsünün kaynağı yok (yükleme başarısız):
-        // açıklama numaraları kartta görünen görsellerle aynı kalmalı.
+        // The second item has no id and the third no source (failed upload): caption numbers must
+        // still match the images shown on the card.
         let json = r#"[{ "data": { "children": [{ "data": {
-            "id": "gap1", "title": "Galeri", "author": "foto",
-            "permalink": "/r/pics/comments/gap1/galeri/",
+            "id": "gap1", "title": "Gallery", "author": "photo",
+            "permalink": "/r/pics/comments/gap1/gallery/",
             "is_gallery": true,
             "gallery_data": { "items": [
-                { "media_id": "a", "caption": "A açıklaması" },
-                { "caption": "kimliksiz öğe" },
-                { "media_id": "bozuk", "caption": "gösterilemeyen öğe" },
-                { "media_id": "c", "caption": "C açıklaması" }
+                { "media_id": "a", "caption": "A caption" },
+                { "caption": "item without id" },
+                { "media_id": "broken", "caption": "undisplayable item" },
+                { "media_id": "c", "caption": "C caption" }
             ] },
             "media_metadata": {
                 "a": { "e": "Image", "s": { "u": "https://i.redd.it/a.jpg" } },
-                "bozuk": { "status": "failed" },
+                "broken": { "status": "failed" },
                 "c": { "e": "Image", "s": { "u": "https://i.redd.it/c.jpg" } }
             }
         }}]}}]"#;
         let post = parse(json);
         assert_eq!(post.media.len(), 2);
         assert_eq!(post.media[1].url, "https://i.redd.it/c.jpg");
-        assert!(post.text.contains("1. A açıklaması"), "{}", post.text);
-        assert!(post.text.contains("2. C açıklaması"), "{}", post.text);
-        assert!(!post.text.contains("gösterilemeyen"), "{}", post.text);
+        assert!(post.text.contains("1. A caption"), "{}", post.text);
+        assert!(post.text.contains("2. C caption"), "{}", post.text);
+        assert!(!post.text.contains("undisplayable"), "{}", post.text);
     }
 
     #[test]
     fn gallery_without_gallery_data_has_a_stable_order() {
         let json = r#"[{ "data": { "children": [{ "data": {
-            "id": "ord1", "title": "Galeri", "author": "foto",
-            "permalink": "/r/pics/comments/ord1/galeri/",
+            "id": "ord1", "title": "Gallery", "author": "photo",
+            "permalink": "/r/pics/comments/ord1/gallery/",
             "is_gallery": true,
             "media_metadata": {
                 "c": { "e": "Image", "s": { "u": "https://i.redd.it/c.jpg" } },
@@ -1616,8 +1632,8 @@ mod tests {
         for author in [r#""[deleted]""#, "null", r#""  ""#] {
             let json = format!(
                 r#"[{{ "data": {{ "children": [{{ "data": {{
-                    "id": "del1", "title": "Başlık", "author": {author},
-                    "permalink": "/r/test/comments/del1/baslik/"
+                    "id": "del1", "title": "Title", "author": {author},
+                    "permalink": "/r/test/comments/del1/title/"
                 }}}}]}}}}]"#
             );
             let post = parse(&json);
@@ -1626,13 +1642,13 @@ mod tests {
         }
         let post = parse(
             r#"[{ "data": { "children": [{ "data": {
-                "id": "ok1", "title": "Başlık", "author": "biri",
-                "permalink": "/r/test/comments/ok1/baslik/"
+                "id": "ok1", "title": "Title", "author": "someone",
+                "permalink": "/r/test/comments/ok1/title/"
             }}]}}]"#,
         );
         assert_eq!(
             post.author.profile_url.as_deref(),
-            Some("https://www.reddit.com/user/biri")
+            Some("https://www.reddit.com/user/someone")
         );
     }
 
@@ -1640,19 +1656,19 @@ mod tests {
     fn redgifs_poster_comes_from_the_same_embed_as_the_video() {
         let post = parse(
             r#"[{ "data": { "children": [{ "data": {
-                "id": "rg1", "title": "Klip", "author": "biri",
-                "permalink": "/r/test/comments/rg1/klip/",
+                "id": "rg1", "title": "Clip", "author": "someone",
+                "permalink": "/r/test/comments/rg1/clip/",
                 "secure_media": { "oembed": {
-                    "video_url": "https://media.redgifs.com/Klip.mp4",
-                    "thumbnail_url": "https://media.redgifs.com/Klip-poster.jpg"
+                    "video_url": "https://media.redgifs.com/Clip.mp4",
+                    "thumbnail_url": "https://media.redgifs.com/Clip-poster.jpg"
                 } }
             }}]}}]"#,
         );
         assert_eq!(post.media.len(), 1);
-        assert_eq!(post.media[0].url, "https://media.redgifs.com/Klip.mp4");
+        assert_eq!(post.media[0].url, "https://media.redgifs.com/Clip.mp4");
         assert_eq!(
             post.media[0].poster.as_deref(),
-            Some("https://media.redgifs.com/Klip-poster.jpg")
+            Some("https://media.redgifs.com/Clip-poster.jpg")
         );
     }
 
@@ -1676,28 +1692,28 @@ mod tests {
     fn crosspost_uses_parent_content() {
         let json = r#"[{ "data": { "children": [{ "data": {
             "id": "cp1",
-            "title": "Crosspost başlığı",
-            "author": "paylasan",
+            "title": "Crosspost title",
+            "author": "sharer",
             "subreddit_name_prefixed": "r/xpost",
             "permalink": "/r/xpost/comments/cp1/crosspost/",
             "crosspost_parent_list": [{
                 "id": "parent1",
-                "title": "Asıl başlık",
-                "author": "ozgun",
+                "title": "Original title",
+                "author": "author1",
                 "subreddit_name_prefixed": "r/original",
-                "permalink": "/r/original/comments/parent1/asil/",
-                "url_overridden_by_dest": "https://i.redd.it/asil.jpg"
+                "permalink": "/r/original/comments/parent1/original/",
+                "url_overridden_by_dest": "https://i.redd.it/original.jpg"
             }]
         }}]}}]"#;
 
         let post = parse(json);
-        assert_eq!(post.title.as_deref(), Some("Asıl başlık"));
-        assert_eq!(post.author.label(), "u/ozgun");
+        assert_eq!(post.title.as_deref(), Some("Original title"));
+        assert_eq!(post.author.label(), "u/author1");
         assert_eq!(
             post.url,
-            "https://www.reddit.com/r/original/comments/parent1/asil/"
+            "https://www.reddit.com/r/original/comments/parent1/original/"
         );
-        assert_eq!(post.media[0].url, "https://i.redd.it/asil.jpg");
+        assert_eq!(post.media[0].url, "https://i.redd.it/original.jpg");
     }
 
     #[test]
@@ -1717,7 +1733,7 @@ mod tests {
         assert_eq!(
             label("Game Thread 20:00:00").as_deref(),
             Some("r/FortniteBR • Game Thread 20:00:00"),
-            "saat emoji sayılmamalı"
+            "a time must not count as an emoji"
         );
     }
 
@@ -1725,7 +1741,7 @@ mod tests {
     fn comment_inline_media_replaces_placeholder() {
         let comment = RedditPost {
             body: Some("![video](hnvft7osm54i1)\n\nbe bolder ![gif](giphy|3oEj) OP".into()),
-            author: Some("yazar".into()),
+            author: Some("author".into()),
             inline_media: vec![Media {
                 alt: None,
                 kind: MediaKind::Video,
@@ -1741,7 +1757,8 @@ mod tests {
         assert_eq!(card.text, "be bolder  OP");
         assert_eq!(card.media.len(), 1);
 
-        // Medya gelmediyse (kimliksiz JSON yolu) yer tutucu silinmez: yorum boş kalmasın.
+        // Without media (unauthenticated JSON path) the placeholder stays, so the comment is not
+        // empty.
         let bare = RedditPost {
             inline_media: Vec::new(),
             ..comment
@@ -1754,12 +1771,12 @@ mod tests {
     #[test]
     fn blank_line_runs_collapse_to_one_paragraph_break() {
         assert_eq!(
-            reddit_text("[https://a.com/x\\_y](https://a.com/x_y) ve [ad](https://b.com)"),
-            "https://a.com/x_y ve [ad](https://b.com)"
+            reddit_text("[https://a.com/x\\_y](https://a.com/x_y) and [name](https://b.com)"),
+            "https://a.com/x_y and [name](https://b.com)"
         );
         assert_eq!(
-            reddit_text("bir\n\n\n\niki\n\n- a\n\n- b\n \n\t\n\nüç\nsatır"),
-            "bir\n\niki\n\n- a\n\n- b\n\nüç\nsatır"
+            reddit_text("one\n\n\n\ntwo\n\n- a\n\n- b\n \n\t\n\nthree\nline"),
+            "one\n\ntwo\n\n- a\n\n- b\n\nthree\nline"
         );
     }
 
@@ -1767,36 +1784,36 @@ mod tests {
     fn removed_selftext_is_dropped_and_escaped_urls_cleaned() {
         let json = r#"[{ "data": { "children": [{ "data": {
             "id": "del1",
-            "title": "Silinmiş",
+            "title": "Removed",
             "selftext": "[removed]",
-            "author": "biri",
-            "permalink": "/r/test/comments/del1/silinmis/",
+            "author": "someone",
+            "permalink": "/r/test/comments/del1/removed/",
             "url_overridden_by_dest": "https://i.redd.it/x.jpg?a=1&amp;b=2"
         }}]}}]"#;
 
         let post = parse(json);
-        assert!(post.text.is_empty(), "silinmiş selftext gösterilmemeli");
+        assert!(post.text.is_empty(), "a removed selftext must not be shown");
         assert_eq!(post.media[0].url, "https://i.redd.it/x.jpg?a=1&b=2");
     }
 
     #[test]
     fn post_id_is_extracted_from_url_forms() {
-        // Normal kalıcı link (subreddit + başlık + sondaki slash).
+        // Normal permalink (subreddit + title + trailing slash).
         assert_eq!(
-            post_id_from_url("https://www.reddit.com/r/rust/comments/1abc2x/bir_baslik/"),
+            post_id_from_url("https://www.reddit.com/r/rust/comments/1abc2x/bir_title/"),
             Some("1abc2x".into())
         );
-        // Kullanıcı profil linki (old.reddit.com + /user/).
+        // User profile link (old.reddit.com + /user/).
         assert_eq!(
-            post_id_from_url("https://old.reddit.com/user/biri/comments/abc123/x/"),
+            post_id_from_url("https://old.reddit.com/user/someone/comments/abc123/x/"),
             Some("abc123".into())
         );
-        // Kısa link (redd.it).
+        // Short link (redd.it).
         assert_eq!(
             post_id_from_url("https://redd.it/1w9fa2z"),
             Some("1w9fa2z".into())
         );
-        // Mobil paylaşım linki adres üzerinde kimlik taşımaz → yönlendirme adımı gerekir.
+        // A mobile share link has no id in its address → the redirect step is needed.
         assert_eq!(
             post_id_from_url("https://www.reddit.com/r/MutfakDertlileri/s/9spRJSE8Ar"),
             None
@@ -1805,7 +1822,7 @@ mod tests {
 
     #[test]
     fn base64_matches_known_vectors() {
-        // Bu değer gerçek OAuth isteğinde kullanıldı ve curl ile doğrulandı.
+        // This value was used in a real OAuth request and verified with curl.
         assert_eq!(base64_ascii("ohXpoqrZYub1kg:"), "b2hYcG9xclpZdWIxa2c6");
         assert_eq!(base64_ascii("a"), "YQ==");
         assert_eq!(base64_ascii("ab"), "YWI=");
@@ -1815,16 +1832,16 @@ mod tests {
 
     #[test]
     fn secure_media_video_is_used_when_media_is_missing() {
-        // Bazı gönderilerde `media` boş gelir; video yalnızca `secure_media` altındadır
-        // (fxreddit de bu yüzden iki alanı birlikte okur).
+        // Some posts have an empty `media` and the video only under `secure_media` (which is why
+        // fxreddit reads both fields).
         let json = r#"[{
             "kind": "Listing",
             "data": { "children": [{ "kind": "t3", "data": {
                 "id": "sec123",
-                "title": "Sadece secure_media iceren gonderi",
-                "author": "biri",
-                "subreddit_name_prefixed": "r/Deneme",
-                "permalink": "/r/Deneme/comments/sec123/baslik/",
+                "title": "Post with only secure_media",
+                "author": "someone",
+                "subreddit_name_prefixed": "r/Sample",
+                "permalink": "/r/Sample/comments/sec123/title/",
                 "score": 12,
                 "num_comments": 3,
                 "created_utc": 1700000000.0,
@@ -1861,78 +1878,84 @@ mod tests {
     #[test]
     fn comment_links_become_reply_cards_and_deleted_comments_are_safe() {
         let json = r#"[
-            {"data":{"children":[{"data":{"id":"post1","title":"Gönderi","selftext":"gövde","author":"op","over_18":true,"permalink":"/r/test/comments/post1/baslik/"}}]}},
-            {"data":{"children":[{"data":{"id":"comment1","author":"yorumcu","body":"yorum metni","permalink":"/r/test/comments/post1/baslik/comment1/"}},{"data":{"id":"deleted","author":null,"body":"[deleted]"}}]}}
+            {"data":{"children":[{"data":{"id":"post1","title":"Post","selftext":"body","author":"op","over_18":true,"permalink":"/r/test/comments/post1/title/"}}]}},
+            {"data":{"children":[{"data":{"id":"comment1","author":"commenter","body":"comment text","permalink":"/r/test/comments/post1/title/comment1/"}},{"data":{"id":"deleted","author":null,"body":"[deleted]"}}]}}
         ]"#;
         let post = listings_to_post(
-            &serde_json::from_str::<Vec<RedditListing>>(json).expect("listing geçerli olmalı"),
+            &serde_json::from_str::<Vec<RedditListing>>(json).expect("the listing must be valid"),
             Some("comment1"),
         )
-        .expect("gönderi dönüşmeli");
-        assert_eq!(post.text, "yorum metni");
-        assert_eq!(post.author.name, "u/yorumcu");
+        .expect("the post must convert");
+        assert_eq!(post.text, "comment text");
+        assert_eq!(post.author.name, "u/commenter");
         assert_eq!(post.title, None);
         assert_eq!(
             post.url,
-            "https://www.reddit.com/r/test/comments/post1/baslik/comment1/"
+            "https://www.reddit.com/r/test/comments/post1/title/comment1/"
         );
         assert_eq!(post.extra_label.as_deref(), Some("Yanıt • u/op"));
-        assert!(post.sensitive, "NSFW gönderinin yorumu da gizli kalır");
-        let quote = post.quote.expect("gönderi alıntıda olmalı");
-        assert_eq!(quote.text, "**Gönderi**");
+        assert!(post.sensitive, "a comment on an NSFW post stays hidden too");
+        let quote = post.quote.expect("the post must be in the quote");
+        assert_eq!(quote.text, "**Post**");
 
         let deleted = listings_to_post(
-            &serde_json::from_str::<Vec<RedditListing>>(json).expect("listing geçerli olmalı"),
+            &serde_json::from_str::<Vec<RedditListing>>(json).expect("the listing must be valid"),
             Some("deleted"),
         )
-        .expect("silinmiş yorum kartı bozmaz");
-        assert_eq!(deleted.title.as_deref(), Some("Gönderi"));
+        .expect("a deleted comment does not break the card");
+        assert_eq!(deleted.title.as_deref(), Some("Post"));
         assert!(deleted.quote.is_none());
     }
 
     #[test]
     fn nested_replies_quote_the_parent_comment_then_the_post() {
         let mut post = BuiltinPost::new(Platform::Reddit, "https://r/p", Author::new("u/op", ""));
-        post.title = Some("Başlık".to_string());
+        post.title = Some("Title".to_string());
         let comment = RedditPost {
             id: Some("c2".to_string()),
-            author: Some("yanitci".to_string()),
-            body: Some("yanıt".to_string()),
+            author: Some("replier".to_string()),
+            body: Some("reply".to_string()),
             ..Default::default()
         };
         let parent = RedditPost {
             id: Some("c1".to_string()),
-            author: Some("ustyorum".to_string()),
-            body: Some("üst".to_string()),
+            author: Some("parent_commenter".to_string()),
+            body: Some("parent".to_string()),
             ..Default::default()
         };
         let card = reply_card(&comment, Some(&parent), post);
-        assert_eq!(card.extra_label.as_deref(), Some("Yanıt • u/ustyorum"));
-        let quote = card.quote.expect("üst yorum alıntılanır");
-        assert_eq!(quote.text, "üst");
-        assert_eq!(quote.quote.expect("gönderi en altta").text, "**Başlık**");
+        assert_eq!(
+            card.extra_label.as_deref(),
+            Some("Yanıt • u/parent_commenter")
+        );
+        let quote = card.quote.expect("the parent comment is quoted");
+        assert_eq!(quote.text, "parent");
+        assert_eq!(
+            quote.quote.expect("the post is at the bottom").text,
+            "**Title**"
+        );
     }
 
     #[test]
     fn negative_comment_scores_do_not_break_the_listing() {
         let json = r#"[
-            {"data":{"children":[{"data":{"id":"post1","title":"Gönderi","author":"op","score":-3,"permalink":"/r/test/comments/post1/baslik/"}}]}},
-            {"data":{"children":[{"data":{"id":"c1","author":"yorumcu","body":"eksi","score":-42,"ups":-42}}]}}
+            {"data":{"children":[{"data":{"id":"post1","title":"Post","author":"op","score":-3,"permalink":"/r/test/comments/post1/title/"}}]}},
+            {"data":{"children":[{"data":{"id":"c1","author":"commenter","body":"minus","score":-42,"ups":-42}}]}}
         ]"#;
         let post = listings_to_post(
-            &serde_json::from_str::<Vec<RedditListing>>(json).expect("listing geçerli olmalı"),
+            &serde_json::from_str::<Vec<RedditListing>>(json).expect("the listing must be valid"),
             Some("c1"),
         )
-        .expect("negatif skor yanıtı bozmamalı");
-        assert_eq!(post.stats.likes, 0, "negatif skor sıfıra kırpılır");
-        assert_eq!(post.text, "eksi");
+        .expect("a negative score must not break the response");
+        assert_eq!(post.stats.likes, 0, "a negative score is clamped to zero");
+        assert_eq!(post.text, "minus");
     }
 
     #[test]
     fn comment_links_request_the_comment_as_listing_root() {
         assert_eq!(comments_query(None), "raw_json=1&depth=2&limit=20");
         let cid =
-            comment_id_from_url("https://www.reddit.com/r/rust/comments/1abc2x/bir_baslik/kx9z1q/");
+            comment_id_from_url("https://www.reddit.com/r/rust/comments/1abc2x/bir_title/kx9z1q/");
         assert_eq!(cid, Some("kx9z1q"));
         assert_eq!(
             comments_query(cid),
@@ -1942,10 +1965,10 @@ mod tests {
 
     #[test]
     fn raw_json_text_is_not_html_decoded_twice() {
-        // `raw_json=1` yanıtında `&amp;lt;` metindeki gerçek `&lt;` yazısıdır.
+        // With `raw_json=1`, `&amp;lt;` is a literal `&lt;` in the text.
         let post = parse(
             r#"[{"data":{"children":[{"data":{
-                "id":"esc1", "title":"a &amp;lt; b", "selftext":"x &lt;tag&gt;", "author":"biri",
+                "id":"esc1", "title":"a &amp;lt; b", "selftext":"x &lt;tag&gt;", "author":"someone",
                 "permalink":"/r/test/comments/esc1/esc/"
             }}]}}]"#,
         );
@@ -1959,13 +1982,13 @@ mod tests {
             token: token.to_string(),
             expires_at: Instant::now() + Duration::from_secs(60),
         };
-        *TOKEN.lock().await = Some(entry("yeni"));
-        invalidate_token("eski").await;
+        *TOKEN.lock().await = Some(entry("new"));
+        invalidate_token("old").await;
         assert_eq!(
             TOKEN.lock().await.as_ref().map(|e| e.token.clone()),
-            Some("yeni".to_string())
+            Some("new".to_string())
         );
-        invalidate_token("yeni").await;
+        invalidate_token("new").await;
         assert!(TOKEN.lock().await.is_none());
     }
 
@@ -1984,7 +2007,7 @@ mod tests {
 
         let post = parse(
             r#"[{"data":{"children":[{"data":{
-                "id":"rg1", "title":"Redgifs bağlantısı", "author":"biri",
+                "id":"rg1", "title":"Redgifs link", "author":"someone",
                 "url_overridden_by_dest":"https://redgifs.com/watch/AbC123",
                 "permalink":"/r/test/comments/rg1/redgifs/"
             }}]}}]"#,
@@ -2022,10 +2045,10 @@ mod tests {
         );
     }
 
-    /// Canlı test: `installed_client` OAuth akışı Reddit API'sinden veri getirmeli.
+    /// Live test: the `installed_client` OAuth flow must return data from the Reddit API.
     ///
-    /// Reddit kimliksiz `.json` isteklerini `403` ile engellediği (JS meydan okuması) için
-    /// bu akış native motorun çalışması adına zorunludur.
+    /// Reddit blocks unauthenticated `.json` requests with `403` (a JS challenge), so the native
+    /// engine depends on this flow.
     #[tokio::test]
     #[ignore = "requires live Reddit access; run explicitly"]
     async fn live_oauth_fetch_returns_post() {
@@ -2036,22 +2059,23 @@ mod tests {
 
         let token = oauth_token(&client, DEFAULT_CLIENT_ID)
             .await
-            .expect("installed_client token alınmalı");
+            .expect("an installed_client token must be obtained");
         assert!(!token.is_empty());
 
-        // Gönderi kimliği canlı listeden alınır: test silinmiş gönderilere bağlı kalmaz.
+        // The post id comes from a live list, so the test does not depend on posts that may be
+        // deleted.
         let listing: serde_json::Value = get_json_with_bearer(
             &client,
             "https://oauth.reddit.com/r/videos/hot?limit=5&raw_json=1",
             &token,
         )
         .await
-        .expect("liste isteği başarılı olmalı");
+        .expect("the list request must succeed");
         let id = listing["data"]["children"]
             .as_array()
             .and_then(|children| children.first())
             .and_then(|child| child["data"]["id"].as_str())
-            .expect("liste gönderi kimliği içermeli")
+            .expect("the list must contain a post id")
             .to_string();
 
         let parsed = ParsedPost {
@@ -2062,21 +2086,22 @@ mod tests {
         };
         let post = fetch(&client, &parsed, DEFAULT_CLIENT_ID)
             .await
-            .expect("Reddit gönderisi çekilmeli");
+            .expect("the Reddit post must be fetched");
 
         assert!(
             post.title
                 .as_deref()
                 .is_some_and(|title| !title.trim().is_empty()),
-            "başlık gelmeli: {:?}",
+            "a title must arrive: {:?}",
             post.title
         );
 
-        // Yanıt kartı: canlı gönderinin ilk yorumunu bulup kalıcı bağlantısıyla tekrar çek.
+        // Reply card: find the first comment of the live post and fetch it again through its
+        // permalink.
         let comments = reddit_gql::comments(&client, &token, REDDIT_USER_AGENT, &id, None).await;
         let comment = comments
             .first()
-            .expect("canlı gönderide en az bir yorum olmalı");
+            .expect("the live post must have at least one comment");
         let parsed = ParsedPost {
             platform: Platform::Reddit,
             is_spoiler: false,
@@ -2085,8 +2110,11 @@ mod tests {
         };
         let post = fetch(&client, &parsed, DEFAULT_CLIENT_ID)
             .await
-            .expect("Reddit yorum bağlantısı çekilmeli");
-        assert_eq!(post.text, comment.body, "kart yorumun kendisi olmalı");
-        assert!(post.quote.is_some(), "gönderi alıntıda olmalı");
+            .expect("the Reddit comment link must be fetched");
+        assert_eq!(
+            post.text, comment.body,
+            "the card must be the comment itself"
+        );
+        assert!(post.quote.is_some(), "the post must be in the quote");
     }
 }

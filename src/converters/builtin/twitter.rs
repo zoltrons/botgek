@@ -1,12 +1,13 @@
-//! Twitter / X gönderi verisi.
+//! Twitter / X post data.
 //!
-//! - **FxTwitter** (`api.fxtwitter.com`): ana kaynak. Tam metin, medya, ilk seviye alıntı,
-//!   görüntülenme, topluluk notu; dil ekli uç (`/tr`) X'in Grok çevirisini verir. Bir tweet için
-//!   **tek** Fx isteği atılır ([`fx_once`]): ilk kart verisi, geç çeviri ve Vx eksikleri aynı
-//!   yanıtı bekler. Çeviri açıkken istek dil eklidir (düz yanıtın üst kümesi).
-//! - **VxTwitter** (`api.vxtwitter.com`): tek yedek, yalnızca veri. Çevirisi kullanılmaz.
-//!   `/dönüştür kaynak:vx` ile ana kaynak yapılabilir. Uzun gönderilerde metni keser ve
-//!   görüntülenme vermez; eksikleri zenginleştirme Fx yanıtından tamamlar.
+//! - **FxTwitter** (`api.fxtwitter.com`): main source. Full text, media, first-level quote, views,
+//!   community note; the language endpoint (`/tr`) returns X's Grok translation. Each tweet gets a
+//!   **single** Fx request ([`fx_once`]): the first card data, a late translation and the gaps left
+//!   by Vx all wait for the same response. With translation on, the request has the language suffix
+//!   (a superset of the plain response).
+//! - **VxTwitter** (`api.vxtwitter.com`): the only fallback, data only. Its translation is not
+//!   used. `/dönüştür kaynak:vx` makes it the main source. It cuts long posts and has no view
+//!   count; enrichment fills the gaps from the Fx response.
 
 use std::future::Future;
 use std::sync::LazyLock;
@@ -31,24 +32,26 @@ const VXTWITTER_URL: &str = "https://api.vxtwitter.com";
 
 static TWEET_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:twitter\.com|x\.com)/([A-Za-z0-9_]{1,20})/status/(\d{1,25})")
-        .expect("geçerli tweet regex")
+        .expect("valid tweet regex")
 });
 static URL_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"https?://[^\s<>()\[\]]+").expect("geçerli URL regex"));
+    LazyLock::new(|| Regex::new(r"https?://[^\s<>()\[\]]+").expect("valid URL regex"));
 
-/// Ana kaynağa tanınan süre; dolarsa hazır yedek veri kartı götürür. Fx iki uçlu: önbelleğindeki
-/// tweet ~60 ms, ilk istek ~2,6 s (canlı ölçüm 2026-12). Arası olmadığı için uzun sabır kartı boşuna
-/// bekletir; Vx (~300 ms) gelince kart gider, eksikleri (`fill_gaps`) zenginleştirme tamamlar.
+/// Time given to the main source; when it runs out, ready fallback data carries the card. Fx is
+/// bimodal: a cached tweet takes ~60 ms, a first request ~2.6 s (measured live, 2026-12). With
+/// nothing in between, longer patience only delays the card; it goes out when Vx (~300 ms) arrives
+/// and enrichment fills the gaps (`fill_gaps`).
 const PRIMARY_PATIENCE: Duration = Duration::from_millis(150);
-/// Paylaşılan Fx isteğinin üst sınırı (ölçülen soğuk istek 2,4–5,5 sn).
+/// Limit of the shared Fx request (cold requests measured at 2.4–5.5 s).
 const FX_TIMEOUT: Duration = Duration::from_secs(8);
-/// Fx yanıtının paylaşıldığı süre: kartın zenginleştirmesi (en fazla [`FX_TIMEOUT`]) aynı yanıtı
-/// yeniden istemeden alır. Kısa tutulur: Apps → Yenile birkaç saniye sonra taze sayıları görsün.
+/// How long an Fx response is shared: the card's enrichment (at most [`FX_TIMEOUT`]) gets the same
+/// response without a new request. Kept short so Apps → Yenile sees fresh counts a few seconds
+/// later.
 const FX_SHARE_TTL: Duration = Duration::from_secs(15);
 
 type FxReply = Option<Result<BuiltinPost, String>>;
 
-/// Uçuştaki ya da yeni biten Fx yanıtları (`id/dil/adres` → yanıt kanalı).
+/// Fx responses in flight or just finished (`id/lang/address` → response channel).
 static FX_REPLIES: LazyLock<moka::sync::Cache<String, tokio::sync::watch::Receiver<FxReply>>> =
     LazyLock::new(|| {
         moka::sync::Cache::builder()
@@ -56,19 +59,20 @@ static FX_REPLIES: LazyLock<moka::sync::Cache<String, tokio::sync::watch::Receiv
             .time_to_live(FX_SHARE_TTL)
             .build()
     });
-/// Harici link kartı `enrich` aşamasında çekilir, kartı hiç bekletmez.
+/// The external link card is fetched in `enrich` and never delays the card.
 const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(2);
-/// Kart gönderildikten sonraki istekler (iplik, üst gönderi, geç çeviri) kritik yolda değil.
+/// Requests after the card is sent (thread, parent post, late translation) are not on the critical
+/// path.
 const ENRICH_TIMEOUT: Duration = Duration::from_millis(4_000);
 const TITLE_LIMIT: usize = 180;
 const DESCRIPTION_LIMIT: usize = 400;
 const OWN_HOSTS: [&str; 4] = ["x.com", "twitter.com", "t.co", "twimg.com"];
 const TRAILING_PUNCTUATION: [char; 6] = ['.', ',', ';', ':', '!', '?'];
 
-/// Çekilen X gönderisi.
+/// A fetched X post.
 pub struct Fetched {
     pub post: BuiltinPost,
-    /// `false`: yedek veri ya da eksik çeviri; sonraki paylaşım ana kaynağı yeniden dener.
+    /// `false`: fallback data or a missing translation; the next share tries the main source again.
     pub cacheable: bool,
 }
 
@@ -78,7 +82,7 @@ enum Source {
     Vx,
 }
 
-/// Tek gönderi için kaynaklara giden isteklerin ortak bağlamı.
+/// Shared context of the source requests for a single post.
 struct Request<'a> {
     client: &'a reqwest::Client,
     url: &'a str,
@@ -87,7 +91,7 @@ struct Request<'a> {
 }
 
 impl Source {
-    /// `language` verilirse dil ekli (çevirili) uç kullanılır.
+    /// With `language` the language (translated) endpoint is used.
     async fn get(self, req: &Request<'_>, language: Option<&str>) -> Result<BuiltinPost, String> {
         let Request {
             client,
@@ -103,19 +107,19 @@ impl Source {
                         .await?;
                 if response.code.is_some_and(|code| code != 200) {
                     return Err(format!(
-                        "fxtwitter gönderiyi döndürmedi ({id}, kod {:?}): {}",
+                        "fxtwitter did not return the post ({id}, code {:?}): {}",
                         response.code, response.message
                     ));
                 }
                 let tweet = response
                     .tweet
-                    .ok_or_else(|| format!("fxtwitter yanıtında gönderi yok: {id}"))?;
+                    .ok_or_else(|| format!("no post in the fxtwitter response: {id}"))?;
                 let mut post = fx_to_post(&tweet, url, engine);
                 hide_reply_mentions(&mut post);
                 Ok(post)
             }
             Self::Vx => {
-                // vx yoldaki kullanıcı adını yalnızca biçim için ister; her segment çalışır.
+                // vx needs a username in the path only for its shape; any segment works.
                 let handle = TWEET_URL_REGEX
                     .captures(url)
                     .map_or("i".to_string(), |caps| caps[1].to_string());
@@ -125,7 +129,7 @@ impl Source {
                 )
                 .await?;
                 if tweet.tweet_id.is_none() {
-                    return Err(format!("vxtwitter yanıtında gönderi kimliği yok: {id}"));
+                    return Err(format!("no post id in the vxtwitter response: {id}"));
                 }
                 Ok(vx_to_post(&tweet, url))
             }
@@ -133,7 +137,7 @@ impl Source {
     }
 }
 
-/// Fx'in tek isteği ile Vx paralel istenir; ilk kullanılabilir veri kartı götürür.
+/// Fx's single request and Vx run in parallel; the first usable data carries the card.
 pub async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
@@ -141,7 +145,7 @@ pub async fn fetch(
 ) -> Result<Fetched, String> {
     let url = parsed.original_url.as_str();
     let id =
-        extract_tweet_id(url).ok_or_else(|| format!("Twitter kimliği çözümlenemedi: {url}"))?;
+        extract_tweet_id(url).ok_or_else(|| format!("Twitter id could not be resolved: {url}"))?;
     let req = Request {
         client,
         url,
@@ -157,7 +161,7 @@ pub async fn fetch(
     };
     let (post, from_fallback) = tokio::time::timeout(super::FETCH_FIRST_DATA_BUDGET, first)
         .await
-        .map_err(|_| format!("X verisi zamanında gelmedi: {id}"))??;
+        .map_err(|_| format!("X data did not arrive in time: {id}"))??;
     let mut fetched = Fetched {
         cacheable: !from_fallback && !translation_missing(&post, engine),
         post,
@@ -166,22 +170,24 @@ pub async fn fetch(
     Ok(fetched)
 }
 
-/// Fx'in dil eki: otomatik çeviri açıksa dil ekli uç (düz yanıtın üst kümesi) istenir.
+/// Fx language suffix: with auto translation on, the language endpoint (a superset of the plain
+/// response) is requested.
 fn fx_language(engine: &EngineSettings) -> Option<String> {
     engine
         .auto_translate
         .then(|| engine.translation_target.clone())
 }
 
-/// Paylaşım anahtarı. Bağlantı içinde yok: Vx `twitter.com/…`, kullanıcı `x.com/…` yazabilir; Fx
-/// yanıtı kendi bağlantısını taşıdığı için yanıt bağlantıdan bağımsızdır.
+/// Sharing key. The link is not part of it: Vx may write `twitter.com/…` and the user `x.com/…`;
+/// the Fx response carries its own link, so it does not depend on the one requested.
 fn fx_key(id: &str, language: Option<&str>) -> String {
     format!("{id}/{}", language.unwrap_or_default())
 }
 
-/// Bu tweet için **tek** Fx isteği. İstek ayrı görevde yürür: kart Vx ile önden gitse de yarıda
-/// kesilmez, zenginleştirme ([`enrich`]) aynı yanıtı bekler. Yanıt [`FX_SHARE_TTL`] boyunca
-/// paylaşılır; hata yalnızca o an bekleyenlere gider, sonraki çağrı yeniden ister.
+/// The **single** Fx request for this tweet. It runs in its own task, so it is not cut off when the
+/// card goes out with Vx data; enrichment ([`enrich`]) waits for the same response. The response is
+/// shared for [`FX_SHARE_TTL`]; an error reaches only the current waiters and the next call
+/// requests again.
 async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
     let language = fx_language(req.engine);
     let key = fx_key(req.id, language.as_deref());
@@ -199,10 +205,10 @@ async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
             let result =
                 tokio::time::timeout(FX_TIMEOUT, Source::Fx.get(&req, language.as_deref()))
                     .await
-                    .unwrap_or_else(|_| Err(format!("fxtwitter zamanında yanıt vermedi: {id}")));
+                    .unwrap_or_else(|_| Err(format!("fxtwitter did not respond in time: {id}")));
             let failed = result.is_err();
             let _ = sender.send(Some(result));
-            // Bekleyenler hatayı aldı; sonraki paylaşım (kısa bir kesintiden sonra) yeniden denesin.
+            // The waiters got the error; the next share (after a brief outage) should try again.
             if failed {
                 FX_REPLIES.invalidate(&key);
             }
@@ -212,13 +218,14 @@ async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
     let result = reply
         .wait_for(Option::is_some)
         .await
-        .map_err(|_| "fxtwitter görevi yanıtsız bitti".to_string())?
+        .map_err(|_| "the fxtwitter task ended without a response".to_string())?
         .clone();
-    result.unwrap_or_else(|| Err("fxtwitter yanıtı boş".into()))
+    result.unwrap_or_else(|| Err("the fxtwitter response is empty".into()))
 }
 
-/// İlk kullanılabilir veri; ikinci değer sonucun yedekten gelip gelmediği. İkisi baştan paralel
-/// yürür: [`PRIMARY_PATIENCE`] dolana dek ana kaynak beklenir, sonra ilk başarılı yanıt kazanır.
+/// First usable data; the second value tells whether it came from the fallback. Both run in
+/// parallel from the start: the main source is awaited until [`PRIMARY_PATIENCE`], then the first
+/// successful response wins.
 async fn first_data(
     primary: impl Future<Output = Result<BuiltinPost, String>>,
     fallback: impl Future<Output = Result<BuiltinPost, String>>,
@@ -231,7 +238,7 @@ async fn first_data(
         match (main.take(), backup.take()) {
             (Some(Ok(post)), _) => return Ok((post, false)),
             (Some(Err(err)), Some(result)) => {
-                warn!("X ana kaynağı başarısız, yedek kullanılıyor: {err}");
+                warn!("X main source failed, using the fallback: {err}");
                 return result
                     .map(|post| (post, true))
                     .map_err(|fb_err| format!("{err} | {fb_err}"));
@@ -250,7 +257,7 @@ async fn first_data(
     }
 }
 
-/// Gönderide ya da görünür alıntısında çevrilmesi gereken ama çevrilmemiş metin var mı?
+/// Does the post or its visible quote have text that needs a translation but has none?
 fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     let missing = |post: &BuiltinPost| {
         post.translation.is_none()
@@ -261,7 +268,7 @@ fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
         && (missing(post) || (engine.show_quote && post.quote.as_deref().is_some_and(missing)))
 }
 
-/// Medyasız, alıntısız ve henüz önizlemesi olmayan gönderide harici bağlantı var mı?
+/// Does a post without media, quote or preview have an external link?
 fn needs_link_preview(post: &BuiltinPost) -> bool {
     post.media.is_empty()
         && post.quote.is_none()
@@ -269,7 +276,7 @@ fn needs_link_preview(post: &BuiltinPost) -> bool {
         && external_link(&post.text).is_some()
 }
 
-/// Yalnızca yazarın kendi tweet'ine yanıtı iplik sayılır.
+/// Only the author's reply to their own tweet counts as a thread.
 fn looks_like_thread(post: &BuiltinPost) -> bool {
     post.reply_to.as_deref().is_some_and(|parent| {
         parent
@@ -279,8 +286,8 @@ fn looks_like_thread(post: &BuiltinPost) -> bool {
     })
 }
 
-/// Kart gönderildikten sonra paralel çözülen ek veri: iplik konumu, üst gönderinin metni, geç
-/// çeviri ve harici bağlantı önizlemesi. Eklenecek bir şey yoksa `None`.
+/// Extra data resolved in parallel after the card is sent: thread position, parent post text, late
+/// translation and external link preview. `None` if there is nothing to add.
 pub async fn enrich(
     client: &reqwest::Client,
     post: &BuiltinPost,
@@ -317,11 +324,12 @@ pub async fn enrich(
             if !(translation_missing(post, engine) || has_gaps(post)) {
                 return None;
             }
-            // Ayrı süre sınırı yok: istek kendi `FX_TIMEOUT`'unda biter (soğuk `/tr` 5,5 sn'yi
-            // bulabiliyor ve çeviri için başka kaynak yok; daha kısa beklemek yanıtı boşa atardı).
+            // No separate timeout: the request ends within its own `FX_TIMEOUT` (a cold `/tr` can
+            // take 5.5 s and there is no other translation source, so a shorter wait would waste
+            // the response).
             fx_once(&req)
                 .await
-                .inspect_err(|err| debug!("Arka plan Fx isteği başarısız: {err}"))
+                .inspect_err(|err| debug!("Background Fx request failed: {err}"))
                 .ok()
         }
     );
@@ -332,7 +340,7 @@ pub async fn enrich(
     if let Some(parent) = parent {
         enriched.reply_to = Some(Box::new(parent));
     }
-    // Başarısız istek işareti açık bırakır: önbellekteki gönderi sonraki paylaşımda yeniden dener.
+    // A failed request leaves the marker on: the cached post tries again on the next share.
     if let Some(Some(position)) = position {
         enriched.thread_lookup = false;
         enriched.thread_position = position.or(post.thread_position);
@@ -356,14 +364,14 @@ pub fn needs_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
         || needs_link_preview(post)
 }
 
-/// Kart Vx verisiyle mi gitti? Vx görüntülenme vermez; Fx'te görüntülenmesi olmayan eski bir
-/// tweet de buraya düşer ama yalnızca bir arka plan isteğine mal olur (kart düzenlenmez).
+/// Did the card go out with Vx data? Vx has no view count; an old tweet without views on Fx also
+/// matches, but that costs only one background request (the card is not edited).
 fn has_gaps(post: &BuiltinPost) -> bool {
     post.stats.views.is_none()
 }
 
-/// Vx'in eksik bıraktığını Fx'ten tamamlar: görüntülenme, topluluk notu ve kesilmiş uzun metin.
-/// Metin yalnızca Fx'inki Vx metninin devamıysa değişir: biçim farkı tek başına kartı düzenletmesin.
+/// Fills Vx's gaps from Fx: views, community note and cut-off long text. The text changes only if
+/// Fx's text continues Vx's: a mere formatting difference must not trigger an edit.
 fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     post.stats.views = post.stats.views.or(full.stats.views);
     if post.community_note.is_none() {
@@ -375,15 +383,15 @@ fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     }
 }
 
-/// Kartı tek Fx yanıtıyla tamamlar: Vx'in boşlukları ve eksik çeviri (kök ve alıntı).
-/// Sıra önemli: çeviri adımı link kartının adresini metinden yeniden keser; boşluk doldurma sonra
-/// gelseydi kesilmiş adresi geri getirirdi.
+/// Completes the card with a single Fx response: Vx's gaps and a missing translation (root and
+/// quote). The order matters: the translation step strips the link card's address from the text
+/// again; filling the gaps later would bring it back.
 fn complete_from_fx(post: &mut BuiltinPost, full: &BuiltinPost, engine: &EngineSettings) {
     fill_gaps(post, full);
     apply_translation_from(post, full, engine);
 }
 
-/// `candidate` çevirisini yalnızca eksik alanlara (kök ve/veya alıntı) kopyalar.
+/// Copies `candidate`'s translation only into missing fields (root and/or quote).
 fn apply_translation_from(
     target: &mut BuiltinPost,
     candidate: &BuiltinPost,
@@ -399,9 +407,10 @@ fn apply_translation_from(
         }
     };
     copy(target, candidate);
-    // Çevrilmiş metin baştaki yanıt bahsetmelerini geri getirmesin.
+    // The translated text must not bring the leading reply mentions back.
     hide_reply_mentions(target);
-    // Link kartı adresi taşıyor: çeviriyle sondaki çıplak adres geri dönmesin.
+    // The link card carries the address: the translation must not bring the trailing bare address
+    // back.
     if target.link_preview.is_some()
         && let Some(url) = external_link(&target.text)
         && let Some(rest) = strip_trailing_link(&target.text, &url)
@@ -416,7 +425,7 @@ fn apply_translation_from(
     }
 }
 
-/// Kaynak üst gönderinin yalnızca kimliğini verdi.
+/// The source gave only the id of the parent post.
 fn parent_missing(parent: &BuiltinPost) -> bool {
     parent.text.trim().is_empty() && parent.media.is_empty()
 }
@@ -436,9 +445,9 @@ async fn parent_post(
     let mut parent = tokio::time::timeout(ENRICH_TIMEOUT, Source::Fx.get(&req, None))
         .await
         .ok()?
-        .inspect_err(|err| debug!("Yanıtlanan X gönderisi alınamadı ({id}): {err}"))
+        .inspect_err(|err| debug!("Replied-to X post could not be fetched ({id}): {err}"))
         .ok()?;
-    // Bağlam yalnızca bir seviye.
+    // Only one level of context.
     parent.reply_to = None;
     parent.quote = None;
     Some(parent)
@@ -456,13 +465,14 @@ struct FxThreadItem {
     id: String,
 }
 
-/// `None`: istek başarısız (sonraki paylaşım yeniden dener). `Some(None)`: iplik tek gönderi.
+/// `None`: the request failed (the next share tries again). `Some(None)`: the thread is a single
+/// post.
 async fn thread_position(client: &reqwest::Client, id: &str) -> Option<Option<(u32, u32)>> {
     let url = format!("{FXTWITTER_URL}/2/thread/{id}");
     let thread: FxThread = tokio::time::timeout(ENRICH_TIMEOUT, super::get_json(client, &url))
         .await
         .ok()?
-        .inspect_err(|err| debug!("X iplik konumu alınamadı ({id}): {err}"))
+        .inspect_err(|err| debug!("X thread position could not be fetched ({id}): {err}"))
         .ok()?;
     Some(position_in(
         thread.thread.iter().map(|item| item.id.as_str()),
@@ -470,7 +480,7 @@ async fn thread_position(client: &reqwest::Client, id: &str) -> Option<Option<(u
     ))
 }
 
-/// 1 tabanlı konum ve toplam; liste tek öğeliyse `None`.
+/// 1-based position and total; `None` if the list has one item.
 fn position_in<'a>(ids: impl Iterator<Item = &'a str>, id: &str) -> Option<(u32, u32)> {
     let ids: Vec<&str> = ids.collect();
     let index = ids.iter().position(|item| *item == id)?;
@@ -481,13 +491,13 @@ async fn fetch_link_preview(url: &str) -> Option<LinkPreview> {
     let (target, html) = tokio::time::timeout(LINK_PREVIEW_TIMEOUT, super::safe_http::preview(url))
         .await
         .ok()?
-        .inspect_err(|err| debug!("Link önizlemesi alınamadı ({url}): {err}"))
+        .inspect_err(|err| debug!("Link preview could not be fetched ({url}): {err}"))
         .ok()?;
     build_link_preview(&target, &html)
 }
 
-/// Üçüncü taraf OG etiketleri Markdown'a güvenli hale getirilir; hedef adres yüzde kodlanır ki
-/// sayfa sahte maskeli bağlantı enjekte edemesin. `og:url` doğrulanmış adresin yerini alamaz.
+/// Makes third-party OG tags safe for Markdown; the target address is percent-encoded so the page
+/// cannot inject a fake masked link. `og:url` cannot replace the validated address.
 fn build_link_preview(target: &str, html: &str) -> Option<LinkPreview> {
     let page = url::Url::parse(target).ok()?;
     let graph = super::opengraph::parse_open_graph(html);
@@ -504,7 +514,7 @@ fn build_link_preview(target: &str, html: &str) -> Option<LinkPreview> {
     (!preview.is_empty()).then_some(preview)
 }
 
-/// Göreli ya da kırpılmış görsel adresi Discord'un tüm kartı 400 ile reddetmesine yol açar.
+/// A relative or cut-off image address makes Discord reject the whole card with 400.
 fn link_preview_image(page: &url::Url, raw: &str) -> Option<String> {
     let image = page.join(raw.trim()).ok()?;
     (matches!(image.scheme(), "http" | "https")
@@ -513,7 +523,7 @@ fn link_preview_image(page: &url::Url, raw: &str) -> Option<String> {
         .then(|| image.to_string())
 }
 
-/// Metin `url` ile bitiyorsa adres atılmış metin; eşleşme tam sözcük olmalı.
+/// If the text ends with `url`, the text without it; the match must be a whole word.
 fn strip_trailing_link(text: &str, url: &str) -> Option<String> {
     let rest = text
         .trim_end()
@@ -522,7 +532,7 @@ fn strip_trailing_link(text: &str, url: &str) -> Option<String> {
     (rest.is_empty() || rest.ends_with(char::is_whitespace)).then(|| rest.trim_end().to_string())
 }
 
-/// Metindeki ilk X dışı bağlantı.
+/// First non-X link in the text.
 fn external_link(text: &str) -> Option<String> {
     URL_REGEX
         .find_iter(text)
@@ -536,7 +546,7 @@ fn external_link(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Alt alan adları da sayılır (`mobile.twitter.com`, `pbs.twimg.com`).
+/// Subdomains count too (`mobile.twitter.com`, `pbs.twimg.com`).
 fn is_own_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     OWN_HOSTS.iter().any(|own| {
@@ -545,14 +555,14 @@ fn is_own_host(host: &str) -> bool {
     })
 }
 
-/// Site adı bildirmeyen sayfa için yedek etiket: `https://www.bbc.com/x` → `bbc.com`.
+/// Fallback label for a page without a site name: `https://www.bbc.com/x` → `bbc.com`.
 fn host_label(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
     let host = url.host_str()?.trim_start_matches("www.");
     (!host.is_empty() && !is_own_host(host)).then(|| host.to_string())
 }
 
-/// Boş görünen ad kullanıcı adına düşer.
+/// An empty display name falls back to the username.
 fn x_author(name: Option<&str>, handle: &str, avatar: Option<String>, verified: bool) -> Author {
     let name = name
         .map(str::trim)
@@ -565,7 +575,7 @@ fn x_author(name: Option<&str>, handle: &str, avatar: Option<String>, verified: 
     author
 }
 
-/// Kaynaklar üst gönderinin yalnızca kullanıcı adını ve kimliğini verir.
+/// The sources give only the username and id of the parent post.
 fn reply_parent(handle: Option<&str>, id: Option<&str>) -> Option<Box<BuiltinPost>> {
     let handle = handle.map(str::trim).filter(|handle| !handle.is_empty())?;
     let url = status_url(Some(handle), id?)?;
@@ -576,7 +586,7 @@ fn reply_parent(handle: Option<&str>, id: Option<&str>) -> Option<Box<BuiltinPos
     )))
 }
 
-/// Kimlik sayısal olmalı; biçime uymayan kullanıcı adı yerine X'in `i` yolu kullanılır.
+/// The id must be numeric; an invalid username is replaced with X's `i` path.
 fn status_url(handle: Option<&str>, id: &str) -> Option<String> {
     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -596,7 +606,7 @@ fn canonical_x_url(url: &str) -> String {
     url.replace("://twitter.com/", "://x.com/")
 }
 
-/// Her kaynakta aynı yuvarlama: 13,65 sn'lik video her yerde "0:14".
+/// Same rounding for every source: a 13.65 s video is "0:14" everywhere.
 fn duration_secs(millis: u64) -> u64 {
     millis.div_ceil(1000)
 }
@@ -607,8 +617,8 @@ fn extract_tweet_id(url: &str) -> Option<String> {
         .map(|caps| caps[2].to_string())
 }
 
-/// Metindeki tweet bağlantısı; bot kartında önce `[Link](...)` satırı aranır (alıntı başlığı
-/// ondan önce gelir). fxtwitter/vxtwitter/fixupx alan adları da eşleşir.
+/// Tweet link in the text; on a bot card the `[Link](...)` line is searched first (the quote header
+/// comes before it). fxtwitter/vxtwitter/fixupx domains match too.
 pub fn find_tweet_url(text: &str) -> Option<String> {
     text.split("[Link](")
         .skip(1)
@@ -618,27 +628,26 @@ pub fn find_tweet_url(text: &str) -> Option<String> {
         .map(|caps| format!("https://x.com/{}/status/{}", &caps[1], &caps[2]))
 }
 
-/// `/gif-yap` sonucu bulunamadığında nedeni.
+/// Why `/gif-yap` found no result.
 #[derive(Debug, PartialEq, Eq)]
 pub enum GifError {
-    /// Gönderi okunamadı (silinmiş, gizli, servis hatası).
+    /// The post could not be read (deleted, private, service error).
     Unreadable(String),
-    /// Gönderinin bütün videoları `animated_webp::MAX_DURATION_MS`'den uzun.
+    /// All videos of the post are longer than `animated_webp::MAX_DURATION_MS`.
     TooLong,
 }
 
-/// `/gif-yap`: tweet'in (yoksa alıntının) videolarının kaynak MP4'leri (en yüksek bit hızı).
-/// Bot bunları kendisi animasyonlu WebP'ye çevirir (`animated_webp`).
+/// `/gif-yap`: source MP4s (highest bitrate) of the tweet's videos, or else the quote's. The bot
+/// itself turns them into animated WebP (`animated_webp`).
 pub async fn gif_sources_for(client: &reqwest::Client, url: &str) -> Result<Vec<String>, GifError> {
-    let id = extract_tweet_id(url).ok_or_else(|| {
-        GifError::Unreadable("Geçerli bir X/Twitter gönderi bağlantısı değil.".into())
-    })?;
+    let id = extract_tweet_id(url)
+        .ok_or_else(|| GifError::Unreadable("Not a valid X/Twitter post link.".into()))?;
     let response: FxResponse = super::get_json(client, &format!("{FXTWITTER_URL}/i/status/{id}"))
         .await
         .map_err(GifError::Unreadable)?;
     let tweet = response
         .tweet
-        .ok_or_else(|| GifError::Unreadable(format!("fxtwitter yanıtında gönderi yok: {id}")))?;
+        .ok_or_else(|| GifError::Unreadable(format!("no post in the fxtwitter response: {id}")))?;
     let mut videos = gif_sources(&tweet);
     if videos.is_empty()
         && let Some(quote) = tweet.quote.as_deref()
@@ -653,7 +662,7 @@ pub async fn gif_sources_for(client: &reqwest::Client, url: &str) -> Result<Vec<
     Ok(short)
 }
 
-/// Süresi sınırı aşan videoları atar (süre bilinmiyorsa dönüşüm sırasında denetlenir).
+/// Drops videos over the duration limit (an unknown duration is checked during conversion).
 fn short_enough(videos: Vec<(String, Option<f64>)>) -> Vec<String> {
     let max_secs = super::animated_webp::MAX_DURATION_MS as f64 / 1000.0;
     videos
@@ -663,9 +672,9 @@ fn short_enough(videos: Vec<(String, Option<f64>)>) -> Vec<String> {
         .collect()
 }
 
-/// GIF'e çevrilecek videoların kaynak mp4'leri (`video.twimg.com`): her video için en yüksek
-/// bit hızlı (kaynak kalitesindeki) sürüm ve saniye cinsinden süresi. Çevrilemeyen video sayılmaz: yalnızca onu taşıyan
-/// tweet'te alıntıya bakılır.
+/// Source mp4s of the videos to turn into GIFs (`video.twimg.com`): the highest-bitrate (source
+/// quality) version of each and its duration in seconds. Videos that cannot be converted do not
+/// count: if the tweet has no others, the quote is used.
 fn gif_sources(tweet: &FxTweet) -> Vec<(String, Option<f64>)> {
     tweet
         .media
@@ -682,15 +691,16 @@ fn gif_sources(tweet: &FxTweet) -> Vec<(String, Option<f64>)> {
         .collect()
 }
 
-/// Kaynağın çevirisini uygular. Yalnızca çevrilmesi gereken dilde ve X'in kendi (Grok) çevirisi
-/// kabul edilir; FxEmbed'in yedek DeepL çevirisi yok sayılır.
+/// Applies the source's translation. Only for languages that need it, and only X's own (Grok)
+/// translation; FxEmbed's DeepL fallback is ignored.
 fn apply_translation(
     post: &mut BuiltinPost,
     text: Option<&str>,
     source: Option<&str>,
     engine: &EngineSettings,
 ) {
-    // Grok bazen metni çevirmeden aynen döndürür: çeviri sayılırsa kart boş yere düzenlenir.
+    // Grok sometimes returns the text untranslated; counting that as a translation would edit the
+    // card for nothing.
     let text = text
         .map(str::trim)
         .filter(|text| !text.is_empty() && *text != post.text.trim());
@@ -710,7 +720,7 @@ fn non_empty(text: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-// ===================================== FxTwitter =====================================
+// FxTwitter
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -742,7 +752,7 @@ struct FxTweet {
     translation: Option<FxTranslation>,
     replying_to: Option<String>,
     replying_to_status: Option<String>,
-    /// X Makalesi: metin yalnızca makale adresidir, içerik buradadır.
+    /// X Article: the text is only the article address, the content is here.
     article: Option<FxArticle>,
 }
 
@@ -795,7 +805,7 @@ struct FxMediaItem {
     alt_text: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
-    /// Saniye (ondalıklı).
+    /// Seconds (fractional).
     duration: Option<f64>,
     formats: Vec<FxFormat>,
 }
@@ -815,7 +825,7 @@ struct FxFormat {
 struct FxTranslation {
     text: Option<String>,
     source_lang: Option<String>,
-    /// X'in kendi çevirisi `grok`; FxEmbed yedeği `deepl` gibi başka bir değer.
+    /// X's own translation is `grok`; the FxEmbed fallback has another value such as `deepl`.
     provider: Option<String>,
 }
 
@@ -877,15 +887,15 @@ fn fx_to_post(tweet: &FxTweet, fallback_url: &str, engine: &EngineSettings) -> B
     post
 }
 
-/// Yanıtın başındaki `@kullanıcı` dizisi X'te gösterilmez; kimin yanıtlandığını kartın
-/// "Yanıtlanan" satırı söyler. Yalnızca ana gönderide: alıntı bloğunda o satır yoktur.
+/// X does not show the leading `@user` list of a reply; the card's "Yanıtlanan" line says who was
+/// replied to. Only on the main post: a quote block has no such line.
 fn hide_reply_mentions(post: &mut BuiltinPost) {
     if post.reply_to.is_some() {
         post.text = strip_reply_mentions(&post.text);
     }
 }
 
-/// Baştaki `@kullanıcı` dizisini atar; yalnızca bahsetmeden oluşan metin olduğu gibi kalır.
+/// Drops the leading `@user` list; a text made only of mentions stays as is.
 fn strip_reply_mentions(text: &str) -> String {
     let mut rest = text.trim_start();
     while let Some(after) = rest.strip_prefix('@') {
@@ -893,7 +903,7 @@ fn strip_reply_mentions(text: &str) -> String {
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .unwrap_or(after.len());
         let tail = &after[len..];
-        // "@bungie's": bahsetme cümlenin parçası, kalır.
+        // "@bungie's": the mention is part of the sentence and stays.
         if len == 0 || !(tail.is_empty() || tail.starts_with(char::is_whitespace)) {
             break;
         }
@@ -906,7 +916,8 @@ fn strip_reply_mentions(text: &str) -> String {
     }
 }
 
-/// FxEmbed X çevirisi yoksa kendi yedeğine (DeepL) düşer; yalnızca X'in Grok çevirisi kabul edilir.
+/// Without an X translation FxEmbed falls back to its own (DeepL); only X's Grok translation is
+/// accepted.
 fn fx_translation(
     post: &mut BuiltinPost,
     translation: Option<&FxTranslation>,
@@ -930,13 +941,13 @@ fn fx_translation(
         );
     } else {
         debug!(
-            "Çeviri Grok'tan gelmedi ({provider:?}), kullanılmıyor: {}",
+            "Translation did not come from Grok ({provider:?}), not used: {}",
             post.url
         );
     }
 }
 
-/// X Makalesi, X arayüzündeki gibi başlık, özet ve kapaklı link kartı olur.
+/// An X Article becomes a link card with title, summary and cover, as in X's interface.
 fn fx_article_preview(article: &FxArticle) -> Option<LinkPreview> {
     let page = url::Url::parse(&format!(
         "https://x.com/i/article/{}",
@@ -968,9 +979,10 @@ fn mp4s(item: &FxMediaItem) -> impl Iterator<Item = &FxFormat> {
 fn fx_media(item: &FxMediaItem) -> Option<Media> {
     let url = item.url.as_deref()?;
     let (kind, url) = match item.kind.as_str() {
-        // Görsel CDN'den tam çözünürlükle (name=orig) gelir.
+        // The image comes from the CDN in full resolution (name=orig).
         "photo" => (MediaKind::Image, card_image_url(url)),
-        // Video indirilmez, CDN'den oynar: Discord limiti yok, en yüksek bit hızı seçilir.
+        // The video is not downloaded but plays from the CDN: no Discord limit, so the highest
+        // bitrate is picked.
         "video" => (
             MediaKind::Video,
             mp4s(item)
@@ -978,7 +990,7 @@ fn fx_media(item: &FxMediaItem) -> Option<Media> {
                 .and_then(|format| format.url.clone())
                 .unwrap_or_else(|| url.to_string()),
         ),
-        // GIF servisi adresi `tweet_video` mp4'ünden türetilir.
+        // The GIF service address is derived from the `tweet_video` mp4.
         "gif" => (MediaKind::Gif, url.to_string()),
         _ => return None,
     };
@@ -996,7 +1008,7 @@ fn fx_media(item: &FxMediaItem) -> Option<Media> {
     })
 }
 
-// ===================================== VxTwitter =====================================
+// VxTwitter
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1019,8 +1031,8 @@ struct VxTweet {
     qrt: Option<Box<VxTweet>>,
     #[serde(rename = "communityNote")]
     community_note: Option<String>,
-    /// Yalnızca X'in Grok çevirisiyle dolar; sağlayıcı kontrolü gerekmez.
-    /// Saf retweet: vx gerçek içeriği buraya koyar, dış metni boşaltır.
+    /// Filled only with X's Grok translation; no provider check needed. Pure retweet: vx puts the
+    /// real content here and leaves the outer text empty.
     retweet: Option<Box<VxTweet>>,
 }
 
@@ -1089,7 +1101,7 @@ fn vx_media(item: &VxMedia) -> Option<Media> {
         Some("gif") => MediaKind::Gif,
         Some("image") | None => MediaKind::Image,
         Some(other) => {
-            debug!("Bilinmeyen vx medya türü atlandı ({other}): {url}");
+            debug!("Unknown vx media type skipped ({other}): {url}");
             return None;
         }
     };

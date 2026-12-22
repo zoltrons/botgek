@@ -1,8 +1,10 @@
-//! Steam oyuncu sayıları: `/steamtop` (en çok oynanan 10 oyun) ve `/steamoyuncu` (tek oyun) kartları.
+//! Steam player counts: the cards of `/steamtop` (10 most played games) and `/steamoyuncu` (a
+//! single game).
 //!
-//! Sıralama, anlık sayı ve 24 saatlik zirve `ISteamChartsService/GetGamesByConcurrentPlayers`'tan
-//! (resmî, anahtarsız) gelir. Tek oyunun zirveleri yalnızca SteamDB'nin `/app/{id}/charts/`
-//! sayfasındadır (datacat vekiliyle); gelmezse kart anlık sayıyla gider.
+//! Ranking, current count and 24-hour peak come from
+//! `ISteamChartsService/GetGamesByConcurrentPlayers` (official, no key). The peaks of a single game
+//! exist only on SteamDB's `/app/{id}/charts/` page (through the datacat proxy); without them the
+//! card has just the current count.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -35,11 +37,11 @@ struct Peaks {
     all_time_date: Option<String>,
 }
 
-/// Komut SteamDB'yi en çok bu kadar bekler; istek arka planda sürer.
+/// Maximum time the command waits for SteamDB; the request goes on in the background.
 const PEAKS_WAIT: Duration = Duration::from_secs(20);
 
-/// SteamDB zirveleri (alınamadıysa `None`), oyun başına tek istek: vekilin paylaşımlı kotası art
-/// arda komutlarla harcanmasın.
+/// SteamDB peaks (`None` if unavailable), one request per game, so repeated commands do not use up
+/// the proxy's shared quota.
 static PEAKS: LazyLock<moka::sync::Cache<u64, Arc<OnceCell<Option<Peaks>>>>> =
     LazyLock::new(|| {
         moka::sync::Cache::builder()
@@ -48,9 +50,9 @@ static PEAKS: LazyLock<moka::sync::Cache<u64, Arc<OnceCell<Option<Peaks>>>>> =
             .build()
     });
 
-/// En çok oynanan 10 oyunun mesaj gövdesi.
+/// Message body of the 10 most played games.
 pub async fn top_message(client: &reqwest::Client) -> Result<Value, String> {
-    // `data_request` olmadan yanıtta oyun adı gelmez.
+    // Without `data_request` the response has no game names.
     let input = json!({
         "context": { "language": LANGUAGE, "country_code": COUNTRY },
         "data_request": { "include_basic_info": true },
@@ -62,7 +64,7 @@ pub async fn top_message(client: &reqwest::Client) -> Result<Value, String> {
     let body: Value = super::get_json(client, &url).await?;
     let games = read_top(&body);
     if games.is_empty() {
-        return Err("Steam sıralaması boş".into());
+        return Err("Steam ranking is empty".into());
     }
     Ok(top_card(
         &games,
@@ -70,7 +72,7 @@ pub async fn top_message(client: &reqwest::Client) -> Result<Value, String> {
     ))
 }
 
-/// Tek oyunun oyuncu sayılarının mesaj gövdesi.
+/// Message body of a single game's player counts.
 pub async fn game_message(client: &reqwest::Client, appid: u64) -> Result<Value, String> {
     let (item, now, peaks) = tokio::join!(
         store_item(client, appid),
@@ -79,9 +81,9 @@ pub async fn game_message(client: &reqwest::Client, appid: u64) -> Result<Value,
     );
     let peaks = peaks.map(|peaks| with_live_players(peaks, now.unwrap_or(0)));
     let item = item?;
-    let name = item["name"].as_str().ok_or("Steam oyunu bulunamadı")?;
+    let name = item["name"].as_str().ok_or("Steam game not found")?;
     if now.is_none() && peaks.is_none() {
-        return Err(format!("oyuncu sayısı yok ({appid})"));
+        return Err(format!("no player count ({appid})"));
     }
     Ok(game_card(
         appid,
@@ -111,8 +113,8 @@ fn read_top(body: &Value) -> Vec<Ranked> {
 async fn peaks(client: &reqwest::Client, appid: u64) -> Option<Peaks> {
     let cell = PEAKS.get_with(appid, Arc::default);
     let client = client.clone();
-    // Ayrı görev: bekleme bitince istek yarıda kesilmez (bkz. [`HISTORY_TIMEOUT`]), sonucu
-    // sonraki komut kullanır.
+    // A separate task: the request is not cut off when the wait ends (see [`HISTORY_TIMEOUT`]) and
+    // the next command uses its result.
     let request = tokio::spawn(async move {
         cell.get_or_init(|| request_peaks(&client, appid))
             .await
@@ -125,12 +127,12 @@ async fn request_peaks(client: &reqwest::Client, appid: u64) -> Option<Peaks> {
     let url = format!("{}https://steamdb.info/app/{appid}/charts/", super::DATACAT);
     super::get_text_with_timeout(client, &url, HISTORY_TIMEOUT, &[("x-render", "off")])
         .await
-        .inspect_err(|err| tracing::debug!("SteamDB zirveleri alınamadı ({appid}): {err}"))
+        .inspect_err(|err| tracing::debug!("SteamDB peaks could not be fetched ({appid}): {err}"))
         .ok()
         .and_then(|page| read_peaks(&page))
 }
 
-/// Önbellekteki zirve anlık sayının gerisinde kaldıysa zirve anlık sayıdır.
+/// If the cached peak is below the current count, the current count is the peak.
 fn with_live_players(mut peaks: Peaks, now: u64) -> Peaks {
     peaks.day = peaks.day.max(now);
     if now > peaks.all_time {
@@ -140,8 +142,8 @@ fn with_live_players(mut peaks: Peaks, now: u64) -> Peaks {
     peaks
 }
 
-/// "players right now" maddesini izleyen iki madde. Sayfada aşağıda Twitch izleyicilerinin de aynı
-/// adlı zirveleri vardır; bu yüzden sıra şarttır.
+/// The two items after "players right now". Further down the page has peaks with the same names for
+/// Twitch viewers, so the order matters.
 fn read_peaks(page: &str) -> Option<Peaks> {
     let mut lines = page
         .lines()
@@ -273,7 +275,7 @@ fn message(children: Vec<Value>) -> Value {
 mod tests {
     use super::*;
 
-    /// Gerçek SteamDB `/app/1145360/charts/` vekil çıktısından kısaltılmış örnek.
+    /// Sample shortened from the proxy output of the real SteamDB page `/app/1145360/charts/`.
     const PAGE: &str = "* **3,572** players right now\n* **6,094** 24-hour peak\n* **54,240** all-time peak 12 May 2024\n\n### Twitch\n\n* **86** 24-hour peak\n* **124,975** all-time peak";
 
     #[test]

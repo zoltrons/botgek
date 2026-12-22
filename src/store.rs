@@ -1,19 +1,15 @@
-//! Kalıcı kayıt deposu (SQLite).
+//! Persistent record store (SQLite).
 //!
-//! Bot, dönüştürdüğü her kart için **hangi mesajı hangi kullanıcının paylaştığını** saklar.
-//! Bu kayıt iki yerde kullanılır:
+//! For every converted card the bot stores **which user shared which message**. Used for:
 //!
-//! - 🗑️ **Apps → Sil izni:** kartı paylaşan kullanıcı (taklit webhook'unda mesajın
-//!   yazarı bot/kullanıcı olmadığı için) bu kayıtla bulunur.
-//! - 🛡️ **AI koruması:** kartlara verilen yanıtlarda AI sohbeti tetiklenmez.
+//! - **Apps → Sil permission:** finds the user who shared a card (with the impersonation webhook
+//!   the message author is neither the bot nor the user).
+//! - **AI guard:** replies to cards do not trigger the AI chat.
 //!
-//! Kayıtlar **dosyada** tutulur; bot yeniden başladığında, çöktüğünde veya güncellendiğinde
-//! hiçbir kayıt kaybolmaz (eskiden bu bilgi bellekteki bir `HashMap` içindeydi ve yeniden
-//! başlatmada siliniyordu).
-//!
-//! Dosya yolu `BOTGEK_DB_PATH` ortam değişkeniyle verilir; tanımlı değilse çalışma
-//! dizinindeki `botgek.db` kullanılır (Docker: `BOTGEK_DB_PATH=/app/data/botgek.db` — kalıcı `botgek-data` volume'u).
-//! Testler bellek içi veritabanında (`:memory:`) çalışır, gerçek dosyaya dokunmaz.
+//! Records are kept in a **file** and survive restarts, crashes and updates. `BOTGEK_DB_PATH` sets
+//! the path; the default is `botgek.db` in the working directory (Docker:
+//! `BOTGEK_DB_PATH=/app/data/botgek.db` on the persistent `botgek-data` volume). Tests use an
+//! in-memory database (`:memory:`).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,31 +19,31 @@ use serenity::all::{ChannelId, GuildId, MessageId, UserId};
 use std::sync::LazyLock;
 use tracing::{error, info, warn};
 
-/// Kayıt dosyasının varsayılan adı (çalışma dizinine göre).
+/// Default name of the database file (relative to the working directory).
 pub const DEFAULT_DB_FILE: &str = "botgek.db";
-/// Bu sayıdan fazla kayıt birikirse **en eski** kayıtlar budanır: mesaj kimlikleri zaman
-/// sıralı Snowflake olduğu için en büyük kimlikler en yeni kartlardır. Böylece dosya
-/// sınırsız büyümez, ama pratikte hiçbir kayıt unutulmaz.
+/// Beyond this number the **oldest** records are pruned: message ids are time-ordered snowflakes,
+/// so the largest ids are the newest cards. The file stays bounded while in practice nothing is
+/// forgotten.
 pub const MAX_RECORDS: i64 = 200_000;
-/// Budama kontrolü her bu kadar kayıtta bir yapılır (her yazmada sorgu çalıştırmamak için).
+/// Pruning is checked once per this many writes, not on every write.
 const PRUNE_EVERY: u64 = 512;
-/// Teşhis sorgusunun (MCP `db_query`) en uzun süresi. Sorgu kart yazımlarıyla aynı tek bağlantıyı
-/// tutar; süre sınırı olmadan sonsuz bir `WITH RECURSIVE` sorgusu kayıtları süresiz kilitlerdi.
+/// Maximum duration of a diagnostic query (MCP `db_query`). It holds the same single connection as
+/// card writes; without a limit an endless `WITH RECURSIVE` query would lock the records forever.
 const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Tek paylaşılan veritabanı bağlantısı.
+/// The single shared database connection.
 ///
-/// Açılış **hata döndürebilir** ve bu hata `LazyLock` içinde panikletilmez: bir panik, startup
-/// tanılamasını (ve `exit(1)`'i) atlardı. Hata saklanır; [`init`] onu startup'a **aynen** iletir, kayıt
-/// gerektiren akışlar ise paniklemeden çalışmaya devam eder.
+/// Opening it **may fail**, and that error does not panic inside the `LazyLock`: a panic would skip
+/// the startup diagnostics (and `exit(1)`). The error is stored; [`init`] passes it to startup
+/// unchanged, and flows that need records keep working without a panic.
 static DB: LazyLock<Result<Db, String>> = LazyLock::new(|| {
     Db::open(&default_path()).inspect_err(|err| {
-        error!("Kalıcı kayıt veritabanı açılamadı: {err}");
+        error!("Record database could not be opened: {err}");
     })
 });
-/// Paylaşım sayacında tutulan en fazla X hesabı.
+/// Maximum X accounts kept in the share counter.
 const AVATAR_SHARE_ROWS: i64 = 10_000;
-/// Son budamadan bu yana yapılan yazma sayısı.
+/// Writes since the last pruning.
 static WRITES: AtomicU64 = AtomicU64::new(0);
 static DB_SLOT: LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
@@ -72,16 +68,15 @@ pub async fn blocking<T: Send + Default + 'static>(job: impl FnOnce() -> T + Sen
     }
 }
 
-/// Açılabilmiş veritabanı; açılış başarısızsa `None` (hata ilk erişimde bir kez log'lanır).
+/// The opened database; `None` if opening failed (logged once, on first access).
 fn database() -> Option<&'static Db> {
     DB.as_ref().ok()
 }
 
-/// Salt okunur teşhis sorgusunun sonucu (MCP `db_query` aracı).
+/// Result of a read-only diagnostic query (the MCP `db_query` tool).
 ///
-/// Sütun adları korunur; değerler JSON'a çevrilir. BLOB'lar içerik sızdırmamak için
-/// yalnızca boyutlarıyla temsil edilir. `truncated`, `limit` nedeniyle satır atlandığını
-/// söyler (sorgu yine de salt okunurdur, veri değişmez).
+/// Column names are kept and values become JSON. BLOBs are represented by size only, so no content
+/// leaks. `truncated` tells that rows were left out because of `limit`.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct QueryResult {
     pub columns: Vec<String>,
@@ -90,11 +85,11 @@ pub struct QueryResult {
     pub truncated: bool,
 }
 
-/// Kayıt veritabanında **salt okunur** bir sorgu çalıştırır.
+/// Runs a **read-only** query on the record database.
 ///
-/// Yalnızca tek bir `SELECT`/`WITH` ifadesi kabul edilir; `rusqlite` ifadenin
-/// salt okunur olduğunu ayrıca doğrular (`Statement::readonly`). Yazma denemeleri
-/// `InvalidQuery` ile reddedilir. Sonuç satırı `limit` ile sınırlıdır (en fazla 200).
+/// Only a single `SELECT`/`WITH` statement is accepted; `rusqlite` also verifies that it is
+/// read-only (`Statement::readonly`). Write attempts fail with `InvalidQuery`. The result has at
+/// most `limit` rows (max 200).
 pub fn query_readonly(sql: &str, limit: usize) -> Result<QueryResult, String> {
     let trimmed = sql.trim();
     let without_trailing = trimmed.trim_end_matches(';').trim();
@@ -102,23 +97,24 @@ pub fn query_readonly(sql: &str, limit: usize) -> Result<QueryResult, String> {
     if without_trailing.is_empty()
         || !(lowered.starts_with("select") || lowered.starts_with("with"))
     {
-        return Err("yalnızca tek bir SELECT/WITH sorgusu kabul edilir".to_string());
+        return Err("only a single SELECT/WITH query is accepted".to_string());
     }
     if without_trailing.contains(';') {
         return Err(
-            "tek sorgu gönderin: noktalı virgülle ayrılmış ikinci ifade reddedildi".to_string(),
+            "send a single query: a second statement after a semicolon was rejected".to_string(),
         );
     }
 
-    let db = database().ok_or_else(|| "kayıt veritabanı açık değil".to_string())?;
+    let db = database().ok_or_else(|| "the record database is not open".to_string())?;
     let limit = limit.clamp(1, 200);
     db.query_readonly(without_trailing, limit)
 }
 
-/// Veritabanı dosyalarının bayt cinsinden boyutları (`main`/`wal`/`shm`).
+/// Sizes of the database files in bytes (`main`/`wal`/`shm`).
 ///
-/// SQLite WAL modunda yeni satırlar önce `-wal` dosyasına gider; yalnızca ana dosyaya
-/// bakmak disk kullanımını olduğundan küçük gösterir. `None`: bellek içi veya kapalı.
+/// In WAL mode new rows go to the `-wal` file first, so the main file alone understates disk usage.
+/// `None`:
+/// in-memory or closed.
 pub fn file_sizes() -> Option<serde_json::Value> {
     let path = database()?.path();
     if path == ":memory:" {
@@ -136,7 +132,7 @@ pub fn file_sizes() -> Option<serde_json::Value> {
     }))
 }
 
-/// Veritabanı dosyasının bayt cinsinden boyutu (`:memory:` ise `None`).
+/// Size of the database file in bytes (`None` for `:memory:`).
 pub fn file_bytes() -> Option<u64> {
     let path = database()?.path();
     if path == ":memory:" {
@@ -145,13 +141,13 @@ pub fn file_bytes() -> Option<u64> {
     std::fs::metadata(path).ok().map(|metadata| metadata.len())
 }
 
-/// Salt okunur teşhis sorgusunu blocking worker'da çalıştırır (MCP `db_query`).
+/// Runs the read-only diagnostic query on a blocking worker (MCP `db_query`).
 ///
-/// Aynı veritabanı slotunu kullanır: teşhis sorgusu devam eden kart yazımını kilitlemez,
-/// ancak SQLite bağlantısına paralel erişmez.
+/// Uses the same database slot: it does not block a card write in progress, but never accesses the
+/// SQLite connection in parallel.
 pub async fn query_readonly_blocking(sql: String, limit: usize) -> Result<QueryResult, String> {
     let Ok(permit) = DB_SLOT.clone().acquire_owned().await else {
-        return Err("SQLite worker kullanılamıyor".to_string());
+        return Err("SQLite worker unavailable".to_string());
     };
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -164,12 +160,12 @@ pub async fn query_readonly_blocking(sql: String, limit: usize) -> Result<QueryR
     }
 }
 
-/// Kayıt veritabanı yolu (`:memory:` olabilir; açık değilse `None`).
+/// Path of the record database (may be `:memory:`; `None` if it is not open).
 pub fn path() -> Option<String> {
     database().map(|db| db.path().to_string())
 }
 
-/// Kayıtlı kart sayısı (veritabanı açık değilse `None`).
+/// Number of recorded cards (`None` if the database is not open).
 pub fn record_count() -> Option<i64> {
     database().map(Db::count)
 }
@@ -185,16 +181,16 @@ pub fn healthy() -> bool {
     })
 }
 
-/// Bir kaynak mesajdan üretilmiş kart (bkz. [`Db::card_for_source`]).
+/// Card made from a source message (see [`Db::card_for_source`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceCard {
     pub card_id: MessageId,
     pub channel_id: ChannelId,
-    /// Kartın üretildiği bağlantı; eski kayıtlarda boştur.
+    /// The link the card was made from; empty in old records.
     pub source_url: String,
 }
 
-/// Bir kanalın takip ettiği Letterboxd hesabı ve kanala gönderilen son günlük kaydı.
+/// A Letterboxd account followed by a channel and the last diary entry sent there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetterboxdFollow {
     pub channel_id: ChannelId,
@@ -202,30 +198,31 @@ pub struct LetterboxdFollow {
     pub last_entry: u64,
 }
 
-/// Takip ekleme sonucu.
+/// Result of adding a follow.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub enum FollowOutcome {
     Added,
     Exists,
-    /// Sunucunun takip sınırı dolu.
+    /// The server's follow limit is reached.
     Full,
     #[default]
     Failed,
 }
 
-/// SQLite veritabanı sarmalayıcısı. Sorgular tek satır (birincil anahtar) üzerinde
-/// çalıştığı için çağrılar mikrosaniye düzeyindedir; bu yüzden API senkron tutulur.
+/// SQLite wrapper. Queries work on a single row (primary key) and take microseconds, so the API is
+/// synchronous.
 pub struct Db {
     connection: Mutex<Connection>,
     path: String,
 }
 
 impl Db {
-    /// Veritabanını açar, şemayı kurar ve performans pragmalarını uygular. Bellek içi yedeğe
-    /// düşmez: kalıcı olmayan kayıtla başlamak yerine hata döner.
+    /// Opens the database, creates the schema and applies the performance pragmas. No in-memory
+    /// fallback: an error is returned rather than starting without persistence.
     pub fn open(path: &str) -> Result<Self, String> {
-        let connection = Self::connect(path)
-            .map_err(|err| format!("kalıcı SQLite veritabanı açılamadı ({path}): {err}"))?;
+        let connection = Self::connect(path).map_err(|err| {
+            format!("persistent SQLite database could not be opened ({path}): {err}")
+        })?;
         Ok(Self {
             connection: Mutex::new(connection),
             path: path.to_string(),
@@ -234,11 +231,11 @@ impl Db {
 
     fn connect(path: &str) -> Result<Connection, rusqlite::Error> {
         let connection = Connection::open(path)?;
-        // WAL: okuma/yazma paralel çalışır ve ani kapanmada veri kaybolmaz.
+        // WAL: reads and writes run in parallel and a sudden shutdown loses no data.
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
-        // 8 MiB bellek sayfa önbelleği + bellekte geçici tablolar: periyodik okumalarda
-        // (Letterboxd takip akışı vb.) disk G/Ç ve cgroup CPU kısılmasını önler.
+        // 8 MiB page cache + temporary tables in memory: keeps periodic reads (Letterboxd follow
+        // feed etc.) from causing disk I/O and cgroup CPU throttling.
         connection.pragma_update(None, "cache_size", -8000)?;
         connection.pragma_update(None, "temp_store", "MEMORY")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -269,11 +266,11 @@ impl Db {
         Ok(connection)
     }
 
-    /// Eski şemaya kaynak mesaj sütunlarını ekler (kart → kaynak mesaj eşlemesi).
+    /// Adds the source message columns to an old schema (card → source message mapping).
     ///
-    /// `source_id` kullanıcının linki attığı mesajdır; düzenleme/silme olayları bu sütunla karta
-    /// ulaşır. `source_url` kartın üretildiği bağlantıdır, düzenlemede bağlantının değişip
-    /// değişmediğini anlamak için tutulur. Sütunlar yoksa eklenir; eski kayıtlar `NULL` kalır.
+    /// `source_id` is the message with the user's link; edit/delete events reach the card through
+    /// it. `source_url` is the link the card was made from, used to tell whether an edit changed
+    /// it. Old records stay `NULL`.
     fn migrate_source_columns(connection: &Connection) -> Result<(), rusqlite::Error> {
         let has_column = connection
             .prepare("SELECT 1 FROM pragma_table_info('cards') WHERE name = 'source_id'")?
@@ -290,19 +287,19 @@ impl Db {
         )
     }
 
-    /// Kayıt dosyasının yolu (`:memory:` ise bellek içi).
+    /// Path of the database file (`:memory:` for in-memory).
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// Kaynaksız kart kaydı yazar (yalnızca testler; üretim yolu bağlantıyı da yazar).
+    /// Writes a card record without a source (tests only; production also writes the link).
     #[cfg(test)]
     pub fn remember(&self, message_id: MessageId, channel_id: ChannelId, author_id: UserId) {
         self.remember_with_source(message_id, channel_id, author_id, None, None);
     }
 
-    /// Kart kaydını, varsa kaynak mesajı ve bağlantısıyla birlikte yazar. Verilmeyen kaynak
-    /// bilgisi korunur. Bağlantı kaynak mesajı olmadan da yazılır (Apps → Yenile onu okur).
+    /// Writes a card record with its source message and link, if any. Source data that is not given
+    /// is kept. A link is written even without a source message (Apps → Yenile reads it).
     pub fn remember_with_source(
         &self,
         message_id: MessageId,
@@ -336,11 +333,11 @@ impl Db {
         });
 
         if let Err(err) = result {
-            warn!("Kart kaydı yazılamadı ({}): {}", message_id, err);
+            warn!("Card record could not be written ({}): {}", message_id, err);
         }
     }
 
-    /// Kaynak mesajdan üretilmiş kartı bulur (kaynak düzenlendiğinde/silindiğinde kullanılır).
+    /// Finds the card made from a source message (used when the source is edited/deleted).
     pub fn card_for_source(&self, source_id: MessageId) -> Option<SourceCard> {
         let result = self.with_connection(crate::telemetry::DbOp::Contains, |connection| {
             connection
@@ -365,13 +362,16 @@ impl Db {
             }),
             Ok(None) => None,
             Err(err) => {
-                warn!("Kaynak mesajın kartı okunamadı ({}): {}", source_id, err);
+                warn!(
+                    "Card of the source message could not be read ({}): {}",
+                    source_id, err
+                );
                 None
             }
         }
     }
 
-    /// Kaydı siler (kart Discord'dan silindiğinde).
+    /// Deletes the record (when the card is deleted from Discord).
     pub fn forget(&self, message_id: MessageId) {
         let result = self.with_connection(crate::telemetry::DbOp::Forget, |connection| {
             connection
@@ -383,11 +383,12 @@ impl Db {
         });
 
         if let Err(err) = result {
-            warn!("Kart kaydı silinemedi ({}): {}", message_id, err);
+            warn!("Card record could not be deleted ({}): {}", message_id, err);
         }
     }
 
-    /// Kaydı yeni mesaj kimliğine taşır (kart yeniden gönderildiğinde; paylaşan ve kaynak korunur).
+    /// Moves the record to a new message id (when the card is sent again; sharer and source are
+    /// kept).
     pub fn move_card(&self, from: MessageId, to: MessageId) {
         let result = self.with_connection(crate::telemetry::DbOp::Remember, |connection| {
             connection
@@ -398,11 +399,14 @@ impl Db {
                 .map(|_| ())
         });
         if let Err(err) = result {
-            warn!("Kart kaydı taşınamadı ({} → {}): {}", from, to, err);
+            warn!(
+                "Card record could not be moved ({} → {}): {}",
+                from, to, err
+            );
         }
     }
 
-    /// Kartı paylaşan kullanıcı (kayıt yoksa `None`).
+    /// User who shared the card (`None` without a record).
     pub fn author(&self, message_id: MessageId) -> Option<UserId> {
         self.query_one(
             crate::telemetry::DbOp::Author,
@@ -413,7 +417,7 @@ impl Db {
         .map(UserId::new)
     }
 
-    /// Kartın üretildiği bağlantı (eski kayıtlarda ya da kayıt yoksa `None`).
+    /// The link the card was made from (`None` for old or missing records).
     pub fn source_url(&self, message_id: MessageId) -> Option<String> {
         self.with_connection(crate::telemetry::DbOp::Author, |connection| {
             connection
@@ -429,7 +433,7 @@ impl Db {
         .flatten()
     }
 
-    /// Bu mesaj için kayıt var mı? (kart tanıma)
+    /// Is there a record for this message? (card recognition)
     pub fn contains(&self, message_id: MessageId) -> bool {
         self.query_one(
             crate::telemetry::DbOp::Contains,
@@ -439,7 +443,7 @@ impl Db {
         .is_some()
     }
 
-    /// Toplam kayıt sayısı (log/teşhis).
+    /// Total number of records (log/diagnostics).
     pub fn count(&self) -> i64 {
         self.with_connection(crate::telemetry::DbOp::Count, |connection| {
             connection.query_row("SELECT COUNT(*) FROM cards", [], |row| row.get::<_, i64>(0))
@@ -447,11 +451,12 @@ impl Db {
         .unwrap_or(0)
     }
 
-    /// Salt okunur sorguyu çalıştırır; yazma ifadeleri `InvalidQuery` ile reddedilir.
+    /// Runs a read-only query; write statements are rejected with `InvalidQuery`.
     fn query_readonly(&self, sql: &str, limit: usize) -> Result<QueryResult, String> {
         self.with_connection(crate::telemetry::DbOp::Query, |connection| {
-            // Bekçi iş parçacığı süre dolunca çalışan ifadeyi keser (`SQLITE_INTERRUPT`). Sorgu
-            // bitmişse `interrupt` etkisizdir; bekçi bağlantı bırakılmadan önce birleştirilir.
+            // When time runs out the watchdog thread interrupts the running statement
+            // (`SQLITE_INTERRUPT`). After the query has ended `interrupt` has no effect; the
+            // watchdog is joined before the connection is released.
             let interrupt = connection.get_interrupt_handle();
             let (finished, done) = std::sync::mpsc::channel::<()>();
             let watchdog = std::thread::spawn(move || {
@@ -468,8 +473,8 @@ impl Db {
         })
     }
 
-    /// En yeni `keep` kaydı bırakır, daha eskilerini siler. Kayıt sayısı `keep`'ten azsa
-    /// hiçbir şey silinmez. Silinen kayıt sayısını döner.
+    /// Keeps the newest `keep` records and deletes older ones. Returns the number of deleted
+    /// records.
     pub fn prune(&self, keep: i64) -> usize {
         self.with_connection(crate::telemetry::DbOp::Prune, |connection| {
             let total: i64 = connection
@@ -505,14 +510,14 @@ impl Db {
         match result {
             Ok(value) => value,
             Err(err) => {
-                warn!("Kart kaydı okunamadı ({}): {}", message_id, err);
+                warn!("Card record could not be read ({}): {}", message_id, err);
                 None
             }
         }
     }
 
-    /// Kanala Letterboxd takibi ekler. `last_entry`: şu ana kadarki en yeni kayıt (eskiler
-    /// gönderilmez). Sunucudaki takip sayısı `limit`e ulaştıysa eklenmez.
+    /// Adds a Letterboxd follow to a channel. `last_entry`: the newest entry so far (older ones are
+    /// not sent). Not added if the server has reached `limit` follows.
     pub fn follow_letterboxd(
         &self,
         guild_id: GuildId,
@@ -548,12 +553,12 @@ impl Db {
             Ok(FollowOutcome::Added)
         });
         result.unwrap_or_else(|err| {
-            warn!("Letterboxd takibi yazılamadı ({channel_id}, {username}): {err}");
+            warn!("Letterboxd follow could not be written ({channel_id}, {username}): {err}");
             FollowOutcome::Failed
         })
     }
 
-    /// Takibi kaldırır; kayıt yoksa `false`.
+    /// Removes a follow; `false` if there is none.
     pub fn unfollow_letterboxd(&self, channel_id: ChannelId, username: &str) -> bool {
         self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
             connection.execute(
@@ -561,12 +566,14 @@ impl Db {
                 params![channel_id.get() as i64, username],
             )
         })
-        .inspect_err(|err| warn!("Letterboxd takibi silinemedi ({channel_id}, {username}): {err}"))
+        .inspect_err(|err| {
+            warn!("Letterboxd follow could not be deleted ({channel_id}, {username}): {err}");
+        })
         .is_ok_and(|removed| removed > 0)
     }
 
-    /// Tüm takipler (`channel_id` boşsa) ya da yalnızca bir kanalınkiler, kullanıcı adına göre.
-    /// Takipler; `guild_id` verilirse yalnızca o sunucununkiler (akış hepsini okur).
+    /// Follows, sorted by username; with `guild_id` only those of that server (the feed reads all
+    /// of them).
     pub fn letterboxd_follows(&self, guild_id: Option<GuildId>) -> Vec<LetterboxdFollow> {
         let guild = guild_id.map(|id| id.get() as i64);
         self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
@@ -585,12 +592,12 @@ impl Db {
                 .collect()
         })
         .unwrap_or_else(|err| {
-            warn!("Letterboxd takipleri okunamadı: {err}");
+            warn!("Letterboxd follows could not be read: {err}");
             Vec::new()
         })
     }
 
-    /// Sunucuda en az bir kanalın takip ettiği hesaplar, tekrarsız ve ada göre sıralı.
+    /// Accounts followed by at least one channel of the server, unique and sorted by name.
     pub fn letterboxd_guild_users(&self, guild_id: GuildId) -> Vec<String> {
         self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
             connection
@@ -602,13 +609,14 @@ impl Db {
                 .collect()
         })
         .unwrap_or_else(|err| {
-            warn!("Sunucunun Letterboxd hesapları okunamadı: {err}");
+            warn!("The server's Letterboxd accounts could not be read: {err}");
             Vec::new()
         })
     }
 
-    /// Kanala gönderilen son kaydı ilerletir (geri almaz; takip bu arada silindiyse etkisiz).
-    /// Yazılamadıysa `false`: çağıran kaydı bellekte tutmazsa aynı gönderi her turda yinelenir.
+    /// Advances the last entry sent to a channel (never backwards; no effect if the follow was
+    /// deleted meanwhile). `false` if the write failed: unless the caller remembers the entry, the
+    /// same post repeats every round.
     pub fn set_letterboxd_last_entry(
         &self,
         channel_id: ChannelId,
@@ -624,13 +632,15 @@ impl Db {
         });
         result
             .inspect_err(|err| {
-                warn!("Letterboxd son kaydı yazılamadı ({channel_id}, {username}): {err}");
+                warn!(
+                    "Last Letterboxd entry could not be written ({channel_id}, {username}): {err}"
+                );
             })
             .is_ok()
     }
 
-    /// X hesabının bir kart paylaşımını sayar ve güncel avatar emojisinin adını yazar (avatar
-    /// değişince eski emoji korumadan çıkar, sırası gelince silinir).
+    /// Counts a card share of an X account and stores the name of its current avatar emoji (when
+    /// the avatar changes the old emoji loses its protection and is eventually deleted).
     pub fn record_avatar_share(&self, handle: &str, emoji: &str, now: i64) {
         let result = self.with_connection(crate::telemetry::DbOp::Avatar, |connection| {
             connection.execute(
@@ -641,12 +651,12 @@ impl Db {
             )
         });
         if let Err(err) = result {
-            warn!("Avatar paylaşımı yazılamadı ({handle}): {err}");
+            warn!("Avatar share could not be written ({handle}): {err}");
         }
     }
 
-    /// En çok paylaşılan `top` hesabın avatar emojileri: bunlar silinmez. Sayaç tablosu da
-    /// [`AVATAR_SHARE_ROWS`] hesapla sınırlanır (en az paylaşılanlar atılır).
+    /// Avatar emojis of the `top` most shared accounts: these are not deleted. The counter table is
+    /// limited to [`AVATAR_SHARE_ROWS`] accounts (the least shared are dropped).
     pub fn pinned_avatar_emojis(&self, top: i64) -> Vec<String> {
         self.with_connection(crate::telemetry::DbOp::Avatar, |connection| {
             connection.execute(
@@ -663,20 +673,20 @@ impl Db {
                 .collect()
         })
         .unwrap_or_else(|err| {
-            warn!("Kalıcı avatarlar okunamadı: {err}");
+            warn!("Permanent avatars could not be read: {err}");
             Vec::new()
         })
     }
 
-    /// Kilitli bağlantı üzerinde tek bir sorgu çalıştırır.
+    /// Runs a single query on the locked connection.
     fn with_connection<T>(
         &self,
         op: crate::telemetry::DbOp,
         query: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
     ) -> Result<T, String> {
         let started = std::time::Instant::now();
-        // Zehirlenmiş kilit kurtarılır: SQLite bağlantısı bir sorgunun ortasında panik olsa
-        // bile tutarlıdır; aksi hâlde tek bir panik depoyu yeniden başlatmaya dek kapatırdı.
+        // A poisoned lock is recovered: the SQLite connection is consistent even after a panic
+        // mid-query; otherwise a single panic would disable the store until a restart.
         let connection = self
             .connection
             .lock()
@@ -687,7 +697,7 @@ impl Db {
     }
 }
 
-/// Hazırlanan ifadenin salt okunur olduğunu doğrular ve en fazla `limit` satırı JSON'a çevirir.
+/// Checks that the prepared statement is read-only and turns at most `limit` rows into JSON.
 fn run_readonly(
     connection: &Connection,
     sql: &str,
@@ -724,8 +734,8 @@ fn run_readonly(
     })
 }
 
-/// Kart kaydı (mesaj → paylaşan kullanıcı) yazar. Her yazmada hafif bir sayaç artar;
-/// sayaç eşiğe gelince en eski kayıtlar budanır.
+/// Writes a card record (message → sharing user). A light counter triggers pruning of the oldest
+/// records.
 pub fn remember_card(
     message_id: MessageId,
     channel_id: ChannelId,
@@ -739,7 +749,7 @@ pub fn remember_card(
     count_write(db);
 }
 
-/// Yazma sayacını artırır; [`PRUNE_EVERY`] yazmada bir en eski kayıtları budar.
+/// Increments the write counter; prunes the oldest records once per [`PRUNE_EVERY`] writes.
 fn count_write(db: &Db) {
     if WRITES.fetch_add(1, Ordering::Relaxed) + 1 >= PRUNE_EVERY {
         WRITES.store(0, Ordering::Relaxed);
@@ -747,7 +757,7 @@ fn count_write(db: &Db) {
     }
 }
 
-/// Kartı, üretildiği kaynak mesajla birlikte kaydeder (düzenleme/silme takibi için).
+/// Records a card with its source message (to follow edits/deletions).
 pub fn remember_card_for_source(
     message_id: MessageId,
     channel_id: ChannelId,
@@ -768,19 +778,19 @@ pub fn remember_card_for_source(
     count_write(db);
 }
 
-/// Bu kaynak mesajdan üretilmiş kart (yoksa `None`).
+/// The card made from this source message (`None` without one).
 pub fn card_for_source(source_id: MessageId) -> Option<SourceCard> {
     database().and_then(|db| db.card_for_source(source_id))
 }
 
-/// Kaydı siler (mesaj Discord'dan silindiğinde).
+/// Deletes the record (when the message is deleted from Discord).
 pub fn forget_card(message_id: MessageId) {
     if let Some(db) = database() {
         db.forget(message_id);
     }
 }
 
-/// Kart kaydını yeni mesaj kimliğine taşır.
+/// Moves the card record to a new message id.
 pub fn move_card(from: MessageId, to: MessageId) {
     if let Some(db) = database() {
         db.move_card(from, to);
@@ -815,7 +825,7 @@ pub fn set_letterboxd_last_entry(channel_id: ChannelId, username: &str, entry: u
     database().is_some_and(|db| db.set_letterboxd_last_entry(channel_id, username, entry))
 }
 
-/// Kartı paylaşan kullanıcı.
+/// User who shared the card.
 pub fn card_author(message_id: MessageId) -> Option<UserId> {
     database().and_then(|db| db.author(message_id))
 }
@@ -830,33 +840,33 @@ pub fn pinned_avatar_emojis(top: i64) -> Vec<String> {
     database().map_or_else(Vec::new, |db| db.pinned_avatar_emojis(top))
 }
 
-/// Kartın üretildiği bağlantı.
+/// The link the card was made from.
 pub fn card_source_url(message_id: MessageId) -> Option<String> {
     database().and_then(|db| db.source_url(message_id))
 }
 
-/// Bu mesaj için kayıt var mı?
+/// Is there a record for this message?
 pub fn is_card(message_id: MessageId) -> bool {
     database().is_some_and(|db| db.contains(message_id))
 }
 
-/// Kayıt veritabanını hazırlar (şema + budama) ve özet bilgiyi log'lar.
+/// Prepares the record database (schema + pruning) and logs a summary.
 ///
-/// Açılış başarısızsa **hata döner**; çağıran startup'ı durdurmalıdır (panik/abort yoktur).
+/// **Returns an error** if opening failed; the caller must stop the startup (no panic/abort).
 pub fn init() -> Result<(), String> {
     init_with(DB.as_ref())
 }
 
-/// [`init`]'in karar çekirdeği: saf ve test edilebilir (açılış hatası startup'a aynen iletilir).
+/// Decision core of [`init`]: pure and testable (the open error reaches startup unchanged).
 fn init_with(database: Result<&Db, &String>) -> Result<(), String> {
     let db = database.map_err(Clone::clone)?;
     if db.path() == ":memory:" && !cfg!(test) {
         return Err(
-            "kalıcı SQLite açılamadı; ephemeral bellek deposuyla başlatma reddedildi".to_string(),
+            "persistent SQLite could not be opened; refusing to start with an ephemeral in-memory store".to_string(),
         );
     }
     info!(
-        "Kayıt veritabanı hazır: {} ({} kart kaydı)",
+        "Record database ready: {} ({} card records)",
         db.path(),
         db.count()
     );
@@ -864,19 +874,19 @@ fn init_with(database: Result<&Db, &String>) -> Result<(), String> {
     Ok(())
 }
 
-/// En eski kayıtları budar (kayıt sayısı sınırı aşılmadıysa hiçbir şey silinmez).
+/// Prunes the oldest records (deletes nothing below the limit).
 fn prune_db(db: &Db) {
     let removed = db.prune(MAX_RECORDS);
     if removed > 0 {
         info!(
-            "Kayıt veritabanı budandı: {} eski kart kaydı silindi",
+            "Record database pruned: {} old card records deleted",
             removed
         );
     }
 }
 
-/// Veritabanı yolu: `BOTGEK_DB_PATH` → çalışma dizinindeki `botgek.db`.
-/// Testler bellek içi veritabanı kullanır (gerçek dosya kirlenmez, kayıt testler arası sızmaz).
+/// Database path: `BOTGEK_DB_PATH` → `botgek.db` in the working directory. Tests use an in-memory
+/// database, so nothing leaks into the real file or between tests.
 fn default_path() -> String {
     if cfg!(test) {
         return ":memory:".to_string();
@@ -889,8 +899,8 @@ fn default_path() -> String {
         .unwrap_or_else(|| DEFAULT_DB_FILE.to_string())
 }
 
-/// SQLite değerini JSON'a çevirir. BLOB içeriği bilinçli olarak yalnızca boyutla temsil
-/// edilir: teşhis sorguları ikili veri dökmemeli.
+/// Turns an SQLite value into JSON. BLOB content is represented by size only on purpose: diagnostic
+/// queries must not dump binary data.
 fn value_to_json(value: rusqlite::types::ValueRef<'_>) -> serde_json::Value {
     use rusqlite::types::ValueRef;
     match value {
@@ -909,11 +919,11 @@ fn now_unix() -> i64 {
     i64::try_from(crate::utils::unix_secs()).unwrap_or(i64::MAX)
 }
 
-/// Geçici test dosyası yolu (testler bitince `cleanup` ile silinir).
+/// Path of a temporary test file (removed with `cleanup` afterwards).
 #[cfg(test)]
 fn test_db_path(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("botgek-store-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("geçici dizin");
+    std::fs::create_dir_all(&dir).expect("temporary directory");
     dir.join(format!("{name}.db"))
 }
 
@@ -939,18 +949,19 @@ mod tests {
     fn most_shared_accounts_keep_their_current_avatar_emoji() {
         let db = open_test(":memory:");
         for _ in 0..3 {
-            db.record_avatar_share("sik", "xav_1", 10);
+            db.record_avatar_share("frequent", "xav_1", 10);
         }
-        db.record_avatar_share("seyrek", "xav_2", 20);
+        db.record_avatar_share("rare", "xav_2", 20);
         db.record_avatar_share("orta", "xav_3", 30);
         db.record_avatar_share("orta", "xav_3", 30);
         assert_eq!(db.pinned_avatar_emojis(2), ["xav_1", "xav_3"]);
-        // Avatar değişti: yeni emoji korunur, eskisi korumadan çıkar; sayaç sürer.
-        db.record_avatar_share("sik", "xav_9", 40);
+        // The avatar changed: the new emoji is protected, the old one no longer; the counter goes
+        // on.
+        db.record_avatar_share("frequent", "xav_9", 40);
         assert_eq!(db.pinned_avatar_emojis(1), ["xav_9"]);
     }
 
-    /// Sonsuz sorgu kesilir ve bağlantı sonraki işler için kullanılabilir kalır.
+    /// An endless query is interrupted and the connection stays usable.
     #[test]
     fn runaway_diagnostic_query_is_interrupted() {
         let db = open_test(":memory:");
@@ -964,7 +975,7 @@ mod tests {
         assert!(started.elapsed() < QUERY_TIMEOUT * 3);
         let ok = db
             .query_readonly("SELECT 1", 10)
-            .expect("bağlantı kullanılabilir");
+            .expect("the connection must be usable");
         assert_eq!(ok.rows, vec![vec![serde_json::json!(1)]]);
     }
 
@@ -987,7 +998,7 @@ mod tests {
         );
 
         assert!(db.set_letterboxd_last_entry(channel, "ana", 7));
-        assert!(db.set_letterboxd_last_entry(channel, "ana", 6)); // geri gitmez
+        assert!(db.set_letterboxd_last_entry(channel, "ana", 6)); // never goes back
         let follows = db.letterboxd_follows(Some(guild));
         assert_eq!(follows.len(), 2);
         let first = follows.iter().find(|f| f.channel_id == channel).unwrap();
@@ -1005,7 +1016,7 @@ mod tests {
         .unwrap();
         assert!(
             !db.set_letterboxd_last_entry(ChannelId::new(11), "ana", 8),
-            "yazılamayan kayıt bildirilmeli"
+            "a failed write must be reported"
         );
         assert_eq!(db.letterboxd_follows(Some(guild)).len(), 1);
     }
@@ -1026,7 +1037,7 @@ mod tests {
         assert_eq!(db.author(MessageId::new(2)), Some(UserId::new(42)));
         let card = db
             .card_for_source(MessageId::new(7))
-            .expect("kaynak korunmalı");
+            .expect("the source must be kept");
         assert_eq!(card.card_id, MessageId::new(2));
         assert_eq!(card.source_url, "https://x.com/u/status/1");
         assert_eq!(
@@ -1034,7 +1045,7 @@ mod tests {
             Some("https://x.com/u/status/1")
         );
 
-        // Kaynak mesajı olmayan kart da bağlantısını taşır; eski kayıtta bağlantı yoktur.
+        // A card without a source message carries its link too; an old record has none.
         db.remember_with_source(
             MessageId::new(3),
             ChannelId::new(9),
@@ -1063,7 +1074,7 @@ mod tests {
             assert_eq!(db.count(), 1);
         }
 
-        // Bot yeniden başlatıldı: yeni bağlantı aynı kaydı görmeli.
+        // The bot restarted: a new connection must see the same record.
         let reopened = open_test(&path_str);
         assert_eq!(
             reopened.author(MessageId::new(1_000)),
@@ -1076,7 +1087,8 @@ mod tests {
         cleanup(&path);
     }
 
-    /// Orijinal silinemeyince kaynaksız yazılmış karta kaynak sonradan bağlanır.
+    /// When the original could not be deleted, the source is attached later to a card written
+    /// without one.
     #[test]
     fn source_can_be_attached_to_an_existing_card() {
         let db = open_test(":memory:");
@@ -1098,7 +1110,7 @@ mod tests {
         );
         let card = db
             .card_for_source(MessageId::new(10))
-            .expect("kart bulunmalı");
+            .expect("the card must be found");
         assert_eq!(
             (card.card_id, card.source_url.as_str()),
             (MessageId::new(20), url)
@@ -1116,12 +1128,12 @@ mod tests {
             Some(MessageId::new(10)),
             Some("https://x.com/u/status/1"),
         );
-        // Kaynaksız yeniden yazım var olan eşlemeyi silmemeli.
+        // Writing again without a source must not delete an existing mapping.
         db.remember(MessageId::new(20), ChannelId::new(1), UserId::new(2));
 
         let card = db
             .card_for_source(MessageId::new(10))
-            .expect("kart bulunmalı");
+            .expect("the card must be found");
         assert_eq!(card.card_id, MessageId::new(20));
         assert_eq!(card.source_url, "https://x.com/u/status/1");
         assert_eq!(db.card_for_source(MessageId::new(11)), None);
@@ -1135,7 +1147,7 @@ mod tests {
         let path = test_db_path("migrate_source");
         cleanup(&path);
         {
-            let connection = Connection::open(&path).expect("eski veritabanı");
+            let connection = Connection::open(&path).expect("old database");
             connection
                 .execute_batch(
                     "CREATE TABLE cards (
@@ -1146,10 +1158,13 @@ mod tests {
                      );
                      INSERT INTO cards VALUES (5, 1, 2, 0);",
                 )
-                .expect("eski şema");
+                .expect("old schema");
         }
         let db = open_test(&path.display().to_string());
-        assert!(db.contains(MessageId::new(5)), "eski kayıt korunmalı");
+        assert!(
+            db.contains(MessageId::new(5)),
+            "the old record must be kept"
+        );
         db.remember_with_source(
             MessageId::new(6),
             ChannelId::new(1),
@@ -1187,14 +1202,14 @@ mod tests {
         for id in 1..=5u64 {
             db.remember(MessageId::new(id), ChannelId::new(1), UserId::new(7));
         }
-        assert_eq!(db.prune(3), 2, "en eski iki kayıt silinmeli");
+        assert_eq!(db.prune(3), 2, "the two oldest records must be deleted");
 
         assert!(!db.contains(MessageId::new(1)));
         assert!(!db.contains(MessageId::new(2)));
         for id in 3..=5u64 {
-            assert!(db.contains(MessageId::new(id)), "{id} kalmalı");
+            assert!(db.contains(MessageId::new(id)), "{id} must stay");
         }
-        // Sınırdan az kayıt varsa hiçbir şey silinmez.
+        // Below the limit nothing is deleted.
         assert_eq!(db.prune(10), 0);
 
         cleanup(&path);
@@ -1210,10 +1225,11 @@ mod tests {
 
     #[test]
     fn startup_returns_open_failures_instead_of_aborting() {
-        // Açılış hatası `init` tarafından startup'a **aynen**
-        // iletmek zorundadır (panik/abort startup tanılamasını gizlerdi).
+        // `init` must pass the open error to startup **unchanged** (a panic/abort would hide the
+        // diagnostics).
         let failure =
-            "kalıcı SQLite veritabanı açılamadı (/olmayan-dizin/x.db): unable to open".to_string();
+            "persistent SQLite database could not be opened (/no-such-dir/x.db): unable to open"
+                .to_string();
         assert_eq!(init_with(Err(&failure)), Err(failure));
     }
 
@@ -1233,7 +1249,7 @@ mod tests {
                 "SELECT message_id, author_id FROM cards ORDER BY message_id",
                 10,
             )
-            .expect("salt okunur sorgu çalışmalı");
+            .expect("a read-only query must work");
         assert_eq!(result.columns, vec!["message_id", "author_id"]);
         assert_eq!(result.returned, 1);
         assert!(!result.truncated);
@@ -1241,11 +1257,11 @@ mod tests {
 
         assert!(
             db.query_readonly("DELETE FROM cards", 10).is_err(),
-            "yazma ifadesi reddedilmeli"
+            "a write statement must be rejected"
         );
         assert!(
             db.query_readonly("SELECT 1; DROP TABLE cards", 10).is_err(),
-            "çok ifadeli girdi reddedilmeli"
+            "input with several statements must be rejected"
         );
     }
 
@@ -1257,7 +1273,7 @@ mod tests {
         }
         let result = db
             .query_readonly("SELECT message_id FROM cards ORDER BY message_id", 2)
-            .expect("sorgu çalışmalı");
+            .expect("the query must work");
         assert_eq!(result.returned, 2);
         assert!(result.truncated);
     }

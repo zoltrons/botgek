@@ -1,4 +1,5 @@
-//! Ayar şeması, kapsam çözümleme (genel ─► sunucu ─► üst kanal ─► kanal), doğrulama ve atomik yazma.
+//! Settings schema, scope resolution (global ─► server ─► parent channel ─► channel), validation
+//! and atomic writes.
 
 use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, GuildId, RoleId};
@@ -9,7 +10,7 @@ use tracing::{error, info, warn};
 
 use crate::converters::parser::Platform;
 
-/// Panelde açılıp kapatılabilen ve rol filtresi alan modüller.
+/// Modules that can be switched in the panel and take a role filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Module {
@@ -90,7 +91,7 @@ impl From<Platform> for Module {
     }
 }
 
-/// Modülün değeri yokken kullanılan değer.
+/// Value used when a module has none.
 pub trait ModuleDefault: Clone {
     fn module_default() -> Self;
 }
@@ -107,8 +108,8 @@ impl ModuleDefault for RoleFilterSettings {
     }
 }
 
-/// Her modül için bir değer; JSON'da `{"twitter": ..., "ai_chat": ...}`. Bilinmeyen anahtar
-/// (kaldırılmış modül) okunurken atlanır, eksik modül varsayılanını alır.
+/// One value per module; `{"twitter": ..., "ai_chat": ...}` in JSON. An unknown key (a removed
+/// module) is skipped when reading, a missing module gets its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     from = "BTreeMap<String, V>",
@@ -174,7 +175,7 @@ pub enum FilterMode {
 #[serde(default)]
 pub struct RoleFilterSettings {
     pub mode: FilterMode,
-    /// Discord rol kimlikleri (ondalık metin).
+    /// Discord role ids (decimal text).
     pub roles: Vec<String>,
 }
 
@@ -218,15 +219,16 @@ impl RoleFilterSettings {
     }
 }
 
-// ===================================== Emoji =====================================
+// Emoji
 
-/// Bir emoji alanının kuralları. `:ad:` gibi kimliksiz yazılan bilinen adlar botun kendi
-/// emojisine bağlanır; boş ya da geçersiz alan `unicode`'a düşer.
+/// Rules of an emoji field. Known names written without an id, like `:name:`, map to the bot's own
+/// emoji; an empty or invalid field falls back to `unicode`.
 struct EmojiSpec {
     custom: &'static str,
     unicode: &'static str,
     names: &'static [&'static str],
-    /// Discord'da silinen eski emojiler; kayıtlı ayarlarda kaldıysa yenisine taşınır.
+    /// Old emojis deleted from Discord; if still in saved settings they are moved to their
+    /// replacement.
     retired: &'static [&'static str],
 }
 
@@ -294,8 +296,8 @@ const QUOTE: EmojiSpec = EmojiSpec {
     ],
 };
 
-/// Components V2 kartında kullanılan özel emoji seti. Boş alan Unicode'a düşer; böylece
-/// emojinin bulunmadığı sunucularda kart bozulmaz.
+/// Custom emoji set of the Components V2 card. An empty field falls back to Unicode, so cards do
+/// not break in servers without the emoji.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct EmojiSettings {
@@ -330,8 +332,8 @@ impl Default for EmojiSettings {
 }
 
 impl EmojiSettings {
-    /// Kaydedilecek hâl: boş alan korunur (Unicode isteği), bilinen ad botun emojisine çevrilir,
-    /// tanınmayan girdi boşaltılır.
+    /// Form to be saved: an empty field stays (Unicode requested), a known name becomes the bot's
+    /// emoji, unknown input is cleared.
     pub fn sanitize(&mut self) {
         for (value, spec) in [
             (&mut self.verified, &VERIFIED),
@@ -373,7 +375,7 @@ impl EmojiSettings {
         resolve_emoji(&self.quote, &QUOTE, QUOTE.unicode)
     }
 
-    /// Platform göstergeleri: emoji yoksa `None` (yerine platform adı yazılır).
+    /// Platform marks: `None` without an emoji (the platform name is shown instead).
     pub fn twitter(&self) -> Option<&str> {
         Some(resolve_emoji(&self.twitter, &TWITTER, "")).filter(|emoji| !emoji.is_empty())
     }
@@ -387,8 +389,8 @@ impl EmojiSettings {
     }
 }
 
-/// Kayıtlı değeri mesajda kullanılabilir hâle getirir: geçerli emoji olduğu gibi, bilinen
-/// kimliksiz ad ve emekli emoji botun emojisi, gerisi `fallback`.
+/// Makes a saved value usable in a message: a valid emoji as is, a known name without an id or a
+/// retired emoji as the bot's emoji, anything else as `fallback`.
 fn resolve_emoji<'a>(value: &'a str, spec: &EmojiSpec, fallback: &'a str) -> &'a str {
     let trimmed = value.trim();
     let known_name = emoji_name(trimmed).is_some_and(|name| {
@@ -407,7 +409,7 @@ fn resolve_emoji<'a>(value: &'a str, spec: &EmojiSpec, fallback: &'a str) -> &'a
     }
 }
 
-/// `:ad:` biçiminden (veya düz `ad` girdisinden) emoji adı.
+/// Emoji name from `:name:` (or plain `name` input).
 fn emoji_name(value: &str) -> Option<&str> {
     let name = value
         .strip_prefix(':')
@@ -419,7 +421,8 @@ fn emoji_name(value: &str) -> Option<&str> {
     .then_some(name)
 }
 
-/// `<:ad:id>` / `<a:ad:id>` ya da kısa Unicode emoji; Markdown'ı bozan karakterler reddedilir.
+/// `<:name:id>` / `<a:name:id>` or a short Unicode emoji; characters that break Markdown are
+/// rejected.
 fn valid_emoji(value: &str) -> bool {
     if let Some(body) = value
         .strip_prefix("<:")
@@ -440,9 +443,9 @@ fn valid_emoji(value: &str) -> bool {
             .any(|c| "[\\]()`<>|*_~".contains(c) || c.is_control())
 }
 
-// ===================================== Motor =====================================
+// Engine
 
-/// Üst değer Discord'un en yüksek boost sınırıdır; asıl sınır sunucuya göre belirlenir.
+/// The maximum is Discord's highest boost limit; the actual limit depends on the server.
 pub const MAX_VIDEO_MB_RANGE: std::ops::RangeInclusive<u8> = 1..=100;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -453,7 +456,7 @@ pub enum SensitiveMode {
     AllowInNsfw,
 }
 
-/// Native kart motorunun davranış ayarları.
+/// Behavior settings of the native card engine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 #[allow(
@@ -461,28 +464,31 @@ pub enum SensitiveMode {
     reason = "independent panel toggles, serialized as-is"
 )]
 pub struct EngineSettings {
-    /// Başka botların paylaştığı linkler de dönüştürülsün mü? Açıkken de bot mesajları taklit
-    /// edilmez ve AI sohbetini tetiklemez.
+    /// Convert links shared by other bots too? Even then bot messages are never impersonated and do
+    /// not trigger the AI chat.
     pub respond_to_bots: bool,
-    /// Hassas içerik her zaman spoiler mı, NSFW kanalda açık mı (bkz. `render::VisibilityDecision`).
+    /// Is sensitive content always a spoiler or open in NSFW channels? (See
+    /// `render::VisibilityDecision`.)
     pub sensitive_mode: SensitiveMode,
     pub max_video_mb: u8,
     pub show_metrics: bool,
     pub show_timestamp: bool,
     pub show_community_note: bool,
     pub show_quote: bool,
-    /// X gönderilerini X'in kendi çevirisiyle hedef dile çevir.
+    /// Translate X posts into the target language with X's own translation.
     pub auto_translate: bool,
-    /// BCP-47 birincil dil kodu ya da bölgesel kod.
+    /// BCP-47 primary language code or regional code.
     pub translation_target: String,
-    /// Yalnızca `/dönüştür kaynak:vx`: X'in ana kaynağı vxTwitter olur. Ayarlara yazılmaz.
+    /// Only for `/dönüştür kaynak:vx`: makes vxTwitter the main X source. Not written to the
+    /// settings.
     #[serde(skip)]
     pub x_alternative_source: bool,
-    /// Kartı paylaşanın adı ve avatarıyla webhook üzerinden gönder ("taklit").
+    /// Send the card through a webhook with the sharer's name and avatar ("impersonation").
     pub impersonate_user: bool,
-    /// Webhook mesajı yanıt olamaz: yanıt olarak atılan link bot adına gider.
+    /// A webhook message cannot be a reply: a link posted as a reply is sent as the bot.
     pub impersonate_skip_replies: bool,
-    /// Kart gönderilince özgün mesajı sil. `DELETE_ORIGINAL=false` bot genelinde üst anahtardır.
+    /// Delete the original message once the card is sent. `DELETE_ORIGINAL=false` is the bot-wide
+    /// master switch.
     pub delete_original: bool,
     pub emojis: EmojiSettings,
 }
@@ -509,7 +515,7 @@ impl Default for EngineSettings {
 }
 
 impl EngineSettings {
-    /// Panel girdilerini güvenli sınırlara çeker.
+    /// Clamps panel input to safe limits.
     pub fn sanitize(&mut self) {
         self.max_video_mb = self
             .max_video_mb
@@ -542,7 +548,7 @@ impl Default for AiSettings {
 }
 
 impl AiSettings {
-    /// Model 128, sistem istemi 4000 karakter (panel sayacıyla aynı birim).
+    /// Model 128, system prompt 4000 characters (same unit as the panel's counter).
     fn bound(&mut self) {
         for (text, max) in [(&mut self.model, 128), (&mut self.system_prompt, 4000)] {
             if let Some((end, _)) = text.char_indices().nth(max) {
@@ -551,7 +557,7 @@ impl AiSettings {
         }
     }
 
-    /// Bir alt kapsamın AI bloğu: boş model/kişilik üst kapsamdan doldurulur.
+    /// AI block of a sub-scope: an empty model/persona is filled from the parent scope.
     fn narrowed(&self, over: Option<&Self>) -> Self {
         let Some(over) = over else {
             return self.clone();
@@ -570,9 +576,9 @@ impl AiSettings {
     }
 }
 
-// ===================================== Kapsamlar =====================================
+// Scopes
 
-/// Bir kapsamın (sunucu ya da kanal) etkin ayarları.
+/// Effective settings of a scope (server or channel).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct GuildSettings {
@@ -592,12 +598,12 @@ impl GuildSettings {
     }
 }
 
-/// Ayar dosyası şema sürümü. `2`: sunucu kayıtları sparse. `3`: kanal override'ları.
-/// Şema `<2` dosyalarının göçü kaldırıldı; bkz. [`AppSettings::load_from`].
+/// Schema version of the settings file. `2`: sparse server records. `3`: channel overrides.
+/// Migration of files with schema `<2` was removed; see [`AppSettings::load_from`].
 pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
 
-/// Bir kapsamın **sparse** override'ı: `None` = miras, `Some(blok)` = bölüm üst kapsamı
-/// **bütün olarak** ezer (alan düzeyinde kısmi miras yok; AI'ın boş alanları hariç).
+/// **Sparse** override of a scope: `None` = inherit, `Some(block)` = the section replaces the
+/// parent scope **as a whole** (no partial inheritance per field, except the AI's empty fields).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Overrides {
@@ -644,8 +650,8 @@ impl GuildOverride {
     }
 }
 
-/// Anahtarları Discord kimliğinin kanonik ondalık biçimine çevirir; geçersiz/sıfır kimlik atılır.
-/// `"042"` gibi elle yazılmış anahtar hiçbir mesajla eşleşmez, override sessizce etkisiz kalırdı.
+/// Normalizes keys to the canonical decimal form of a Discord id; invalid/zero ids are dropped. A
+/// hand-written key like `"042"` would match no message and the override would silently do nothing.
 fn canonicalize_ids<T>(map: &mut BTreeMap<String, T>) {
     for (key, value) in std::mem::take(map) {
         let Some(id) = key.parse::<u64>().ok().filter(|id| *id > 0) else {
@@ -662,22 +668,22 @@ fn canonicalize_ids<T>(map: &mut BTreeMap<String, T>) {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
-    /// Eksikse `0` okunur.
+    /// Reads as `0` when missing.
     #[serde(default)]
     pub schema_version: u32,
     #[serde(default)]
     pub modules: PlatformModules,
     #[serde(default)]
     pub role_filters: ModuleRoleFilters,
-    /// Kaldırılan tek rol filtresi: dosyada görülürse yükleme durur (erişim politikası sessizce
-    /// kaybolmasın).
+    /// The removed single role filter: if it is in the file, loading stops, so an access policy
+    /// does not silently disappear.
     #[serde(default, skip_serializing)]
     role_filter: Option<serde_json::Value>,
     #[serde(default)]
     pub ai: AiSettings,
     #[serde(default)]
     pub engine: EngineSettings,
-    /// Sunucu kimliği → sparse override. Kaydı olmayan sunucu genel ayarları miras alır.
+    /// Server id → sparse override. A server without a record inherits the global settings.
     #[serde(default)]
     pub guilds: BTreeMap<String, GuildOverride>,
 }
@@ -697,7 +703,8 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Katmanlar genişten dara: her bölüm en dar katmandan alınır, AI boş alanları doldurur.
+    /// Layers from wide to narrow: each section comes from the narrowest layer; the AI fills its
+    /// empty fields.
     fn layered(&self, layers: &[&Overrides]) -> GuildSettings {
         fn narrowest<'a, T: Clone>(
             layers: &[&'a Overrides],
@@ -732,7 +739,8 @@ impl AppSettings {
         }
     }
 
-    /// Genel → sunucu → üst kanal (yalnızca thread) → kanal. DM kanal ayarı miras almaz.
+    /// Global → server → parent channel (threads only) → channel. A DM inherits no channel
+    /// settings.
     pub fn get_message_settings(
         &self,
         guild_id: Option<GuildId>,
@@ -754,8 +762,8 @@ impl AppSettings {
         self.layered(&layers)
     }
 
-    /// Yükleme, panel kaydı ve MCP `settings_patch` için tek normalizasyon: filtreler, motor
-    /// aralıkları, AI metin sınırları, kimlikler; boş kayıtlar atılır.
+    /// The single normalization for loading, saving from the panel and MCP `settings_patch`:
+    /// filters, engine ranges, AI text limits, ids; empty records are dropped.
     pub fn sanitize(&mut self) {
         self.role_filters.sanitize();
         self.engine.sanitize();
@@ -771,7 +779,7 @@ impl AppSettings {
     }
 }
 
-// ===================================== Dosya =====================================
+// File
 
 pub(crate) fn resolve_settings_path() -> PathBuf {
     let var = |name: &str| {
@@ -785,8 +793,8 @@ pub(crate) fn resolve_settings_path() -> PathBuf {
     )
 }
 
-/// Açık yol yoksa kalıcı veritabanının dizini paylaşılır: yalnızca `BOTGEK_DB_PATH` ayarlayan
-/// Docker kurulumlarında `./settings.json` container katmanında kalıp kayboluyordu.
+/// Without an explicit path the directory of the persistent database is shared: in Docker setups
+/// with only `BOTGEK_DB_PATH` set, `./settings.json` stayed in the container layer and was lost.
 fn resolve_settings_path_from(configured: Option<&Path>, database: Option<&Path>) -> PathBuf {
     if let Some(path) = configured {
         return path.to_path_buf();
@@ -799,7 +807,7 @@ fn resolve_settings_path_from(configured: Option<&Path>, database: Option<&Path>
         return parent.join("settings.json");
     }
     let path = Path::new("settings.json");
-    // Docker bind-mount hostta dosya yokken klasör açmış olabilir.
+    // A Docker bind mount may have created a directory when the file did not exist on the host.
     if path.is_dir() {
         path.join("settings.json")
     } else {
@@ -813,26 +821,28 @@ impl AppSettings {
         Self::load_from(&resolve_settings_path(), seed.as_deref())
     }
 
-    /// Ayar dosyası içeriğini ayrıştırır; desteklenmeyen şemayı reddeder (dosya ve tohum için ortak).
+    /// Parses the content of a settings file and rejects an unsupported schema (shared by file and
+    /// seed).
     fn parse(content: &str) -> Result<Self, String> {
-        let settings =
-            serde_json::from_str::<Self>(content).map_err(|e| format!("ayrıştırılamadı: {e}"))?;
+        let settings = serde_json::from_str::<Self>(content)
+            .map_err(|e| format!("could not be parsed: {e}"))?;
         if settings.schema_version < 2 || settings.role_filter.is_some() {
             return Err(format!(
-                "şema {} desteklenmiyor (en az 2, tek `role_filter` alanı olmadan); dosyayı eski sürümle açıp kaydedin",
+                "schema {} is not supported (at least 2, without the single `role_filter` field); open and save the file with an older version",
                 settings.schema_version
             ));
         }
         Ok(settings)
     }
 
-    /// Bozuk ya da desteklenmeyen dosya korunur ve açılış durur: erişim politikaları sessizce
-    /// varsayılana düşmez. Geçersiz tohum diske yazılmaz.
+    /// A broken or unsupported file is kept and startup stops: access policies never silently fall
+    /// back to defaults. An invalid seed is not written to disk.
     fn load_from(path: &Path, seed: Option<&Path>) -> Result<Self, String> {
         if !path.exists()
             && let Some(seed) = seed
         {
-            // Docker hostta dosya yokken bağlama noktasına boş dizin açar: tohum yok sayılır.
+            // Docker creates an empty directory at the mount point if the host has no file: the
+            // seed is ignored.
             if seed.is_file() {
                 let content =
                     fs::read_to_string(seed).map_err(|e| format!("settings seed: {e}"))?;
@@ -842,7 +852,7 @@ impl AppSettings {
                     .map_err(|e| format!("settings import: {e}"))?;
             } else {
                 warn!(
-                    "BOTGEK_SETTINGS_SEED ('{}') bir dosya değil; yok sayılıyor.",
+                    "BOTGEK_SETTINGS_SEED ('{}') is not a file; ignoring it.",
                     seed.display()
                 );
             }
@@ -855,11 +865,11 @@ impl AppSettings {
             return Ok(defaults);
         }
         let mut settings = fs::read_to_string(path)
-            .map_err(|e| format!("okunamadı: {e:?}"))
+            .map_err(|e| format!("could not be read: {e:?}"))
             .and_then(|content| Self::parse(&content))
             .map_err(|reason| {
                 error!(
-                    "Ayarlar dosyası ('{}') {reason} — dosya korunuyor, başlatma durduruldu.",
+                    "Settings file ('{}') {reason} — the file is kept and startup was stopped.",
                     path.display()
                 );
                 format!("settings could not be loaded: {reason}; refusing to reset access policies")
@@ -868,29 +878,26 @@ impl AppSettings {
         if settings.schema_version < SETTINGS_SCHEMA_VERSION {
             settings.schema_version = SETTINGS_SCHEMA_VERSION;
             if let Err(err) = settings.save_to(path) {
-                warn!("Şema {SETTINGS_SCHEMA_VERSION} ayarları yazılamadı: {err}");
+                warn!("Schema {SETTINGS_SCHEMA_VERSION} settings could not be written: {err}");
             }
         }
-        info!("Ayarlar '{}' dosyasından yüklendi.", path.display());
+        info!("Settings loaded from '{}'.", path.display());
         Ok(settings)
     }
 
-    /// Atomik yazma: rastgele adlı geçici dosya (0600), `fsync`, `rename`, dizin `fsync`.
+    /// Atomic write: randomly named temporary file (0600), `fsync`, `rename`, directory `fsync`.
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), std::io::Error> {
         let result = write_atomically(
             path,
             &serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
         );
         match &result {
-            Ok(()) => info!("Ayarlar '{}' dosyasına kaydedildi.", path.display()),
+            Ok(()) => info!("Settings saved to '{}'.", path.display()),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => error!(
-                "Ayarlar dosyasına ('{}') yazma izni yok: dizinin bot kullanıcısına ait olduğunu doğrulayın; dosya yerine dizini mount edin.",
+                "No write permission for the settings file ('{}'): make sure the directory belongs to the bot user; mount the directory instead of the file.",
                 path.display()
             ),
-            Err(e) => error!(
-                "Ayarlar '{}' dosyasına kaydedilemedi: {e:?}",
-                path.display()
-            ),
+            Err(e) => error!("Settings could not be saved to '{}': {e:?}", path.display()),
         }
         result
     }
@@ -919,10 +926,11 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
         let _ = fs::remove_file(&temp);
         return written;
     }
-    // Değişim zaten yapıldı; dizin dayanıklılığı sağlanamasa da bellekle aynı durum yayımlanır.
+    // The change is already made; even if the directory is not durable, publish the same state as
+    // memory.
     #[cfg(unix)]
     if let Err(error) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
-        warn!("Ayar dizini fsync başarısız (değişim yapıldı): {error}");
+        warn!("Settings directory fsync failed (the change was made): {error}");
     }
     Ok(())
 }

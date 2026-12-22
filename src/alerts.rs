@@ -1,9 +1,9 @@
-//! Bot sahibinin müdahalesini gerektiren olaylar için DM bildirimi.
+//! DM notices about events that need the bot owner's attention.
 //!
-//! Süresi dolmuş Instagram çerezi ya da geçersiz AI anahtarı gibi sorunlar yalnızca loga
-//! yazılınca haftalarca fark edilmeyebilir. `notify` bunları `OWNER_ID`'ye DM olarak iletir.
-//! Aynı anahtar `COOLDOWN` içinde bir kez gönderilir; `OWNER_ID` yoksa hiçbir şey yapılmaz.
-//! Metin sır içermez: ayrıntı loga yazılır, DM yalnızca ne olduğunu ve ne yapılacağını söyler.
+//! Problems like an expired Instagram cookie or an invalid AI key can go unnoticed for weeks in the
+//! log. `notify` sends them to `OWNER_ID` as a DM, once per key within `COOLDOWN`; without
+//! `OWNER_ID` nothing happens. The text has no secrets: details go to the log, the DM says only
+//! what happened and what to do.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,20 +12,20 @@ use std::time::{Duration, Instant};
 use serenity::all::{CreateMessage, Http, UserId};
 use tracing::warn;
 
-/// Aynı uyarının yeniden gönderilmesi için geçmesi gereken süre.
+/// Time before the same notice is sent again.
 const COOLDOWN: Duration = Duration::from_secs(6 * 60 * 60);
 
 static SINK: OnceLock<(Arc<Http>, UserId)> = OnceLock::new();
 static LAST_SENT: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
 
-/// Bildirim hedefini bir kez kurar (bağlantı tekrarlanınca sonraki çağrılar yok sayılır).
+/// Sets the notification target once (later calls after a reconnect are ignored).
 pub fn init(http: Arc<Http>, owner: Option<UserId>) {
     if let Some(owner) = owner {
         let _ = SINK.set((http, owner));
     }
 }
 
-/// `key` için soğuma süresi dolduysa sahibe `text`'i DM olarak gönderir.
+/// Sends `text` to the owner as a DM if the cooldown for `key` has passed.
 pub fn notify(key: &'static str, text: String) {
     let Some((http, owner)) = SINK.get() else {
         return;
@@ -48,12 +48,12 @@ pub fn notify(key: &'static str, text: String) {
             Err(err) => Err(err),
         };
         if let Err(err) = sent {
-            warn!("Sahibe uyarı DM'i gönderilemedi: {err}");
+            warn!("Notice DM to the owner could not be sent: {err}");
         }
     });
 }
 
-/// Soğuma süresi dolduysa zamanı kaydedip `true` döner.
+/// If the cooldown has passed, records the time and returns `true`.
 fn due(last: &mut HashMap<&'static str, Instant>, key: &'static str, now: Instant) -> bool {
     if last
         .get(key)

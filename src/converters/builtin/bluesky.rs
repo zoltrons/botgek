@@ -1,7 +1,7 @@
-//! Bluesky (AT Protocol) gönderi verisi.
+//! Bluesky (AT Protocol) post data.
 //!
-//! Resmî AppView'ın herkese açık XRPC uç noktaları kullanılır (`public.api.bsky.app`):
-//! önce handle → DID çözümlenir, sonra gönderi ipliği `getPostThread` ile çekilir.
+//! Uses the public XRPC endpoints of the official AppView (`public.api.bsky.app`): the post thread
+//! comes from `getPostThread`, which resolves the handle itself.
 
 use regex::Regex;
 use serde::Deserialize;
@@ -13,41 +13,37 @@ use crate::converters::parser::{ParsedPost, Platform};
 const API_BASE: &str = "https://public.api.bsky.app/xrpc";
 const THREAD_DEPTH: u8 = 2;
 const THREAD_PARENT_HEIGHT: u8 = 1;
-/// İplik konumu (`🧵 2/4`) için yazar ipliğinin aşağıda en çok kaç gönderisi okunur.
+/// How many posts of the author's thread are read downwards for the thread position (`🧵 2/4`).
 const OP_THREAD_BELOW: u8 = 20;
-/// İplik konumu isteğinin süresi. Kart gönderildikten sonra çalışır; gelmezse kart konumsuz kalır.
+/// Timeout of the thread position request. It runs after the card is sent; without a result the
+/// card has no position.
 const OP_THREAD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(4_000);
 
 static BSKY_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"bsky\.app/profile/([^/\s]+)/post/([A-Za-z0-9]+)").expect("geçerli bluesky regex")
+    Regex::new(r"bsky\.app/profile/([^/\s]+)/post/([A-Za-z0-9]+)").expect("valid bluesky regex")
 });
 
-/// Gönderi verisini Bluesky AppView'dan çeker.
+/// Fetches post data from the Bluesky AppView.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let captures = BSKY_URL_REGEX
         .captures(&parsed.original_url)
         .ok_or_else(|| {
             format!(
-                "Bluesky gönderi adresi çözümlenemedi: {}",
+                "Bluesky post address could not be resolved: {}",
                 parsed.original_url
             )
         })?;
     let handle = captures
         .get(1)
         .map(|m| m.as_str().to_string())
-        .ok_or_else(|| format!("Bluesky kullanıcı adı bulunamadı: {}", parsed.original_url))?;
+        .ok_or_else(|| format!("Bluesky username not found: {}", parsed.original_url))?;
     let rkey = captures
         .get(2)
         .map(|m| m.as_str().to_string())
-        .ok_or_else(|| {
-            format!(
-                "Bluesky gönderi kimliği bulunamadı: {}",
-                parsed.original_url
-            )
-        })?;
+        .ok_or_else(|| format!("Bluesky post id not found: {}", parsed.original_url))?;
 
-    // AppView at-URI'deki handle'ı kendisi çözer: ayrı bir `getProfile` (handle → DID) isteği
-    // gönderiyi bir tur gidiş-dönüş geciktirirdi. DID verilmişse aynı biçim onunla da çalışır.
+    // The AppView resolves the handle in an at-URI itself: a separate `getProfile` (handle → DID)
+    // request would cost the post one round trip. The same form also works with a DID.
     let uri = format!("at://{handle}/app.bsky.feed.post/{rkey}");
     let url = format!(
         "{API_BASE}/app.bsky.feed.getPostThread?depth={THREAD_DEPTH}&parentHeight={THREAD_PARENT_HEIGHT}&uri={}",
@@ -56,19 +52,22 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     let value: serde_json::Value = super::get_json(client, &url).await?;
 
     let response: ThreadResponse = serde_json::from_value(value)
-        .map_err(|e| format!("Bluesky yanıtı çözümlenemedi ({rkey}): {e}"))?;
+        .map_err(|e| format!("Bluesky response could not be parsed ({rkey}): {e}"))?;
 
-    response.thread.post.as_ref().ok_or_else(|| {
-        format!("Bluesky gönderisi bulunamadı ({rkey}); silinmiş veya engellenmiş olabilir")
-    })?;
+    response
+        .thread
+        .post
+        .as_ref()
+        .ok_or_else(|| format!("Bluesky post not found ({rkey}); it may be deleted or blocked"))?;
 
     let mut post = thread_view_to_post(&response.thread, &handle);
-    // Konum kart gönderildikten sonra çözülür (`enrich`): iplik isteği kartı geciktirmesin.
+    // The position is resolved after the card is sent (`enrich`), so the thread request does not
+    // delay it.
     post.thread_lookup = in_own_thread(&post);
     Ok(post)
 }
 
-/// Kart gönderildikten sonra iplik konumunu çözer; gönderi iplikte değilse `None`.
+/// Resolves the thread position after the card is sent; `None` if the post is not in a thread.
 pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<BuiltinPost> {
     if !post.thread_lookup {
         return None;
@@ -76,7 +75,7 @@ pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<Buil
     let captures = BSKY_URL_REGEX.captures(&post.url)?;
     let uri = format!("at://{}/app.bsky.feed.post/{}", &captures[1], &captures[2]);
     let mut enriched = post.clone();
-    // Başarısız istek işareti açık bırakır: önbellekteki gönderi sonraki paylaşımda yeniden dener.
+    // A failed request leaves the marker on: the cached post tries again on the next share.
     if let Ok(position) = op_thread_position(client, &uri).await {
         enriched.thread_lookup = false;
         enriched.thread_position = position;
@@ -84,8 +83,9 @@ pub async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<Buil
     Some(enriched)
 }
 
-/// Gönderi yazarın kendi gönderisine yanıt mı (thread'in devamı)? Yalnızca bu durumda iplik konumu
-/// çekilir; yanıt olmayan gönderi (thread'in ilk gönderisi dahil) sonradan düzenlenmez.
+/// Is the post a reply to the author's own post (a continued thread)? Only then is the thread
+/// position fetched; a post that is not a reply (including the first of a thread) is not edited
+/// later.
 fn in_own_thread(post: &BuiltinPost) -> bool {
     let author = post.author.handle.trim();
     !author.is_empty()
@@ -115,8 +115,8 @@ struct ThreadV2Value {
     op_thread: bool,
 }
 
-/// `getPostThreadV2` yazarın ipliğindeki gönderileri `opThread` ile işaretler: üsttekiler ve
-/// gönderinin kendisi konumu, hepsi toplamı verir. `Err`: istek başarısız.
+/// `getPostThreadV2` marks the posts of the author's thread with `opThread`: the ones above plus
+/// the post itself give the position, all of them the total. `Err`: the request failed.
 async fn op_thread_position(client: &reqwest::Client, uri: &str) -> Result<Option<(u32, u32)>, ()> {
     let url = format!(
         "{API_BASE}/app.bsky.unspecced.getPostThreadV2?below={OP_THREAD_BELOW}&branchingFactor=1&anchor={}",
@@ -125,11 +125,11 @@ async fn op_thread_position(client: &reqwest::Client, uri: &str) -> Result<Optio
     match tokio::time::timeout(OP_THREAD_TIMEOUT, super::get_json::<ThreadV2>(client, &url)).await {
         Ok(Ok(thread)) => Ok(op_position(&thread)),
         Ok(Err(err)) => {
-            tracing::debug!("Bluesky iplik konumu alınamadı: {err}");
+            tracing::debug!("Bluesky thread position could not be fetched: {err}");
             Err(())
         }
         Err(_) => {
-            tracing::debug!("Bluesky iplik konumu zamanında gelmedi");
+            tracing::debug!("Bluesky thread position did not arrive in time");
             Err(())
         }
     }
@@ -148,9 +148,7 @@ fn op_position(thread: &ThreadV2) -> Option<(u32, u32)> {
     Some((index as u32, op.len() as u32))
 }
 
-// =====================================================================================
-// DÖNÜŞTÜRME
-// =====================================================================================
+// Conversion
 
 fn post_view_to_post(post: &PostView, fallback_handle: &str) -> BuiltinPost {
     let profile = post.author.as_ref();
@@ -194,8 +192,8 @@ fn post_view_to_post(post: &PostView, fallback_handle: &str) -> BuiltinPost {
         let parts = embed_to_parts(embed);
         built.media = parts.media;
 
-        // Bağlantı kartı X'teki gibi başlık + açıklama + site adıyla çizilir; küçük görseli gönderinin
-        // kendi medyası yoksa galeriye girer (`plan_media`).
+        // A link card is drawn as title + description + site name, like on X; its thumbnail goes
+        // into the gallery if the post has no media of its own (`plan_media`).
         if let Some(card) = parts.external.as_ref()
             && let Some(uri) = card.uri.as_deref().filter(|uri| uri.starts_with("http"))
         {
@@ -237,8 +235,8 @@ fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPos
     };
     let mut built = post_view_to_post(post, fallback_handle);
 
-    // Yanıtlanan gönderi alıntı değildir: ayrı `reply_to` alanında taşınır, böylece gönderinin kendi
-    // alıntısı korunur ve kart üst gönderiyi bağlam olarak gösterir.
+    // The replied-to post is not a quote: it goes into the separate `reply_to` field, so the post
+    // keeps its own quote and the card shows the parent post as context.
     if let Some(parent) = thread
         .parent
         .as_deref()
@@ -254,8 +252,8 @@ fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPos
         built.extra_label = Some("Yanıt".to_string());
     }
 
-    // Sınırlı derinlikte çekilen iplik yanıtların yalnızca bir kısmını döndürür; gerçek sayı `replyCount`
-    // alanındadır. Sayı metrik satırında gösterilir; alt bilgide ayrıca `+N yanıt` yazılmaz.
+    // A thread fetched with limited depth returns only some of the replies; the real number is in
+    // `replyCount`. It is shown on the metrics line, so the footer has no extra `+N yanıt`.
     if post.reply_count.is_none() {
         built.stats.replies = thread
             .replies
@@ -294,7 +292,7 @@ fn thread_view_to_post(thread: &ThreadView, fallback_handle: &str) -> BuiltinPos
     built
 }
 
-/// `at://…` gönderi URI'sinden paylaşılabilir web adresi üretir.
+/// Builds a shareable web address from an `at://…` post URI.
 fn web_url(post: &PostView, handle: &str) -> String {
     let rkey = post
         .uri
@@ -308,8 +306,8 @@ fn web_url(post: &PostView, handle: &str) -> String {
     }
 }
 
-/// Facet verisindeki bağlantıları markdown bağlantısına çevirir (byte aralıkları sondan
-/// başa işlenir; böylece önceki aralıkların offset'leri bozulmaz).
+/// Turns the links in the facet data into markdown links (byte ranges are processed from end to
+/// start, so earlier offsets stay valid).
 fn apply_link_facets(text: &str, facets: Option<&[Facet]>) -> String {
     let Some(facets) = facets else {
         return text.to_string();
@@ -329,8 +327,8 @@ fn apply_link_facets(text: &str, facets: Option<&[Facet]>) -> String {
             .unwrap_or_default()
             .iter()
             .find(|feature| {
-                // "#link" dışındaki türler (mention/tag) atlanır; tip bilgisi yoksa
-                // uri alanının varlığı belirleyici olur.
+                // Types other than "#link" (mention/tag) are skipped; without type information the
+                // presence of the uri field decides.
                 feature
                     .kind
                     .as_deref()
@@ -350,7 +348,9 @@ fn apply_link_facets(text: &str, facets: Option<&[Facet]>) -> String {
 
     ranges.sort_by_key(|range| std::cmp::Reverse((range.0, range.1)));
 
-    // Aralıklar özgün metne göre doğrulandığından yeniden yazılmış metne yalnızca daha önce uygulanmış aralıkla çakışmayanlar dokunabilir; yinelenen ya da iç içe facet'ler çok baytlı metinde karakter sınırı dışında dilimlemeye yol açar.
+    // Ranges were validated against the original text, so only those that do not overlap an already
+    // applied range may touch the rewritten text; duplicate or nested facets would slice multi-byte
+    // text outside a character boundary.
     let mut out = text.to_string();
     let mut applied_start = usize::MAX;
     for (start, end, uri) in ranges {
@@ -365,7 +365,7 @@ fn apply_link_facets(text: &str, facets: Option<&[Facet]>) -> String {
     out
 }
 
-/// Bluesky'nin yetişkin içerik etiketleri.
+/// Bluesky's adult content labels.
 fn has_adult_label(labels: Option<&[Label]>) -> bool {
     labels.unwrap_or_default().iter().any(|label| {
         matches!(
@@ -375,7 +375,7 @@ fn has_adult_label(labels: Option<&[Label]>) -> bool {
     })
 }
 
-/// Embed verisinin ayrıştırılmış hâli.
+/// Parsed form of the embed data.
 #[derive(Debug, Default)]
 struct EmbedParts {
     media: Vec<Media>,
@@ -383,13 +383,13 @@ struct EmbedParts {
     quote: Option<BuiltinPost>,
 }
 
-/// `post.embed` görünümünü medya / bağlantı kartı / alıntı parçalarına ayırır.
+/// Splits the `post.embed` view into media / link card / quote.
 fn embed_to_parts(embed: &EmbedView) -> EmbedParts {
     let mut parts = EmbedParts::default();
     let kind = embed.kind.as_deref().unwrap_or_default();
 
-    // Kayıt (alıntı) embed'i API'de "#record#view" / "#recordWithMedia#view" olarak gelir;
-    // alan mevcudiyeti de yedek sinyal olarak kullanılır.
+    // A record (quote) embed arrives as "#record#view" / "#recordWithMedia#view"; the presence of
+    // the field serves as a fallback signal.
     let record_with_media =
         kind.contains("recordWithMedia") || (embed.record.is_some() && embed.media.is_some());
     let record_only = !record_with_media && (kind.contains("record") || embed.record.is_some());
@@ -453,9 +453,9 @@ fn embed_to_parts(embed: &EmbedView) -> EmbedParts {
     parts
 }
 
-/// Bluesky videoyu yalnızca HLS (`.m3u8`) olarak sunar; Discord bunu oynatamaz. Oynatma listesi
-/// adresindeki DID ve CID'den özgün MP4'ün blob adresi kurulur (FxBluesky/xsky.app yöntemi):
-/// `bsky.social` isteği kullanıcının PDS'ine yönlendirir ve `video/mp4` döner.
+/// Bluesky offers video only as HLS (`.m3u8`), which Discord cannot play. The blob address of the
+/// original MP4 is built from the DID and CID in the playlist address (as FxBluesky/xsky.app do):
+/// `bsky.social` redirects the request to the user's PDS, which returns `video/mp4`.
 fn video_blob_url(playlist: &str) -> Option<String> {
     let path = playlist.split("/watch/").nth(1)?;
     let mut parts = path.split('/');
@@ -478,9 +478,10 @@ fn aspect_dimensions(ratio: Option<&AspectRatio>) -> (Option<u32>, Option<u32>) 
     }
 }
 
-/// Embed'in `record` alanını alıntıya çevirir.
+/// Turns the embed's `record` field into a quote.
 ///
-/// `record#view` içinde bu alan doğrudan `viewRecord`'dur; `recordWithMedia#view` içinde ise `{ "record": viewRecord }` biçiminde bir `record#view` sarmalayıcısıdır.
+/// In `record#view` this field is the `viewRecord` itself; in `recordWithMedia#view` it is a
+/// `record#view` wrapper of the form `{ "record": viewRecord }`.
 fn quote_from_embed_record(value: &serde_json::Value) -> Option<BuiltinPost> {
     let view_record = value
         .get("record")
@@ -490,7 +491,7 @@ fn quote_from_embed_record(value: &serde_json::Value) -> Option<BuiltinPost> {
     quote_from_post_view(&view)
 }
 
-/// Gönderi olmayan gömülü kayıt (başlangıç paketi, akış, liste) bağlantı kartı olarak gösterilir.
+/// An embedded record that is not a post (starter pack, feed, list) is shown as a link card.
 fn graph_record_card(value: &serde_json::Value) -> Option<EmbedExternal> {
     let text = |value: Option<&serde_json::Value>| {
         value
@@ -544,12 +545,12 @@ fn graph_record_card(value: &serde_json::Value) -> Option<EmbedExternal> {
     })
 }
 
-/// Alıntılanan gönderiyi (embed kaydı) gönderi modeline çevirir.
+/// Turns a quoted post (embed record) into the post model.
 fn quote_from_post_view(view: &PostView) -> Option<BuiltinPost> {
     let record = view.record.as_ref().or(view.value.as_ref())?;
     let text = record.text.clone().unwrap_or_default();
 
-    // `viewRecord` medyayı `embeds` dizisinde, `postView` ise tekil `embed` alanında taşır.
+    // `viewRecord` has its media in the `embeds` array, `postView` in the single `embed` field.
     let media: Vec<Media> = view
         .embed
         .iter()
@@ -598,9 +599,7 @@ fn quote_from_post_view(view: &PostView) -> Option<BuiltinPost> {
     Some(quote)
 }
 
-// =====================================================================================
-// JSON MODELİ
-// =====================================================================================
+// JSON model
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -625,10 +624,10 @@ struct PostView {
     uri: Option<String>,
     author: Option<ProfileView>,
     record: Option<PostRecord>,
-    /// Alıntı embed'lerinde içerik `value` alanında gelir (ham kayıt).
+    /// In quote embeds the content is in the `value` field (raw record).
     value: Option<PostRecord>,
     embed: Option<EmbedView>,
-    /// Alıntı kayıtlarında (`viewRecord`) gömülü içerik dizi olarak gelir.
+    /// In quote records (`viewRecord`) embedded content arrives as an array.
     embeds: Option<Vec<EmbedView>>,
     labels: Option<Vec<Label>>,
     #[serde(rename = "replyCount")]
@@ -730,13 +729,14 @@ struct EmbedView {
     #[serde(rename = "type", alias = "$type")]
     kind: Option<String>,
     images: Option<Vec<EmbedImage>>,
-    /// `gallery#view` görselleri (`images` ile aynı biçim).
+    /// `gallery#view` images (same form as `images`).
     items: Option<Vec<EmbedImage>>,
-    /// `video#view` alanları gömmenin kendisinde durur (iç içe `video` nesnesi yoktur).
+    /// The `video#view` fields are on the embed itself (no nested `video` object).
     #[serde(flatten)]
     video: EmbedVideo,
     external: Option<EmbedExternal>,
-    /// Embed türüne göre `viewRecord` ya da `record#view` sarmalayıcısı olduğundan ham tutulur.
+    /// Kept raw because it is a `viewRecord` or a `record#view` wrapper depending on the embed
+    /// type.
     record: Option<serde_json::Value>,
     media: Option<Box<EmbedView>>,
 }
@@ -782,8 +782,8 @@ mod tests {
 
     fn thread_from(json: &str) -> PostView {
         let response: ThreadResponse =
-            serde_json::from_str(json).expect("örnek JSON geçerli olmalı");
-        response.thread.post.expect("gönderi bulunmalı")
+            serde_json::from_str(json).expect("the sample JSON must be valid");
+        response.thread.post.expect("the post must be found")
     }
 
     #[test]
@@ -800,11 +800,11 @@ mod tests {
                         "verification": { "verifiedStatus": "valid" }
                     },
                     "record": {
-                        "text": "Oylamaya bakın: https://example.com/oy 🌟",
+                        "text": "Please vote now: https://example.com/vt 🌟",
                         "createdAt": "2026-09-21T18:04:06.128Z",
                         "facets": [{
                             "index": { "byteStart": 17, "byteEnd": 39 },
-                            "features": [{ "$type": "app.bsky.richtext.facet#link", "uri": "https://example.com/oy" }]
+                            "features": [{ "$type": "app.bsky.richtext.facet#link", "uri": "https://example.com/vt" }]
                         }]
                     },
                     "replyCount": 87,
@@ -827,7 +827,7 @@ mod tests {
         assert!(post.author.verified);
         assert!(
             post.text
-                .contains("[https://example.com/oy](<https://example.com/oy>)")
+                .contains("[https://example.com/vt](<https://example.com/vt>)")
         );
         assert_eq!(post.stats.likes, 712);
         assert_eq!(post.stats.reposts, 84);
@@ -844,10 +844,10 @@ mod tests {
             quote_from_embed_record(&serde_json::json!({
                 "uri": "at://did:plc:a/app.bsky.feed.post/1",
                 "author": {"handle": "a.example", "labels": [{"val": author_label}]},
-                "value": {"text": "alıntı"},
+                "value": {"text": "quote"},
                 "labels": [{"val": post_label}],
             }))
-            .expect("alıntı okunmalı")
+            .expect("the quote must be read")
             .sensitive
         };
         assert!(quote("porn", "x"));
@@ -860,7 +860,7 @@ mod tests {
         let json = r#"{
             "thread": { "post": {
                 "uri": "at://did:plc:abc/app.bsky.feed.post/rkey1",
-                "author": { "handle": "foto.bsky.social", "displayName": "Foto" },
+                "author": { "handle": "photo.bsky.social", "displayName": "Foto" },
                 "record": { "text": "Manzaralar", "createdAt": "2024-05-06T12:34:56Z" },
                 "labels": [{ "val": "graphic-media" }],
                 "embed": {
@@ -873,8 +873,8 @@ mod tests {
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "foto.bsky.social");
-        assert!(post.sensitive, "yetişkin etiketi spoiler yapmalı");
+        let post = post_view_to_post(&thread_from(json), "photo.bsky.social");
+        assert!(post.sensitive, "an adult label must make it a spoiler");
         assert_eq!(post.media.len(), 2);
         assert_eq!(post.media[0].url, "https://cdn.bsky.app/img/1.jpg");
         assert_eq!(post.media[0].width, Some(1200));
@@ -886,30 +886,31 @@ mod tests {
         let json = r#"{
             "thread": { "post": {
                 "uri": "at://did:plc:abc/app.bsky.feed.post/rkey2",
-                "author": { "handle": "haber.bsky.social" },
+                "author": { "handle": "news.bsky.social" },
                 "record": { "text": "", "createdAt": "2024-05-06T12:34:56Z" },
                 "embed": { "type": "app.bsky.embed.external#view", "external": {
-                    "uri": "https://example.com/haber",
-                    "title": "Önemli haber",
-                    "description": "Haberin özeti",
+                    "uri": "https://example.com/news",
+                    "title": "Important news",
+                    "description": "News summary",
                     "thumb": "https://cdn.bsky.app/thumb.jpg"
                 } }
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "haber.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "news.bsky.social");
         let preview = post
             .link_preview
-            .expect("bağlantı kartı önizlemeye dönüşmeli");
-        assert_eq!(preview.url, "https://example.com/haber");
-        assert_eq!(preview.title.as_deref(), Some("Önemli haber"));
-        assert_eq!(preview.description.as_deref(), Some("Haberin özeti"));
+            .expect("the link card must become a preview");
+        assert_eq!(preview.url, "https://example.com/news");
+        assert_eq!(preview.title.as_deref(), Some("Important news"));
+        assert_eq!(preview.description.as_deref(), Some("News summary"));
         assert_eq!(
             preview.image.as_deref(),
             Some("https://cdn.bsky.app/thumb.jpg")
         );
         assert_eq!(preview.site_name.as_deref(), Some("example.com"));
-        // Açıklama gövdeye kopyalanmaz, küçük görsel medya olmaz: ikisi de önizlemede bir kez görünür.
+        // The description is not copied into the body and the thumbnail is not media: both appear
+        // once, in the preview.
         assert!(post.text.is_empty());
         assert!(post.media.is_empty());
     }
@@ -919,23 +920,23 @@ mod tests {
         let json = r#"{
             "thread": { "post": {
                 "uri": "at://did:plc:abc/app.bsky.feed.post/main",
-                "author": { "handle": "ana.bsky.social", "displayName": "Ana" },
-                "record": { "text": "Buna bakın", "createdAt": "2024-05-06T12:34:56Z" },
+                "author": { "handle": "main.bsky.social", "displayName": "Main" },
+                "record": { "text": "Look at this", "createdAt": "2024-05-06T12:34:56Z" },
                 "embed": { "type": "app.bsky.embed.record#view", "record": {
-                    "uri": "at://did:plc:def/app.bsky.feed.post/alinti",
-                    "author": { "handle": "alintilanan.bsky.social", "displayName": "Alıntı" },
-                    "value": { "text": "alıntılanan metin", "createdAt": "2024-05-05T10:00:00Z" }
+                    "uri": "at://did:plc:def/app.bsky.feed.post/quote",
+                    "author": { "handle": "quoted.bsky.social", "displayName": "Quoted" },
+                    "value": { "text": "quoted text", "createdAt": "2024-05-05T10:00:00Z" }
                 } }
             }}}
         "#;
 
         let post = post_view_to_post(&thread_from(json), "ana.bsky.social");
-        let quote = post.quote.expect("alıntı eklenmeli");
-        assert_eq!(quote.text, "alıntılanan metin");
-        assert_eq!(quote.author.label(), "Alıntı (@alintilanan.bsky.social)");
+        let quote = post.quote.expect("the quote must be added");
+        assert_eq!(quote.text, "quoted text");
+        assert_eq!(quote.author.label(), "Quoted (@quoted.bsky.social)");
         assert_eq!(
             quote.url,
-            "https://bsky.app/profile/alintilanan.bsky.social/post/alinti"
+            "https://bsky.app/profile/quoted.bsky.social/post/quote"
         );
     }
 
@@ -975,19 +976,19 @@ mod tests {
         let json = r#"{
             "thread": { "post": {
                 "uri": "at://did:plc:abc/app.bsky.feed.post/gal",
-                "author": { "handle": "galeri.bsky.social" },
-                "record": { "text": "galeri" },
+                "author": { "handle": "gallery.bsky.social" },
+                "record": { "text": "gallery" },
                 "embed": { "$type": "app.bsky.embed.gallery#view", "items": [
-                    { "fullsize": "https://cdn.bsky.app/img/1.jpg", "alt": "bir" },
+                    { "fullsize": "https://cdn.bsky.app/img/1.jpg", "alt": "one" },
                     { "fullsize": "https://cdn.bsky.app/img/2.jpg", "alt": "" }
                 ] }
             }}}
         "#;
 
-        let post = post_view_to_post(&thread_from(json), "galeri.bsky.social");
+        let post = post_view_to_post(&thread_from(json), "gallery.bsky.social");
         assert_eq!(post.media.len(), 2);
         assert_eq!(post.media[0].url, "https://cdn.bsky.app/img/1.jpg");
-        assert_eq!(post.media[0].alt.as_deref(), Some("bir"));
+        assert_eq!(post.media[0].alt.as_deref(), Some("one"));
     }
 
     #[test]
@@ -996,25 +997,25 @@ mod tests {
             "thread": {
                 "parent": { "post": {
                     "uri": "at://did:plc:p/app.bsky.feed.post/p1",
-                    "author": { "handle": "ust.bsky.social" },
-                    "record": { "text": "üst" }
+                    "author": { "handle": "parent.bsky.social" },
+                    "record": { "text": "parent" }
                 }},
                 "post": {
                     "uri": "at://did:plc:m/app.bsky.feed.post/m1",
-                    "author": { "handle": "ana.bsky.social" },
-                    "record": { "text": "yanıt ve alıntı", "reply": { "parent": { "uri": "at://did:plc:p/app.bsky.feed.post/p1" } } },
+                    "author": { "handle": "main.bsky.social" },
+                    "record": { "text": "reply and quote", "reply": { "parent": { "uri": "at://did:plc:p/app.bsky.feed.post/p1" } } },
                     "embed": { "$type": "app.bsky.embed.record#view", "record": {
                         "uri": "at://did:plc:q/app.bsky.feed.post/q1",
-                        "author": { "handle": "alinti.bsky.social" },
-                        "value": { "text": "alıntı" }
+                        "author": { "handle": "quote.bsky.social" },
+                        "value": { "text": "quote" }
                     } }
                 }
             }
         }"#;
-        let response: ThreadResponse = serde_json::from_str(json).expect("geçerli");
+        let response: ThreadResponse = serde_json::from_str(json).expect("valid");
         let post = thread_view_to_post(&response.thread, "ana.bsky.social");
-        assert_eq!(post.reply_to.expect("üst gönderi").text, "üst");
-        assert_eq!(post.quote.expect("alıntı").text, "alıntı");
+        assert_eq!(post.reply_to.expect("parent post").text, "parent");
+        assert_eq!(post.quote.expect("quote").text, "quote");
     }
 
     #[test]
@@ -1035,15 +1036,15 @@ mod tests {
             post
         };
         assert!(in_own_thread(&post(
-            "yazar.bsky.social",
-            Some("YAZAR.bsky.social")
+            "author.bsky.social",
+            Some("AUTHOR.bsky.social")
         )));
         assert!(!in_own_thread(&post(
-            "yazar.bsky.social",
+            "author.bsky.social",
             Some("baska.bsky.social")
         )));
-        // Yanıt olmayan gönderi (thread'in ilk gönderisi dahil) sonradan düzenlenmez.
-        assert!(!in_own_thread(&post("yazar.bsky.social", None)));
+        // A post that is not a reply (including the first of a thread) is not edited later.
+        assert!(!in_own_thread(&post("author.bsky.social", None)));
         assert!(!in_own_thread(&post("", Some(""))));
     }
 
@@ -1062,7 +1063,8 @@ mod tests {
         .unwrap();
         assert_eq!(op_position(&thread), Some((3, 4)));
 
-        // Başkasına yanıt (gönderi yazar ipliğinde değil) ve tek gönderilik iplik konum üretmez.
+        // A reply to someone else (post not in the author's thread) and a one-post thread yield no
+        // position.
         let other: ThreadV2 = serde_json::from_str(
             r#"{ "thread": [
                 { "depth": -1, "value": { "opThread": true } },
@@ -1084,20 +1086,20 @@ mod tests {
             "thread": { "post": {
                 "uri": "at://did:plc:abc/app.bsky.feed.post/sp",
                 "author": { "handle": "bsky.app" },
-                "record": { "text": "paket" },
+                "record": { "text": "pack" },
                 "embed": { "$type": "app.bsky.embed.record#view", "record": {
                     "uri": "at://did:plc:abc/app.bsky.graph.starterpack/3mzd",
                     "creator": { "handle": "bsky.app" },
-                    "record": { "$type": "app.bsky.graph.starterpack", "name": "Seçim", "description": "Muhabirler" }
+                    "record": { "$type": "app.bsky.graph.starterpack", "name": "Election", "description": "Reporters" }
                 } }
             }}}
         "#;
         let post = post_view_to_post(&thread_from(json), "bsky.app");
         assert!(post.quote.is_none());
-        let preview = post.link_preview.expect("bağlantı kartı");
+        let preview = post.link_preview.expect("link card");
         assert_eq!(preview.url, "https://bsky.app/starter-pack/bsky.app/3mzd");
-        assert_eq!(preview.title.as_deref(), Some("Başlangıç paketi: Seçim"));
-        assert_eq!(preview.description.as_deref(), Some("Muhabirler"));
+        assert_eq!(preview.title.as_deref(), Some("Başlangıç paketi: Election"));
+        assert_eq!(preview.description.as_deref(), Some("Reporters"));
     }
 
     #[test]
@@ -1126,34 +1128,35 @@ mod tests {
                 "parent": { "post": {
                     "uri": "at://did:plc:parent/app.bsky.feed.post/parent1",
                     "author": { "handle": "parent.bsky.social", "displayName": "Parent" },
-                    "record": { "text": "Üst gönderi", "createdAt": "2024-05-06T12:34:56Z" }
+                    "record": { "text": "Parent post", "createdAt": "2024-05-06T12:34:56Z" }
                 }},
                 "replies": [
-                    { "post": { "uri": "at://did:plc:reply/app.bsky.feed.post/reply1", "author": { "handle": "reply.bsky.social" }, "record": { "text": "yanıt" } } },
-                    { "post": { "uri": "at://did:plc:reply/app.bsky.feed.post/reply2", "author": { "handle": "reply2.bsky.social" }, "record": { "text": "yanıt 2" } } }
+                    { "post": { "uri": "at://did:plc:reply/app.bsky.feed.post/reply1", "author": { "handle": "reply.bsky.social" }, "record": { "text": "reply" } } },
+                    { "post": { "uri": "at://did:plc:reply/app.bsky.feed.post/reply2", "author": { "handle": "reply2.bsky.social" }, "record": { "text": "reply 2" } } }
                 ],
                 "post": {
                     "uri": "at://did:plc:main/app.bsky.feed.post/main1",
                     "author": { "handle": "main.bsky.social" },
-                    "record": { "text": "Ana gönderi", "reply": { "parent": { "uri": "at://did:plc:parent/app.bsky.feed.post/parent1" } } }
+                    "record": { "text": "Main post", "reply": { "parent": { "uri": "at://did:plc:parent/app.bsky.feed.post/parent1" } } }
                 }
             }
         }"#;
-        let response: ThreadResponse = serde_json::from_str(json).expect("thread fixture geçerli");
+        let response: ThreadResponse =
+            serde_json::from_str(json).expect("the thread fixture must be valid");
         let post = thread_view_to_post(&response.thread, "main.bsky.social");
         let parent = post
             .reply_to
-            .expect("üst gönderi yanıt bağlamı olarak korunmalı");
-        assert_eq!(parent.text, "Üst gönderi");
+            .expect("the parent post must be kept as reply context");
+        assert_eq!(parent.text, "Parent post");
         assert_eq!(
             parent.author.profile_url.as_deref(),
             Some("https://bsky.app/profile/parent.bsky.social")
         );
         assert!(
             post.quote.is_none(),
-            "üst gönderi alıntı yuvasını işgal etmemeli"
+            "the parent post must not occupy the quote slot"
         );
-        // Yanıt ilişkisi kartta bağlam olarak çizilir; alt bilgide yalnızca repost kalır.
+        // The reply relation is drawn as context on the card; only the repost stays in the footer.
         assert_eq!(
             post.extra_label.as_deref(),
             Some("Repost • @resharer.bsky.social")
@@ -1227,8 +1230,8 @@ mod tests {
         let json = r#"{
             "thread": { "post": {
                 "uri": "at://did:plc:abc/app.bsky.feed.post/main",
-                "author": { "handle": "ana.bsky.social" },
-                "record": { "text": "Fotoğraflı alıntı", "createdAt": "2024-05-06T12:34:56Z" },
+                "author": { "handle": "main.bsky.social" },
+                "record": { "text": "Quote with photo", "createdAt": "2024-05-06T12:34:56Z" },
                 "embed": {
                     "$type": "app.bsky.embed.recordWithMedia#view",
                     "media": {
@@ -1239,10 +1242,10 @@ mod tests {
                         "$type": "app.bsky.embed.record#view",
                         "record": {
                             "$type": "app.bsky.embed.record#viewRecord",
-                            "uri": "at://did:plc:def/app.bsky.feed.post/alinti",
+                            "uri": "at://did:plc:def/app.bsky.feed.post/quote",
                             "cid": "bafyreia",
-                            "author": { "did": "did:plc:def", "handle": "alintilanan.bsky.social", "displayName": "Alıntı" },
-                            "value": { "$type": "app.bsky.feed.post", "text": "alıntılanan metin", "createdAt": "2024-05-05T10:00:00Z" },
+                            "author": { "did": "did:plc:def", "handle": "quoted.bsky.social", "displayName": "Quoted" },
+                            "value": { "$type": "app.bsky.feed.post", "text": "quoted text", "createdAt": "2024-05-05T10:00:00Z" },
                             "labels": [],
                             "indexedAt": "2024-05-05T10:00:01Z",
                             "embeds": [{
@@ -1258,9 +1261,9 @@ mod tests {
         let post = post_view_to_post(&thread_from(json), "ana.bsky.social");
         assert_eq!(post.media.len(), 1);
         assert_eq!(post.media[0].url, "https://cdn.bsky.app/img/1.jpg");
-        let quote = post.quote.expect("recordWithMedia alıntısı korunmalı");
-        assert_eq!(quote.text, "alıntılanan metin");
-        assert_eq!(quote.author.label(), "Alıntı (@alintilanan.bsky.social)");
+        let quote = post.quote.expect("the recordWithMedia quote must be kept");
+        assert_eq!(quote.text, "quoted text");
+        assert_eq!(quote.author.label(), "Quoted (@quoted.bsky.social)");
         assert_eq!(quote.media.len(), 1);
         assert_eq!(quote.media[0].url, "https://cdn.bsky.app/img/q.jpg");
     }
@@ -1270,14 +1273,14 @@ mod tests {
         let json = r#"{
             "thread": { "post": {
                 "uri": "at://did:plc:abc/app.bsky.feed.post/main",
-                "author": { "handle": "ana.bsky.social" },
-                "record": { "text": "Bakın", "createdAt": "2024-05-06T12:34:56Z" },
+                "author": { "handle": "main.bsky.social" },
+                "record": { "text": "Look", "createdAt": "2024-05-06T12:34:56Z" },
                 "embed": {
                     "$type": "app.bsky.embed.record#view",
                     "record": {
                         "$type": "app.bsky.embed.record#viewRecord",
-                        "uri": "at://did:plc:def/app.bsky.feed.post/foto",
-                        "author": { "handle": "foto.bsky.social" },
+                        "uri": "at://did:plc:def/app.bsky.feed.post/photo",
+                        "author": { "handle": "photo.bsky.social" },
                         "value": { "$type": "app.bsky.feed.post", "text": "", "createdAt": "2024-05-05T10:00:00Z" },
                         "embeds": [{
                             "$type": "app.bsky.embed.images#view",
@@ -1292,7 +1295,7 @@ mod tests {
         "#;
 
         let post = post_view_to_post(&thread_from(json), "ana.bsky.social");
-        let quote = post.quote.expect("yalnızca görselli alıntı korunmalı");
+        let quote = post.quote.expect("an image-only quote must be kept");
         assert!(quote.text.is_empty());
         assert_eq!(quote.media.len(), 2);
         assert_eq!(quote.media[1].url, "https://cdn.bsky.app/img/b.jpg");
@@ -1305,15 +1308,16 @@ mod tests {
                 "post": {
                     "uri": "at://did:plc:main/app.bsky.feed.post/main1",
                     "author": { "handle": "main.bsky.social" },
-                    "record": { "text": "Ana gönderi" },
+                    "record": { "text": "Main post" },
                     "replyCount": 87
                 },
                 "replies": [
-                    { "post": { "uri": "at://did:plc:reply/app.bsky.feed.post/reply1", "record": { "text": "yanıt" } } }
+                    { "post": { "uri": "at://did:plc:reply/app.bsky.feed.post/reply1", "record": { "text": "reply" } } }
                 ]
             }
         }"#;
-        let response: ThreadResponse = serde_json::from_str(json).expect("thread fixture geçerli");
+        let response: ThreadResponse =
+            serde_json::from_str(json).expect("the thread fixture must be valid");
         let post = thread_view_to_post(&response.thread, "main.bsky.social");
         assert_eq!(post.stats.replies, 87);
         assert_eq!(post.extra_label, None);

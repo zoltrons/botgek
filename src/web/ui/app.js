@@ -1,25 +1,22 @@
-/* ============================================================================
-   BOTGEK kontrol paneli · istemci mantığı
+/* BOTGEK control panel · client logic
 
-   Sunucu sözleşmesi (Rust tarafı, src/web/mod.rs):
-     GET  /api/info           → { version, full_version, display_version, is_release,
-                                  is_dirty, git_sha, git_tag, commits_since_tag,
-                                  build_date, target, port }
-     GET  /api/settings       → AppSettings (snake_case)
-     POST /api/settings       → AppSettings gövdesi
-     GET  /api/discord/roles  → [{ guild_id, guild_name, roles[] }]
+   Server contract (Rust side, src/web/mod.rs):
+     GET  /api/info             → { version, full_version, display_version, is_release,
+                                    is_dirty, git_sha, git_tag, commits_since_tag,
+                                    build_date, target, port }
+     GET  /api/settings         → AppSettings (snake_case)
+     POST /api/settings         → AppSettings body
+     GET  /api/discord/roles    → [{ guild_id, guild_name, roles[] }]
      GET  /api/discord/channels → [{ guild_id, guild_name, channels[] }]
-     GET  /api/health         → "OK"
+     GET  /api/health           → "OK"
 
-   Kapsam (scope): 'global' genel varsayılanlardır; bir sunucu kimliği seçilirse o
-   sunucuya özel ayarlar düzenlenir. Sunucu ve kanal ayarı **bölüm bazlı sparse**'tır:
-   yalnızca kullanıcının bilerek değiştirdiği bölümler saklanır. Kanal çözümlemesi
-   global → sunucu → (yalnızca thread için) parent → kanal sırasındadır; kategori mirası
-   yoktur.
+   Scope: 'global' holds the defaults; with a server id that server's settings are edited.
+   Server and channel settings are **sparse per section**: only sections the user changed on
+   purpose are stored. A channel resolves in the order global → server → parent (threads
+   only) → channel; categories are not inherited.
 
-   Kural: panelde satır içi olay yöneticisi (onclick=) ve satır içi stil yoktur;
-   CSP script-src 'self' bu yüzden gevşetilmedi.
-   ========================================================================= */
+   Rule: no inline event handlers (onclick=) or inline styles in the panel, so the CSP can
+   stay at script-src 'self'. */
 'use strict';
 
 async function apiFetch(path, options = {}) {
@@ -29,27 +26,27 @@ async function apiFetch(path, options = {}) {
     });
     if (response.status === 401) {
         window.location.replace('/login');
-        throw new Error('Oturum süresi doldu');
+        throw new Error('The session has expired');
     }
     return response;
 }
 
-/* ── sabitler: Rust varsayılanlarıyla birebir aynı ───────────────────────── */
+/* Constants: identical to the Rust defaults. */
 const MODULE_KEYS = ['twitter', 'tiktok', 'instagram', 'reddit', 'bluesky', 'spotify', 'twitch', 'kick', 'xbox', 'pixiv', 'tumblr', 'facebook', 'youtube', 'letterboxd', 'miniflux', 'amazon', 'trendyol', 'hepsiburada', 'steam', 'artstation', 'ai_chat'];
 const MODULE_DEFAULTS = { twitter: true, tiktok: true, instagram: true, reddit: true, bluesky: true, spotify: true, twitch: true, kick: true, xbox: true, pixiv: true, tumblr: true, facebook: true, youtube: true, letterboxd: true, miniflux: true, amazon: true, trendyol: true, hepsiburada: true, steam: true, artstation: true, ai_chat: true };
 const MODULE_LABELS = {
     twitter: 'Twitter / X', tiktok: 'TikTok', instagram: 'Instagram', reddit: 'Reddit',
     bluesky: 'Bluesky', spotify: 'Spotify', twitch: 'Twitch', kick: 'Kick', xbox: 'Xbox', pixiv: 'Pixiv', tumblr: 'Tumblr',
-    facebook: 'Facebook', youtube: 'YouTube', letterboxd: 'Letterboxd', miniflux: 'Miniflux', amazon: 'Amazon', trendyol: 'Trendyol', hepsiburada: 'Hepsiburada', steam: 'Steam', artstation: 'ArtStation', ai_chat: 'AI sohbet'
+    facebook: 'Facebook', youtube: 'YouTube', letterboxd: 'Letterboxd', miniflux: 'Miniflux', amazon: 'Amazon', trendyol: 'Trendyol', hepsiburada: 'Hepsiburada', steam: 'Steam', artstation: 'ArtStation', ai_chat: 'AI chat'
 };
 const AI_DEFAULTS = { model: 'openai/gpt-oss-120b', system_prompt: '' };
 
-/* Sunucuya özel ayar **bölümleri** (sparse override). Bir bölüm sabitlendiğinde bütün
-   olarak geneli ezer; sabitlenmeyen bölüm genelden miras alır (alan bazlı kısmi miras yok). */
+/* **Sections** of the server settings (sparse overrides). A pinned section replaces the
+   global one as a whole; an unpinned one is inherited (no partial inheritance per field). */
 const BLOCK_KEYS = ['modules', 'role_filters', 'ai', 'engine'];
-const BLOCK_LABELS = { modules: 'Modüller', role_filters: 'Rol filtresi', ai: 'AI persona', engine: 'Dönüştürme motoru' };
+const BLOCK_LABELS = { modules: 'Modules', role_filters: 'Role filter', ai: 'AI persona', engine: 'Conversion engine' };
 
-/* Bütün platformlar native karttır: motor modu, yedek alan adı ve proxy yedeği yoktur. */
+/* Every platform uses a native card: no engine mode, fallback domain or proxy fallback. */
 const ENGINE_PLATFORMS = [
     { key: 'twitter', label: 'Twitter / X' },
     { key: 'tiktok', label: 'TikTok' },
@@ -100,38 +97,38 @@ const ENGINE_DEFAULTS = {
     }
 };
 
-/* Emoji alanlarının okunabilir adları (hem ipucu hem değişiklik özeti için). */
+/* Readable names of the emoji fields (for hints and the change summary). */
 const EMOJI_FIELDS = [
-    { key: 'verified', label: 'doğrulama işareti' },
-    { key: 'replies', label: 'yanıt' },
+    { key: 'verified', label: 'verified mark' },
+    { key: 'replies', label: 'reply' },
     { key: 'reposts', label: 'repost' },
-    { key: 'likes', label: 'beğeni' },
-    { key: 'views', label: 'görüntülenme' },
-    { key: 'translation', label: 'çeviri notu' },
-    { key: 'twitter', label: 'X logosu' },
-    { key: 'instagram', label: 'Instagram logosu' },
-    { key: 'reddit', label: 'Reddit logosu' },
-    { key: 'quote', label: 'alıntı' }
+    { key: 'likes', label: 'like' },
+    { key: 'views', label: 'views' },
+    { key: 'translation', label: 'translation note' },
+    { key: 'twitter', label: 'X logo' },
+    { key: 'instagram', label: 'Instagram logo' },
+    { key: 'reddit', label: 'Reddit logo' },
+    { key: 'quote', label: 'quote' }
 ];
 
-/* Değişiklik özetinde yol yerine insan dili göstermek için sözlük. */
+/* Labels shown instead of paths in the change summary. */
 const DIFF_LABELS = {
-    'ai.model': 'AI modeli',
-    'ai.system_prompt': 'AI kişiliği',
-    'engine.max_video_mb': 'Maks. video boyutu',
-    'engine.show_metrics': 'Etkileşim metrikleri',
-    'engine.show_timestamp': 'Gönderi tarihi',
-    'engine.show_community_note': 'Topluluk notu',
-    'engine.show_quote': 'Alıntılanan gönderi',
-    'engine.auto_translate': 'Otomatik çeviri',
-    'engine.impersonate_user': 'Taklit',
-    'engine.impersonate_skip_replies': 'Yanıtlarda yanıtı koru',
-    'engine.delete_original': 'Özgün mesajı sil',
-    'engine.respond_to_bots': 'Bot mesajlarına yanıt',
-    'engine.sensitive_mode': 'Hassas içerik modu'
+    'ai.model': 'AI model',
+    'ai.system_prompt': 'AI persona',
+    'engine.max_video_mb': 'Max. video size',
+    'engine.show_metrics': 'Engagement metrics',
+    'engine.show_timestamp': 'Post date',
+    'engine.show_community_note': 'Community note',
+    'engine.show_quote': 'Quoted post',
+    'engine.auto_translate': 'Automatic translation',
+    'engine.impersonate_user': 'Impersonation',
+    'engine.impersonate_skip_replies': 'Keep replies as replies',
+    'engine.delete_original': 'Delete the original message',
+    'engine.respond_to_bots': 'Respond to bot messages',
+    'engine.sensitive_mode': 'Sensitive content mode'
 };
 
-/* ── durum ───────────────────────────────────────────────────────────────── */
+/* State */
 let BOTGEK_INFO = {
     version: '', full_version: '', display_version: '',
     is_release: false, is_dirty: false, git_sha: '', git_tag: null,
@@ -147,12 +144,12 @@ let appSettings = {
 };
 let activeServer = 'global';
 let activeChannel = null;
-/* İstemci tarafı **sparse ayna**: sunucu kimliği → sabitlenmiş bölümler
-   (`{ engine: true, modules: true }`). Sunucuya gönderilmez; kaydederken
-   `buildGuildsPayload` gövdeyi bu aynadan üretir. */
+/* Client-side **sparse mirror**: server id → pinned sections
+   (`{ engine: true, modules: true }`). Never sent; `buildGuildsPayload` builds the body from
+   it when saving. */
 let rawOverrides = {};
-/* Sunucudan gelen sparse gövdenin kanal kısmı; API çevrimdışı olsa da kayıtlı
-   kanalların ve bilinmeyen kanal kimliklerinin kaybolmaması için tutulur. */
+/* Channel part of the sparse body from the server; kept so that saved channels and unknown
+   channel ids are not lost even when the API is offline. */
 let rawGuildPayload = {};
 let channelConfigs = {};
 let currentModule = 'twitter';
@@ -166,18 +163,19 @@ let dirty = false;
 let savedSnapshot = '';
 let pickerCursor = -1;
 let modalAction = null;
-/* Onay penceresi açılırken odaktaki öğe: kapanınca odak buraya döner. */
+/* Element focused when the confirmation dialog opened: focus returns to it. */
 let modalReturnFocus = null;
-/* "Kaydedildi" onayının geri alma zamanlayıcısı (yerinde onay, bildirim değil). */
+/* Timer that reverts the in-place "Saved" confirmation. */
 let saveConfirmTimer = null;
-/* Sunucudaki ayarların yüklendiği andaki revizyonu (`ETag`): kayıt `If-Match` ile gönderir, başka sekme arada kaydettiyse sunucu 412 döner. */
+/* Revision of the settings at load time (`ETag`): a save sends it as `If-Match`, and the server
+   answers 412 if another tab saved in the meantime. */
 let settingsRevision = null;
 let toastTimer = null;
 let editRevision = 0;
 
 MODULE_KEYS.forEach(m => { appSettings.role_filters[m] = { mode: 'disabled', roles: [] }; });
 
-/* ── kısa yardımcılar ────────────────────────────────────────────────────── */
+/* Small helpers */
 const $ = (id) => document.getElementById(id);
 const qs = (selector) => document.querySelector(selector);
 const qsa = (selector) => Array.prototype.slice.call(document.querySelectorAll(selector));
@@ -200,10 +198,10 @@ function scrollToSection(id) {
     el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
 }
 
-/* ══ AYAR NESNESİ ═══════════════════════════════════════════════════════════ */
+/* Settings object */
 
-/* Eksik alanları (eski kayıtlar, elle düzenlenmiş settings.json, kısmi sunucu
-   ayarları) varsayılanlarla doldurur; eksik alan erişimi paneli kırıyordu. */
+/* Fills missing fields (old records, hand-edited settings.json, partial server settings) with
+   the defaults; reading a missing field would break the panel. */
 function ensureConfigShape(cfg) {
     cfg.modules = cfg.modules || {};
     MODULE_KEYS.forEach(key => {
@@ -226,11 +224,11 @@ function ensureConfigShape(cfg) {
     return cfg;
 }
 
-/* Motor ayarlarını (eski `components_v2` alanı dahil) güncel şemaya taşır. */
+/* Brings engine settings (including the old `components_v2` field) to the current schema. */
 function getEngineConfig(cfg) {
     cfg.engine = cfg.engine || {};
     const engine = cfg.engine;
-    // Kaldırılan proxy alanları eski kayıtlarda kalmış olabilir; sunucuya geri gönderilmez.
+    // Old records may still have removed proxy fields; they are not sent back to the server.
     delete engine.modes;
     delete engine.domains;
     delete engine.fallback_to_proxy;
@@ -258,9 +256,9 @@ function clone(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
-/* **Tek çözümleme (Rust `AppSettings::layered` ile aynı semantik):** bölüm override'da varsa
-   onu **bütün olarak**, yoksa geneli alır. AI bloğu istisnası: boş model/kişilik alanları
-   genelden doldurulur (eski davranış korunur). */
+/* **Single resolution (same semantics as `AppSettings::layered` in Rust):** a section comes from
+   the override **as a whole** if present, otherwise from global. Exception: empty model/persona
+   fields of the AI block are filled from global. */
 function resolveSettings(global, override) {
     const over = override || {};
     const pickBlock = (key) => clone(over[key] !== undefined && over[key] !== null ? over[key] : global[key]);
@@ -283,15 +281,15 @@ function normalizeChannel(channel) {
     const item = channel || {};
     return {
         id: String(item.id || ''),
-        name: String(item.name || item.id || 'kanal'),
+        name: String(item.name || item.id || 'channel'),
         kind: String(item.kind || 'text').toLowerCase(),
         parent_id: item.parent_id === null || item.parent_id === undefined ? null : String(item.parent_id),
         nsfw: !!item.nsfw
     };
 }
 
-/* Kanal çözümlemesi backend ile aynı sırayı kullanır. Kategori (forum dahil)
-   ebeveyn değildir; yalnızca Discord thread türleri parent_id üzerinden miras alır. */
+/* Channels resolve in the same order as in the backend. A category (or forum) is not a parent;
+   only Discord thread types inherit through parent_id. */
 function resolveChannelSettings(global, guildOverride, parentOverride, channelOverride, channel) {
     let resolved = ensureConfigShape(resolveSettings(global, guildOverride));
     if (isThreadChannel(channel)) resolved = ensureConfigShape(resolveSettings(resolved, parentOverride));
@@ -334,15 +332,15 @@ function inheritanceSource(blockKey, guildId, channelId) {
     const channel = channelById(guildId, channelId);
     const pins = rawOverrides[guildId] || {};
     const channelPins = pins.channels && pins.channels[channelId];
-    if (channelPins && channelPins[blockKey]) return 'kanal';
+    if (channelPins && channelPins[blockKey]) return 'channel';
     if (isThreadChannel(channel) && channel.parent_id) {
         const parentPins = pins.channels && pins.channels[channel.parent_id];
-        if (parentPins && parentPins[blockKey]) return 'parent kanal';
+        if (parentPins && parentPins[blockKey]) return 'parent channel';
     }
-    return pins[blockKey] ? 'sunucu' : 'global';
+    return pins[blockKey] ? 'server' : 'global';
 }
 
-/* Sunucunun **sabitlenmiş bölümleri** (istemci tarafı sparse ayna). Genel kapsamda null. */
+/* The server's **pinned sections** (client-side sparse mirror). null in the global scope. */
 function overrideOf(guildId) {
     return (guildId !== 'global' && rawOverrides[guildId]) ? rawOverrides[guildId] : null;
 }
@@ -352,9 +350,9 @@ function channelOverrideOf(guildId, channelId) {
     return guild && guild.channels && guild.channels[channelId] ? guild.channels[channelId] : null;
 }
 
-/* Kapsamın çalışma kopyası. Genel kapsamda genelin kendisi; sunucu kapsamında
-   genel+override çözümlemesinin **bağımsız** kopyası. Sunucuda kayıt yoksa genel ayarlar
-   mutasyona uğramasın diye kopya açılır (miras görünür, kaydedilene kadar yazılmaz). */
+/* Working copy of the scope: global itself, or for a server an **independent** copy of the
+   global+override resolution. A server without a record gets a copy too, so the global settings
+   are never mutated (inherited values are visible but not written until saved). */
 function getActiveConfig() {
     if (activeServer === 'global') return ensureConfigShape(appSettings);
     if (!appSettings.guilds) appSettings.guilds = {};
@@ -397,7 +395,7 @@ function syncConfigObject(target, source) {
     });
 }
 
-/* Bu bölüm o sunucuda **bilerek** değiştirildi mi? */
+/* Was this section changed **on purpose** in that server? */
 function isBlockOverridden(blockKey) {
     if (activeServer === 'global') return false;
     if (activeChannel) {
@@ -408,20 +406,20 @@ function isBlockOverridden(blockKey) {
     return !!(override && override[blockKey]);
 }
 
-/* En az bir bölümü sabitlenmiş sunucu "özel" sayılır (kaydı varsa değil). */
+/* A server counts as custom if at least one section is pinned, not merely because it has a record. */
 function isServerCustomized(guildId) {
     const override = overrideOf(guildId);
     return !!override && (BLOCK_KEYS.some(key => !!override[key]) || !!(override.channels && Object.keys(override.channels).length));
 }
 
-/* İlk düzenlemede o bölümü sabitler (miras → özel). Değer çalışma kopyasından okunur ve
-   blok **tam** yazılır (`GuildOverride` sözleşmesi: eksik alt anahtar kod varsayılanına
-   düşer, genelin o anki değerine değil).
+/* Pins the section on its first edit (inherited → custom). The value is read from the working copy
+   and the block is written **in full** (`GuildOverride` contract: a missing subkey falls back to the
+   code default, not to the current global value).
 
-   Sıra kritiktir: **önce sabitle, sonra oku.** `getActiveConfig()` sabitlenmemiş bölümleri
-   çözümlenmiş (miras) değerlerle tazeler; sabitlemeden önce çağrılırsa kullanıcının bu
-   düzenlemede modele yazdığı değişiklik (ör. rol listesine eklenen rol — DOM'dan yeniden
-   okunamaz) silinir ve kaydetme gövdesine hiç girmezdi. */
+   The order matters: **pin first, then read.** `getActiveConfig()` refreshes unpinned sections with
+   resolved (inherited) values; called before pinning it would erase the edit the user just made to
+   the model (e.g. a role added to the list, which cannot be read back from the DOM) and the edit
+   would never reach the save body. */
 function ensureBlockOverridden(blockKey) {
     if (activeServer === 'global') return;
     if (isBlockOverridden(blockKey)) return;
@@ -436,15 +434,15 @@ function ensureBlockOverridden(blockKey) {
     } else if (!rawOverrides[activeServer][blockKey]) {
         rawOverrides[activeServer][blockKey] = true;
     }
-    // Yalnızca AI bloğu başlangıç değerini çalışma kopyasından alır; diğer bölümler
-    // `commitDomToActiveConfig` ile DOM'dan yeniden okunur (tazeleme gerekmez).
+    // Only the AI block takes its initial value from the working copy; `commitDomToActiveConfig`
+    // reads the other sections from the DOM again.
     if (blockKey !== 'ai') return;
     const cfg = getActiveConfig();
     if (activeChannel) rawGuildPayload[activeServer].channels[activeChannel].ai = clone(cfg.ai);
     else rawGuildPayload[activeServer].ai = clone(cfg.ai);
 }
 
-/* Bir bölümü genele sıfırlar: değerler genelden tazelenir, sabitleme kaldırılır. */
+/* Resets a section to global: refreshes its values and removes the pin. */
 function resetBlockToGlobal(blockKey) {
     if (activeServer === 'global') return;
     const cfg = getActiveConfig();
@@ -469,7 +467,7 @@ function resetBlockToGlobal(blockKey) {
     markDirty();
     refreshScope();
     renderUI();
-    showToast(BLOCK_LABELS[blockKey] + ' · genele sıfırlandı');
+    showToast(BLOCK_LABELS[blockKey] + ' · reset to global');
 }
 
 function getCurFilter() {
@@ -479,8 +477,8 @@ function getCurFilter() {
     return cfg.role_filters[currentModule];
 }
 
-/* Sunucudan gelen gövdeyi çalışma modeline çevirir: genel ayarlar tam şemaya,
-   sunucu kayıtları **sparse ayna + çözümlenmiş tam kopya** olarak açılır. */
+/* Turns the body from the server into the working model: global settings get the full schema, server
+   records become a **sparse mirror + resolved full copy**. */
 function normalizeFromServer(data) {
     const global = ensureConfigShape({
         modules: Object.assign({}, MODULE_DEFAULTS, (data && data.modules) || {}),
@@ -540,7 +538,7 @@ function normalizeFromServer(data) {
     };
 }
 
-/* Sunucu kayıtlarının **sparse** gövdesi: yalnızca sabitlenmiş bölümler yazılır. */
+/* **Sparse** body of the server records: only pinned sections are written. */
 function buildGuildsPayload() {
     const out = {};
     const guildIds = {};
@@ -579,8 +577,8 @@ function buildGuildsPayload() {
     return out;
 }
 
-/* Panelin sunucuya göndereceği gövde — kaydedilen tek gerçek; dirty karşılaştırması da
-   bunun üzerinden yapılır (böylece bir bölümü sabitlemek gerçek bir değişiklik sayılır). */
+/* Body the panel sends to the server. The dirty comparison uses it too, so pinning a section
+   counts as a real change. */
 function buildPayload() {
     return {
         modules: appSettings.modules,
@@ -591,9 +589,8 @@ function buildPayload() {
     };
 }
 
-/* ══ DEĞİŞİKLİK TAKİBİ ══════════════════════════════════════════════════════
-   Kaydedilmemiş değişiklik hem sekme kapanışında uyarı, hem de "N alan
-   değişti" özeti için kullanılır. Sadece okuma amaçlı bir yaprak karşılaştırması. */
+/* Change tracking: a read-only comparison of the leaves, used for the warning when the tab closes
+   and for the "N fields changed" summary. */
 
 function flatten(value, prefix, out) {
     if (value === null || typeof value !== 'object') {
@@ -623,11 +620,11 @@ function labelFor(path) {
     if (parts[0] === 'guilds' && parts.length > 2) return labelFor(parts.slice(2).join('.'));
     if (DIFF_LABELS[path]) return DIFF_LABELS[path];
     const last = parts[parts.length - 1];
-    if (parts[0] === 'modules') return 'Modül: ' + (MODULE_LABELS[last] || last);
+    if (parts[0] === 'modules') return 'Module: ' + (MODULE_LABELS[last] || last);
     if (parts[0] === 'role_filters') {
         const mod = MODULE_LABELS[parts[1]] || parts[1];
-        if (last === 'mode') return 'Filtre modu: ' + mod;
-        if (last === 'roles') return 'Rol listesi: ' + mod;
+        if (last === 'mode') return 'Filter mode: ' + mod;
+        if (last === 'roles') return 'Role list: ' + mod;
     }
     if (parts.indexOf('emojis') > -1) {
         const field = EMOJI_FIELDS.filter(f => f.key === last)[0];
@@ -641,14 +638,14 @@ function markDirty() {
     editRevision++;
 }
 
-/* Kayıt durumu: ray göstergesi + dar ekranda çıkan kaydetme çubuğu. */
+/* Save state: the rail indicator + the save bar on narrow screens. */
 function updateDirtyUI() {
     const changes = dirty ? changedFields() : [];
     const line = $('dirty-indicator');
     const text = $('dirty-text');
     if (line) line.classList.toggle('is-dirty', dirty);
     if ($('dirty-led')) $('dirty-led').dataset.state = dirty ? 'pending' : 'ok';
-    if (text) text.textContent = dirty ? changes.length + ' alan değişti' : 'kayıtlı';
+    if (text) text.textContent = dirty ? changes.length + ' fields changed' : 'saved';
 
     const dock = $('dock');
     if (!dock) return;
@@ -656,15 +653,15 @@ function updateDirtyUI() {
         const names = changes.map(labelFor);
         const head = names.slice(0, 3).join(' · ');
         const rest = names.length > 3 ? ' +' + (names.length - 3) : '';
-        $('dock-text').textContent = 'kaydedilmemiş: ' + (head || 'değişiklik') + rest;
+        $('dock-text').textContent = 'unsaved: ' + (head || 'changes') + rest;
     }
     dock.hidden = !dirty;
 }
 
-/* Ayarlar satırındaki anahtarlar, satırdaki başlık ve açıklamayı **işaret eder**: ekran
-   okuyucu kısa adı ve nedeni birlikte duyurur. HTML'deki `aria-label` yalnızca yedek kalır
-   (JavaScript yoksa ad yine doğru olur); bağlama çalışınca kaldırılır. Id'ler burada
-   üretildiği için yeni bir kart eklemek yeterlidir, elle id yazmak gerekmez. */
+/* A switch in a settings row **points at** the row's title and hint, so screen readers announce the
+   short name together with the reason. The `aria-label` in the HTML is only a fallback without
+   JavaScript and is removed once the link is set. The ids are generated here, so a new card needs
+   no hand-written ids. */
 function wireSwitchLabels() {
     qsa('[data-engine-switch]').forEach(input => {
         const tile = input.closest('.tile');
@@ -684,8 +681,8 @@ function wireSwitchLabels() {
     });
 }
 
-/* Bir alan değişti: ilgili **bölümü** o sunucuda sabitler (miras → özel), dirty işaretler.
-   `blockKey` çağrı yerinde verilir (her bölüm kendi denetimlerini bildirir). */
+/* A field changed: pins its **section** in that server (inherited → custom) and marks it dirty.
+   The caller passes `blockKey` (each section reports its own controls). */
 function onConfigModified(blockKey) {
     const firstPin = blockKey && activeServer !== 'global' && !isBlockOverridden(blockKey);
     if (firstPin) {
@@ -698,9 +695,8 @@ function onConfigModified(blockKey) {
     updateDirtyUI();
 }
 
-/* ══ DOM ↔ AYAR EŞLEMESİ ════════════════════════════════════════════════════
-   Tek kaynak data-* öznitelikleri ve kimliklerdir: yeni bir alan eklemek için
-   yalnızca index.html'e bir öğe ve burada ilgili listeye bir anahtar yeter. */
+/* DOM ↔ settings mapping. The data-* attributes and ids are the only source: a new field needs just an
+   element in index.html and a key in the matching list here. */
 
 function readModulesDom() {
     const modules = {};
@@ -765,7 +761,7 @@ function writeEngineDom(engine) {
     if (sensitive) sensitive.value = engine.sensitive_mode === 'allow_in_nsfw' ? 'allow_in_nsfw' : 'hide_always';
 }
 
-/* Panelden sunucuya gönderilecek gövdeyi DOM'dan toplar. */
+/* Collects the body for the server from the DOM. */
 function commitDomToActiveConfig(blockKey) {
     const cfg = getActiveConfig();
     const writable = key => (!blockKey || blockKey === key) && (activeServer === 'global' || isBlockOverridden(key));
@@ -787,7 +783,7 @@ function commitDomToActiveConfig(blockKey) {
     return cfg;
 }
 
-/* ══ GÖRÜNÜM GÜNCELLEMELERİ ════════════════════════════════════════════════ */
+/* View updates */
 
 function updateModuleUI() {
     const modules = readModulesDom();
@@ -797,11 +793,11 @@ function updateModuleUI() {
         if (on) active++;
         const label = $('status-' + key);
         if (label) {
-            label.textContent = on ? 'Aktif' : 'Devre dışı';
+            label.textContent = on ? 'Active' : 'Off';
             label.classList.toggle('is-on', on);
         }
     });
-    if ($('active-modules-count')) $('active-modules-count').textContent = active + '/' + MODULE_KEYS.length + ' aktif';
+    if ($('active-modules-count')) $('active-modules-count').textContent = active + '/' + MODULE_KEYS.length + ' active';
     if ($('nav-count-modules')) $('nav-count-modules').textContent = active + '/' + MODULE_KEYS.length;
     const hint = $('module-disabled-hint');
     if (hint) hint.hidden = !!modules[currentModule];
@@ -816,13 +812,13 @@ function updateModuleBadges() {
         const filter = cfg.role_filters[key] || { mode: 'disabled', roles: [] };
         const count = (filter.roles || []).length;
         if (filter.mode === 'blacklist') {
-            badge.textContent = 'kara liste · ' + count;
+            badge.textContent = 'blocklist · ' + count;
             badge.dataset.tone = 'blacklist';
         } else if (filter.mode === 'allowlist') {
-            badge.textContent = 'beyaz liste · ' + count;
+            badge.textContent = 'allowlist · ' + count;
             badge.dataset.tone = 'allowlist';
         } else {
-            badge.textContent = 'filtre yok';
+            badge.textContent = 'no filter';
             delete badge.dataset.tone;
         }
     });
@@ -836,12 +832,12 @@ function updateNavCounts() {
     }).length;
     if ($('nav-count-roles')) $('nav-count-roles').textContent = filtered + '/' + MODULE_KEYS.length;
     const model = (cfg.ai.model || '').split('/').pop();
-    const state = cfg.modules.ai_chat ? (model || 'hazır') : 'modül kapalı';
+    const state = cfg.modules.ai_chat ? (model || 'ready') : 'module off';
     if ($('nav-count-ai')) $('nav-count-ai').textContent = state;
     if ($('ai-state')) $('ai-state').textContent = state;
 }
 
-/* Motor satırı: her platform sabit native karttır. */
+/* Engine row: every platform uses a fixed native card. */
 function updateEngineNote(key) {
     const note = $('engine-note-' + key);
     if (note) {
@@ -857,29 +853,28 @@ function updateEngineSummary() {
     if (video && $('engine-max-video-value')) $('engine-max-video-value').textContent = video.value + ' MB';
 
     const parts = [nativeCount + '/' + ENGINE_PLATFORMS.length + ' native'];
-    parts.push('V2 kart');
-    if (engine.impersonate_user) parts.push('taklit');
-    if (engine.auto_translate) parts.push('otomatik çeviri');
+    parts.push('V2 card');
+    if (engine.impersonate_user) parts.push('impersonation');
+    if (engine.auto_translate) parts.push('automatic translation');
     if ($('engine-summary')) $('engine-summary').textContent = parts.join(' · ');
     if ($('nav-count-engine')) $('nav-count-engine').textContent = nativeCount + '/' + ENGINE_PLATFORMS.length;
 }
 
-/* Modül satırındaki adres: bütün platformlar native karttır. */
+/* Address in the module row: every platform uses a native card. */
 function updatePlatformHosts() {
-    qsa('[data-host-key]').forEach(el => { el.textContent = 'native embed · bot çözer'; });
+    qsa('[data-host-key]').forEach(el => { el.textContent = 'native embed · read by the bot'; });
 }
 
-/* Motor bölümündeki alan bağımlılıkları. "Yanıtlarda yanıtı koru" yalnızca "Kullanıcıyı
-   taklit et" açıkken anlamlıdır (`should_impersonate = impersonate_user && !(isReply &&
-   impersonate_skip_replies)`); taklit kapalıyken alan devre dışı bırakılır ki kullanıcı
-   etkisiz bir ayar değiştirmesin. */
+/* Dependencies between engine fields. "Keep replies as replies" matters only while "Impersonate the
+   user" is on (`should_impersonate = impersonate_user && !(isReply && impersonate_skip_replies)`);
+   otherwise the field is disabled so nobody changes a setting without effect. */
 function updateEngineDependencies() {
     const engine = getEngineConfig(getActiveConfig());
     qsa('[data-engine-switch="impersonate_skip_replies"]').forEach(el => {
         el.disabled = !engine.impersonate_user;
         const tile = el.closest('.tile');
         if (tile) tile.classList.toggle('is-disabled', el.disabled);
-        el.title = el.disabled ? '"Kullanıcıyı taklit et" kapalı: bu ayar etkisizdir' : '';
+        el.title = el.disabled ? '"Impersonate the user" is off: this setting has no effect' : '';
     });
 }
 
@@ -893,7 +888,7 @@ function updatePresetChips() {
     qsa('[data-model-preset]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.modelPreset === model));
 }
 
-/* ══ ROL FİLTRESİ STÜDYOSU ═════════════════════════════════════════════════ */
+/* Role filter studio */
 
 function getFilterModeDom() {
     const checked = qs('input[name="filter-mode"]:checked');
@@ -903,9 +898,9 @@ function getFilterModeDom() {
 function updateFilterModeUI(mode) {
     const badge = $('filter-mode-badge');
     if (badge) {
-        badge.textContent = mode === 'blacklist' ? 'kara liste' : (mode === 'allowlist' ? 'beyaz liste' : 'devre dışı');
+        badge.textContent = mode === 'blacklist' ? 'blocklist' : (mode === 'allowlist' ? 'allowlist' : 'disabled');
     }
-    if ($('role-count')) $('role-count').textContent = (getCurFilter().roles || []).length + ' rol';
+    if ($('role-count')) $('role-count').textContent = (getCurFilter().roles || []).length + ' roles';
 }
 
 function selectStudioModule(key) {
@@ -938,7 +933,7 @@ function setModelPreset(model) {
     updateNavCounts();
 }
 
-/* ── rol çipleri ─────────────────────────────────────────────────────────── */
+/* Role chips */
 function renderRoleChips() {
     const container = $('chips-container');
     if (!container) return;
@@ -948,7 +943,7 @@ function renderRoleChips() {
     if (!roles.length) {
         const hint = document.createElement('span');
         hint.className = 'chips-empty';
-        hint.textContent = 'Bu modül için rol eklenmedi.';
+        hint.textContent = 'No roles added for this module.';
         container.appendChild(hint);
         updateFilterModeUI(getFilterModeDom());
         return;
@@ -958,7 +953,7 @@ function renderRoleChips() {
         const matched = discordRoles.filter(r => r.id === roleId)[0];
         const chip = document.createElement('span');
         chip.className = 'chip-role';
-        chip.title = matched ? '@' + matched.name + ' · ' + roleId : 'Rol bulunamadı: ' + roleId;
+        chip.title = matched ? '@' + matched.name + ' · ' + roleId : 'Role not found: ' + roleId;
 
         const dot = document.createElement('span');
         dot.className = 'role-dot';
@@ -972,7 +967,7 @@ function renderRoleChips() {
         main.appendChild(name);
         const sub = document.createElement('span');
         sub.className = 'chip-role-id';
-        sub.textContent = matched ? roleId : 'sunucuda bulunamadı';
+        sub.textContent = matched ? roleId : 'not found in the server';
         main.appendChild(sub);
         chip.appendChild(main);
 
@@ -980,7 +975,7 @@ function renderRoleChips() {
         remove.type = 'button';
         remove.className = 'chip-remove';
         remove.textContent = '×';
-        remove.setAttribute('aria-label', (matched ? matched.name : roleId) + ' rolünü listeden çıkar');
+        remove.setAttribute('aria-label', (matched ? matched.name : roleId) + ': remove this role from the list');
         remove.addEventListener('click', () => removeRole(index));
         chip.appendChild(remove);
 
@@ -1010,11 +1005,9 @@ function removeRole(index) {
     renderRolePickerList($('role-search-input') ? $('role-search-input').value : '');
 }
 
-/* Rol kimliği doğrulaması **sunucu kuralıyla birebir aynı** (`RoleFilterSettings::sanitize`):
-   yalnızca rakam, `u64` aralığında ve `> 0`. Değer kanonik ondalık biçime çevrilir; böylece
-   panelin gönderdiği kimlik ile sunucunun kaydettiği kimlik aynı olur. Aksi hâlde panel
-   geçersiz bir kimliği (ör. 21+ haneli ya da `0`) çip olarak gösterir ama sunucu kaydetme
-   sırasında onu sessizce düşürürdü. */
+/* Role ids are validated with **exactly the server's rule** (`RoleFilterSettings::sanitize`): digits
+   only, within `u64` and `> 0`, converted to the canonical decimal form. Otherwise the panel would
+   show an invalid id (e.g. 21+ digits or `0`) as a chip that the server silently drops when saving. */
 const MAX_ROLE_ID = 18446744073709551615n;
 function normalizeRoleId(raw) {
     const text = String(raw === undefined || raw === null ? '' : raw).trim();
@@ -1029,7 +1022,7 @@ function normalizeRoleId(raw) {
     return value.toString();
 }
 
-/* Elle girilen kimlikler: virgül/boşlukla ayrılabilir; sunucunun kuralı uygulanır. */
+/* Ids typed by hand, separated by commas/spaces; the server's rule applies. */
 function addRoleFromInput() {
     const box = $('role-input-box');
     if (!box) return;
@@ -1046,7 +1039,7 @@ function addRoleFromInput() {
     });
     box.value = '';
     if (!added) {
-        showToast('eklenecek geçerli rol kimliği bulunamadı', true);
+        showToast('no valid role id to add', true);
         return;
     }
     onConfigModified('role_filters');
@@ -1056,7 +1049,7 @@ function addRoleFromInput() {
     renderRolePickerList($('role-search-input') ? $('role-search-input').value : '');
 }
 
-/* ── rol seçici ──────────────────────────────────────────────────────────── */
+/* Role picker */
 function pickerResults(query) {
     const q = (query || '').toLowerCase().trim();
     return discordRoles.filter(r => !q || r.name.toLowerCase().indexOf(q) > -1 || r.id.indexOf(q) > -1);
@@ -1073,18 +1066,18 @@ function renderRolePickerList(query) {
     const list = $('role-picker-list');
     if (!list) return;
     list.textContent = '';
-    // Önceki turdan kalan imleç adresi temizlenir: boş sonuç listesinde bayat id kalmasın.
+    // Clear the cursor left from the previous round: no stale id with an empty result list.
     const search = $('role-search-input');
     if (search) search.removeAttribute('aria-activedescendant');
     const results = pickerResults(query);
     if ($('role-picker-count')) $('role-picker-count').textContent = results.length + '/' + discordRoles.length;
 
     if (!discordRoles.length) {
-        list.appendChild(pickerMessage(rolesLoaded ? 'Bu kapsam için rol bulunamadı.' : 'Sunucu rolleri yükleniyor…'));
+        list.appendChild(pickerMessage(rolesLoaded ? 'No roles found for this scope.' : 'Loading server roles…'));
         return;
     }
     if (!results.length) {
-        list.appendChild(pickerMessage('Eşleşen rol yok.'));
+        list.appendChild(pickerMessage('No matching role.'));
         return;
     }
 
@@ -1093,8 +1086,8 @@ function renderRolePickerList(query) {
         const item = document.createElement('div');
         item.className = 'picker-item';
         item.setAttribute('role', 'option');
-        // Liste kutusu seçenekleri klavyeyle `aria-activedescendant` ile adreslenir: arama
-        // alanı odakta kalır (tek Tab durağı), ok tuşları imleci gezer.
+        // The listbox options are addressed from the keyboard with `aria-activedescendant`: the
+        // search field keeps the focus (a single Tab stop) and the arrow keys move the cursor.
         item.id = 'role-option-' + role.id;
         item.setAttribute('aria-selected', selected.indexOf(role.id) > -1 ? 'true' : 'false');
         if (selected.indexOf(role.id) > -1) item.classList.add('is-selected');
@@ -1116,8 +1109,8 @@ function renderRolePickerList(query) {
         id.className = 'picker-item-id';
         id.textContent = role.id;
         body.appendChild(id);
-        // Genel kapsamda tüm sunucuların rolleri listelenir: aynı adlı rolleri
-        // ayırt edebilmek için rolün hangi sunucuya ait olduğu yazılır.
+        // The global scope lists the roles of all servers: name the server so roles with the same
+        // name can be told apart.
         if (activeServer === 'global' && role.guild_name) {
             const guild = document.createElement('span');
             guild.className = 'picker-item-guild';
@@ -1129,7 +1122,7 @@ function renderRolePickerList(query) {
         if (selected.indexOf(role.id) > -1) {
             const check = document.createElement('span');
             check.className = 'picker-check';
-            check.textContent = 'seçili';
+            check.textContent = 'selected';
             item.appendChild(check);
         }
         list.appendChild(item);
@@ -1138,8 +1131,8 @@ function renderRolePickerList(query) {
     syncPickerActiveDescendant();
 }
 
-/* Arama alanındaki `aria-activedescendant`, ok tuşlarıyla gezinilen seçeneği gösterir:
-   ekran okuyucu odak taşımadan aktif seçeneği duyurur. */
+/* `aria-activedescendant` of the search field points at the option chosen with the arrow keys: a screen
+   reader announces it without moving the focus. */
 function syncPickerActiveDescendant() {
     const search = $('role-search-input');
     const list = $('role-picker-list');
@@ -1203,7 +1196,7 @@ function onPickerKeydown(e) {
     }
 }
 
-/* ══ KAPSAM (GENEL / SUNUCU) ═══════════════════════════════════════════════ */
+/* Scope (global / server) */
 
 function updateServerSelectDropdown() {
     const select = $('server-select');
@@ -1213,7 +1206,7 @@ function updateServerSelectDropdown() {
 
     const globalOption = document.createElement('option');
     globalOption.value = 'global';
-    globalOption.textContent = 'Genel / varsayılan · tüm sunucular';
+    globalOption.textContent = 'Global / default · all servers';
     select.appendChild(globalOption);
 
     const guilds = rawGuildsList.slice();
@@ -1223,11 +1216,12 @@ function updateServerSelectDropdown() {
     guilds.forEach(guild => {
         const option = document.createElement('option');
         option.value = guild.guild_id;
-        option.textContent = guild.guild_name + (isServerCustomized(guild.guild_id) ? ' · özel' : '');
+        option.textContent = guild.guild_name + (isServerCustomized(guild.guild_id) ? ' · custom' : '');
         select.appendChild(option);
     });
 
-    // Sunucu artık listede yoksa (bot atıldı vb.) görünmez kapsamda kalmayalım.
+    // If the server is no longer listed (e.g. the bot was removed), do not stay in an invisible
+    // scope.
     select.value = previous;
     if (select.value !== previous) {
         select.value = 'global';
@@ -1241,7 +1235,7 @@ function channelsForGuild(guildId) {
     const saved = rawGuildPayload[guildId] && rawGuildPayload[guildId].channels || {};
     Object.keys(saved).forEach(id => {
         if (!known.some(channel => channel.id === String(id))) {
-            known.push({ id: String(id), name: 'kanal ' + id + ' · kayıtlı', kind: 'text', parent_id: null, nsfw: false, offline: true });
+            known.push({ id: String(id), name: 'channel ' + id + ' · saved', kind: 'text', parent_id: null, nsfw: false, offline: true });
         }
     });
     return known;
@@ -1258,13 +1252,13 @@ function updateChannelSelect() {
     select.textContent = '';
     const inherit = document.createElement('option');
     inherit.value = '';
-    inherit.textContent = 'Tüm sunucu (kanal seçilmedi)';
+    inherit.textContent = 'Whole server (no channel selected)';
     select.appendChild(inherit);
     channelsForGuild(activeServer).forEach(channel => {
         const option = document.createElement('option');
         option.value = channel.id;
         const kind = channel.kind === 'forum' ? 'forum' : (isThreadChannel(channel) ? 'thread' : channel.kind);
-        option.textContent = '#' + channel.name + ' · ' + kind + (channel.offline ? ' · çevrimdışı' : '');
+        option.textContent = '#' + channel.name + ' · ' + kind + (channel.offline ? ' · offline' : '');
         select.appendChild(option);
     });
     select.value = previous || '';
@@ -1275,8 +1269,8 @@ function updateChannelSelect() {
     const status = $('channel-fetch-status');
     if (status) {
         status.textContent = channelFetchError
-            ? 'Kanal listesi alınamadı; kayıtlı kanallar korunuyor.'
-            : (channelsLoaded ? channelsForGuild(activeServer).length + ' kanal' : 'Kanal listesi yükleniyor…');
+            ? 'The channel list could not be fetched; saved channels are kept.'
+            : (channelsLoaded ? channelsForGuild(activeServer).length + ' channels' : 'Loading channel list…');
         status.dataset.tone = channelFetchError ? 'error' : '';
     }
 }
@@ -1290,17 +1284,16 @@ function updateScopeUI() {
     const guild = rawGuildsList.filter(g => g.guild_id === activeServer)[0];
     const pickerLabel = $('picker-scope-label');
     if (pickerLabel) {
-        // Genel kapsamda **tüm sunucuların** rolleri listelenir (picker'da sunucu adı da
-        // yazılır); etiket buna göre değişir, aksi hâlde genelde "sunucu rolü" yokmuş gibi
-        // okunuyordu.
-        pickerLabel.textContent = activeServer === 'global' ? 'Tüm sunuculardan rol seç' : 'Sunucudan rol seç';
+        // The global scope lists the roles of **all servers** (with the server name), so the label
+        // changes accordingly.
+        pickerLabel.textContent = activeServer === 'global' ? 'Pick a role from all servers' : 'Pick a role from the server';
     }
 
     if (activeServer === 'global') {
-        if (badge) { badge.textContent = 'genel varsayılan'; delete badge.dataset.tone; }
+        if (badge) { badge.textContent = 'global default'; delete badge.dataset.tone; }
         if (button) button.hidden = true;
         if (notice) notice.hidden = true;
-        if (echo) echo.textContent = 'genel varsayılan · tüm sunucular';
+        if (echo) echo.textContent = 'global default · all servers';
         updateBlockBadges();
         return;
     }
@@ -1310,25 +1303,25 @@ function updateScopeUI() {
     const channelCount = pinned.channels ? Object.keys(pinned.channels).length : 0;
     const customized = pinnedCount > 0 || channelCount > 0;
     if (badge) {
-        badge.textContent = customized ? pinnedCount + '/' + BLOCK_KEYS.length + ' bölüm özel' + (channelCount ? ' · ' + channelCount + ' kanal' : '') : 'miras alıyor';
+        badge.textContent = customized ? pinnedCount + '/' + BLOCK_KEYS.length + ' custom sections' + (channelCount ? ' · ' + channelCount + ' channels' : '') : 'inherits';
         badge.dataset.tone = customized ? 'custom' : 'inherit';
     }
     if (button) {
-        // Bölüm bazlı sıfırlama bölüm başlıklarındaki "genele sıfırla" ile yapılır; bu düğme
-        // yalnızca **tüm** sunucu kaydını silmek için görünür.
+        // Single sections are reset with "reset to global" in their headings; this button appears
+        // only for deleting the **whole** server record.
         button.hidden = !customized;
-        button.textContent = 'Varsayılana sıfırla';
+        button.textContent = 'Reset to default';
     }
     if (notice) notice.hidden = customized;
     if (echo) {
-        echo.textContent = (guild ? guild.guild_name : 'sunucu ' + activeServer) +
-            (activeChannel ? ' · kanal #' + activeChannel : (customized ? ' · ' + pinnedCount + '/' + BLOCK_KEYS.length + ' bölüm özel' : ' · genel varsayılanlar'));
+        echo.textContent = (guild ? guild.guild_name : 'server ' + activeServer) +
+            (activeChannel ? ' · channel #' + activeChannel : (customized ? ' · ' + pinnedCount + '/' + BLOCK_KEYS.length + ' custom sections' : ' · global defaults'));
     }
     updateBlockBadges();
 }
 
-/* Bölüm başlıklarındaki "miras / özel" rozeti ve "genele sıfırla" düğmesi.
-   Genel kapsamda bölüm override'ı anlamsızdır; rozet ve düğme gizlenir. */
+/* The "inherited / custom" badge and the "reset to global" button in the section headings. Both are
+   hidden in the global scope, where an override makes no sense. */
 function updateBlockBadges() {
     const guildScope = activeServer !== 'global';
     qsa('[data-block-badge]').forEach(el => {
@@ -1339,12 +1332,12 @@ function updateBlockBadges() {
         }
         const overridden = isBlockOverridden(el.dataset.blockBadge);
         el.hidden = false;
-        el.textContent = overridden ? 'özel · ' + (activeChannel ? 'kanal' : 'sunucu') : (activeChannel ? inheritanceSource(el.dataset.blockBadge, activeServer, activeChannel) : 'miras');
+        el.textContent = overridden ? 'custom · ' + (activeChannel ? 'channel' : 'server') : (activeChannel ? inheritanceSource(el.dataset.blockBadge, activeServer, activeChannel) : 'miras');
         el.dataset.tone = overridden ? 'custom' : 'inherit';
     });
     qsa('[data-block-reset]').forEach(el => {
         el.hidden = !(guildScope && isBlockOverridden(el.dataset.blockReset));
-        el.textContent = activeChannel ? 'miras ayarına sıfırla' : 'genele sıfırla';
+        el.textContent = activeChannel ? 'reset to inherited' : 'reset to global';
     });
 }
 
@@ -1374,16 +1367,16 @@ function onChannelChange() {
 function toggleServerCustomSettings() {
     if (activeServer === 'global' || !isServerCustomized(activeServer)) return;
     openModal({
-        kicker: 'kapsam',
-        title: 'Sunucu ayarlarını sıfırla',
-        body: 'Bu sunucuda sabitlenmiş bölümler silinecek ve sunucu genel varsayılanları miras alacak. Kanal bazlı ayarlar korunur. Kaydettiğinizde kalıcı olur.',
-        confirmLabel: 'Varsayılana sıfırla',
+        kicker: 'scope',
+        title: 'Reset the server settings',
+        body: 'The sections pinned in this server will be deleted and the server will inherit the global defaults. Channel settings are kept. The change becomes permanent when you save.',
+        confirmLabel: 'Reset to default',
         onConfirm: () => {
             const old = rawOverrides[activeServer] || {};
             BLOCK_KEYS.forEach(key => delete old[key]);
             if (Object.keys(old).some(key => key === 'channels' || old[key])) rawOverrides[activeServer] = old;
             else delete rawOverrides[activeServer];
-            // Kanal blokları sunucu blokları sıfırlanırken aynen korunur.
+            // Channel blocks are kept unchanged when the server blocks are reset.
             if (appSettings.guilds[activeServer]) {
                 const fresh = resolveSettings(ensureConfigShape(appSettings), {});
                 BLOCK_KEYS.forEach(key => { appSettings.guilds[activeServer][key] = fresh[key]; });
@@ -1391,16 +1384,16 @@ function toggleServerCustomSettings() {
             markDirty();
             refreshScope();
             renderUI();
-            showToast('sunucu ayarları varsayılana sıfırlandı');
+            showToast('server settings reset to default');
         }
     });
 }
 
-/* ══ AĞ ════════════════════════════════════════════════════════════════════ */
+/* Network */
 
-/* Sürüm rozetini `/api/info` verisinden doldurur.
-   Yayın sürümünde `v0.2.0`; geliştirme derlemesinde `v0.2.0+5` (etiketten bu yana 5 commit)
-   veya `+dev`; kirli ağaçta `*`. Tam künye (sha, tarih, hedef, etiket) `title` içinde. */
+/* Fills the version badge from `/api/info`: `v0.2.0` for a release, `v0.2.0+5` (5 commits after the tag)
+   or `+dev` for a development build, `*` for a dirty tree. The full details (sha, date, target, tag)
+   are in the `title`. */
 function updateVersionBadge() {
     const badge = $('app-version');
     if (!badge) return;
@@ -1412,23 +1405,23 @@ function updateVersionBadge() {
     badge.dataset.tone = release ? 'release' : 'dev';
     badge.title = [
         BOTGEK_INFO.full_version || 'v' + semver,
-        release ? 'yayın sürümü' : (BOTGEK_INFO.is_dirty ? 'geliştirme · kirli ağaç' : 'geliştirme derlemesi'),
+        release ? 'release' : (BOTGEK_INFO.is_dirty ? 'development · dirty tree' : 'development build'),
         'commit ' + (BOTGEK_INFO.git_sha || 'unknown'),
         BOTGEK_INFO.git_tag
-            ? BOTGEK_INFO.git_tag + (commits ? ' +' + commits + ' commit' : ' (tam isabet)')
-            : 'etiket yok',
-        BOTGEK_INFO.build_date || 'bilinmeyen tarih',
-        BOTGEK_INFO.target || 'bilinmeyen hedef'
+            ? BOTGEK_INFO.git_tag + (commits ? ' +' + commits + ' commit' : ' (exact match)')
+            : 'no tag',
+        BOTGEK_INFO.build_date || 'unknown date',
+        BOTGEK_INFO.target || 'unknown target'
     ].join(' · ');
 }
 
-/* Sürüm, gerçek WebUI portu ve .env kaynaklı yedek alan adları. */
+/* Version, actual WebUI port and the fallback domains from .env. */
 async function fetchInfo() {
     try {
         const res = await apiFetch('/api/info');
         if (res.ok) BOTGEK_INFO = await res.json();
     } catch (err) {
-        console.warn('api/info okunamadı', err);
+        console.warn('api/info unreadable', err);
     }
 
     updateVersionBadge();
@@ -1448,8 +1441,8 @@ async function fetchSettings() {
         renderUI();
         updateDirtyUI();
     } catch (err) {
-        console.error('ayarlar okunamadı', err);
-        showToast('ayarlar okunamadı · ' + err.message, true);
+        console.error('settings unreadable', err);
+        showToast('settings unreadable · ' + err.message, true);
     }
 }
 
@@ -1462,10 +1455,10 @@ async function fetchDiscordRoles() {
         refreshScope();
         filterDiscordRolesForActiveServer();
     } catch (err) {
-        // "Yükleniyor…" sonsuza dek kalmasın: seçici boş liste mesajına geçer.
+        // Do not stay at "Loading…" forever: the picker switches to its empty-list message.
         rolesLoaded = true;
-        console.warn('roller okunamadı', err);
-        showToast('sunucu rolleri alınamadı · rol kimliği elle girilebilir', true);
+        console.warn('roles unreadable', err);
+        showToast('server roles unavailable · role ids can be typed by hand', true);
     }
 }
 
@@ -1474,7 +1467,7 @@ async function fetchDiscordChannels() {
         const res = await apiFetch('/api/discord/channels');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const result = await res.json();
-        if (!Array.isArray(result)) throw new Error('geçersiz kanal listesi');
+        if (!Array.isArray(result)) throw new Error('invalid channel list');
         rawChannelsList = result.map(guild => ({
             guild_id: String(guild.guild_id),
             guild_name: String(guild.guild_name || guild.guild_id),
@@ -1487,7 +1480,7 @@ async function fetchDiscordChannels() {
         // Known saved scopes remain visible and editable after API failure.
         channelFetchError = true;
         updateChannelSelect();
-        showToast('kanallar alınamadı · kayıtlı kanal ayarları korunuyor', true);
+        showToast('channels unavailable · saved channel settings are kept', true);
     }
 }
 
@@ -1495,25 +1488,25 @@ function retryDiscordChannels() {
     fetchDiscordChannels();
 }
 
-/* Gerçek erişilebilirlik: başlıktaki lamba tahmine değil /api/health yanıtına bakar. */
+/* Real availability: the lamp in the header follows the /api/health response. */
 async function checkHealth() {
     const led = $('led');
     const status = $('system-status');
     try {
         const res = await apiFetch('/api/ready');
         const readiness = await res.json();
-        if (!res.ok) throw new Error(!readiness.discord ? 'Discord bağlantısı hazır değil' : 'Kalıcı veritabanı hazır değil');
+        if (!res.ok) throw new Error(!readiness.discord ? 'Discord connection not ready' : 'Persistent database not ready');
         if (led) led.dataset.state = 'live';
-        if (status) status.textContent = 'sistem canlı · port ' + (BOTGEK_INFO.port || '—');
-        if ($('foot-api')) $('foot-api').textContent = 'api · sağlıklı · port ' + (BOTGEK_INFO.port || '—');
+        if (status) status.textContent = 'system live · port ' + (BOTGEK_INFO.port || '—');
+        if ($('foot-api')) $('foot-api').textContent = 'api · healthy · port ' + (BOTGEK_INFO.port || '—');
     } catch (err) {
         if (led) led.dataset.state = 'down';
-        if (status) status.textContent = err.message || 'sunucu yanıt vermiyor';
-        if ($('foot-api')) $('foot-api').textContent = 'api · yanıt yok';
+        if (status) status.textContent = err.message || 'the server is not responding';
+        if ($('foot-api')) $('foot-api').textContent = 'api · no response';
     }
 }
 
-/* Son olaylar: metin `textContent` ile yazılır (log satırı kullanıcı içeriği/URL taşıyabilir). */
+/* Recent events: written with `textContent`, because a log line can contain user content/URLs. */
 async function loadLogs() {
     const list = $('logs-list');
     const empty = $('logs-empty');
@@ -1538,18 +1531,18 @@ async function loadLogs() {
             item.append(time, level, message);
             return item;
         }));
-        empty.textContent = 'kayıt yok';
+        empty.textContent = 'no entries';
         empty.hidden = entries.length > 0;
         if ($('nav-count-logs')) $('nav-count-logs').textContent = String(entries.length);
     } catch (err) {
         list.replaceChildren();
         empty.hidden = false;
-        empty.textContent = 'loglar alınamadı';
+        empty.textContent = 'logs unavailable';
     }
 }
 
-/* Birincil düğmenin özgün etiketi bir kez yakalanır: art arda kayıtlar ("Kaydediliyor…" /
-   "Kaydedildi") geçici etiketi kalıcı etiket sanmasın. */
+/* The original label of the primary button is captured once, so consecutive saves do not mistake a
+   temporary label ("Saving…" / "Saved") for the permanent one. */
 let saveButtonLabel = null;
 let saveInFlight = false;
 
@@ -1562,7 +1555,7 @@ function setSaving(busy) {
         const el = $(id);
         if (el) el.disabled = busy;
     });
-    // Kaydetme sürerken bölge "meşgul" işaretlenir: ekran okuyucu bekler ve tekrar denemez.
+    // While saving, the region is marked busy: a screen reader waits and does not retry.
     const region = $('main');
     if (region) {
         if (busy) region.setAttribute('aria-busy', 'true');
@@ -1574,18 +1567,18 @@ function setSaving(busy) {
     if (busy) {
         clearTimeout(saveConfirmTimer);
         delete button.dataset.confirmed;
-        button.textContent = 'Kaydediliyor…';
+        button.textContent = 'Saving…';
     } else {
         restoreSaveButton(button);
     }
 }
 
 async function saveSettingsToServer() {
-    // Ctrl+S düğmeyi atlar: aynı anda tek kayıt yürür.
+    // Ctrl+S bypasses the button: only one save runs at a time.
     if (saveInFlight) return;
-    // Ayarlar yüklenmeden model varsayılanlarla doludur: kaydetmek gerçek ayarları silerdi.
+    // Until the settings are loaded the model holds defaults: saving would erase the real settings.
     if (!settingsRevision) {
-        showToast('kaydedilmedi · ayarlar henüz yüklenmedi, önce geri yükle', true);
+        showToast('not saved · the settings are not loaded yet, reload first', true);
         return;
     }
     saveInFlight = true;
@@ -1616,30 +1609,31 @@ async function saveSettingsToServer() {
             saved = true;
             updateDirtyUI();
             refreshScope();
-            showToast('ayarlar kaydedildi · ' + new Date().toLocaleTimeString('tr-TR'));
+            showToast('settings saved · ' + new Date().toLocaleTimeString());
         } else if (res.status === 412) {
-            // Başka bir sekme arada kaydetti: bu sekmenin değişiklikleri onun üzerine yazılmadı, yerel düzenlemeler kirli kalır.
-            showToast('kaydedilmedi · ayarlar başka bir sekmede değiştirildi', true);
+            // Another tab saved in the meantime: this tab's changes were not written over it and
+            // stay dirty.
+            showToast('not saved · the settings were changed in another tab', true);
             openModal({
-                kicker: 'çakışma',
-                title: 'Ayarlar başka bir sekmede değiştirildi',
-                body: 'Bu sekmedeki değişiklikler, diğer sekmede kaydedilenlerin üzerine yazılmadı. Güncel ayarları yükleyip değişikliklerini yeniden yapabilirsin; yüklemek bu sekmedeki kaydedilmemiş değişiklikleri atar.',
-                confirmLabel: 'Güncel ayarları yükle',
+                kicker: 'conflict',
+                title: 'The settings were changed in another tab',
+                body: 'The changes in this tab were not written over those saved in the other tab. You can load the current settings and redo your changes; loading discards the unsaved changes in this tab.',
+                confirmLabel: 'Load current settings',
                 tone: 'primary',
                 onConfirm: reloadSettings
             });
         } else {
-            // Sunucu doğrulama/gövde hatasını döndüyse mesajı kullanıcıya göster
-            // (ör. yazma izni yok: "Permission denied").
+            // If the server returned a validation/body error, show its message (e.g. no write
+            // permission: "Permission denied").
             let detail = '';
             try {
                 const body = await res.json();
                 if (body && body.error) detail = ' · ' + body.error;
-            } catch (ignored) { /* gövde JSON değilse yok say */ }
-            showToast('kaydedilemedi · HTTP ' + res.status + detail, true);
+            } catch (ignored) { /* ignore a body that is not JSON */ }
+            showToast('could not save · HTTP ' + res.status + detail, true);
         }
     } catch (err) {
-        showToast('sunucuya bağlanılamadı · ' + err.message, true);
+        showToast('could not reach the server · ' + err.message, true);
     } finally {
         saveInFlight = false;
         setSaving(false);
@@ -1647,24 +1641,24 @@ async function saveSettingsToServer() {
     }
 }
 
-/* Kaydetme başarısı **yerinde** onaylanır: birincil düğme kısa süre "Kaydedildi" der.
-   (Arc: ön plan eyleminin tek kanıtı bildirim olmamalı; bildirim yalnızca destekler.) */
+/* A successful save is confirmed **in place**: the primary button briefly says "Saved". The toast only
+   supports it. */
 function confirmSaveInPlace() {
     const button = $('btn-save');
     if (!button) return;
     clearTimeout(saveConfirmTimer);
     button.dataset.confirmed = 'true';
-    button.textContent = 'Kaydedildi';
+    button.textContent = 'Saved';
     saveConfirmTimer = setTimeout(() => {
         delete button.dataset.confirmed;
         restoreSaveButton(button);
     }, 2400);
 }
 
-/* Sunucudaki kayıtlı ayarları geri yükler (kaydedilmemiş değişiklikleri atar). */
+/* Reloads the settings saved on the server (discarding unsaved changes). */
 async function reloadSettings() {
     await fetchSettings();
-    showToast('kayıtlı ayarlar geri yüklendi');
+    showToast('saved settings reloaded');
 }
 
 function filterDiscordRolesForActiveServer() {
@@ -1678,7 +1672,7 @@ function filterDiscordRolesForActiveServer() {
     renderRoleChips();
 }
 
-/* ══ ÇİZİM ═════════════════════════════════════════════════════════════════ */
+/* Rendering */
 
 function renderUI() {
     const cfg = getActiveConfig();
@@ -1699,9 +1693,9 @@ function renderUI() {
     updateDirtyUI();
 }
 
-/* ══ ONAY PENCERESİ ═══════════════════════════════════════════════════════ */
+/* Confirmation dialog */
 
-/* Onay penceresindeki odaklanabilir öğeler (odak tuzağı için). */
+/* Focusable elements of the confirmation dialog (for the focus trap). */
 function modalFocusables() {
     const card = qs('.modal-card');
     if (!card) return [];
@@ -1710,7 +1704,7 @@ function modalFocusables() {
     ).filter(el => !el.disabled && !el.hidden);
 }
 
-/* Odak pencere içinde döner: Tab son öğeden ilk öğeye, Shift+Tab tersine. */
+/* Focus cycles inside the dialog: Tab goes from the last element to the first, Shift+Tab back. */
 function trapModalFocus(e) {
     if (e.key !== 'Tab') return;
     const items = modalFocusables();
@@ -1729,11 +1723,11 @@ function trapModalFocus(e) {
 function openModal(options) {
     const modal = $('modal');
     if (!modal) return;
-    $('modal-kicker').textContent = options.kicker || 'onay';
+    $('modal-kicker').textContent = options.kicker || 'confirm';
     $('modal-title').textContent = options.title || '';
     $('modal-body').textContent = options.body || '';
     const confirm = $('modal-confirm');
-    confirm.textContent = options.confirmLabel || 'Onayla';
+    confirm.textContent = options.confirmLabel || 'Confirm';
     confirm.classList.toggle('btn-danger', options.tone !== 'primary');
     modalAction = options.onConfirm || null;
     modalReturnFocus = document.activeElement;
@@ -1745,7 +1739,7 @@ function closeModal() {
     const modal = $('modal');
     if (modal) modal.hidden = true;
     modalAction = null;
-    // Odak, pencereyi açan öğeye döner: klavye kullanıcısı sayfada kaybolmaz.
+    // Focus returns to the element that opened the dialog, so keyboard users do not get lost.
     if (
         modalReturnFocus &&
         typeof modalReturnFocus.focus === 'function' &&
@@ -1762,15 +1756,15 @@ function requestReload(title, body) {
         return;
     }
     openModal({
-        kicker: 'kaydedilmemiş değişiklik',
+        kicker: 'unsaved changes',
         title: title,
         body: body,
-        confirmLabel: 'Değişiklikleri at',
+        confirmLabel: 'Discard changes',
         onConfirm: reloadSettings
     });
 }
 
-/* ══ BİLDİRİM ═════════════════════════════════════════════════════════════ */
+/* Toast */
 
 function showToast(message, isError) {
     const toast = $('toast');
@@ -1780,7 +1774,7 @@ function showToast(message, isError) {
     if ($('toast-led')) $('toast-led').dataset.state = isError ? 'down' : 'live';
     toast.dataset.tone = isError ? 'error' : 'ok';
     toast.style.setProperty('--toast-life', life + 'ms');
-    // Animasyonu yeniden başlatmak için sınıfı sıfırla (önce reflow, sonra ekle).
+    // Reset the class to restart the animation (reflow first, then add).
     toast.classList.remove('is-open');
     void toast.offsetWidth;
     toast.classList.add('is-open');
@@ -1788,10 +1782,10 @@ function showToast(message, isError) {
     toastTimer = setTimeout(() => toast.classList.remove('is-open'), life);
 }
 
-/* ══ KAYDIRMA KONUMUNA GÖRE BÖLÜM VURGUSU ═════════════════════════════════ */
+/* Section highlight by scroll position */
 
-/* Aktif bölüm işaretini tek yerden uygular: görsel (`is-active`) + erişilebilirlik
-   (`aria-current`). Durum yalnızca renkle taşınmaz. */
+/* Applies the active section mark in one place: visual (`is-active`) + accessible (`aria-current`), so the
+   state is not conveyed by color alone. */
 function setActiveNav(sectionId) {
     qsa('[data-nav]').forEach(link => {
         const on = link.dataset.nav === sectionId;
@@ -1810,18 +1804,18 @@ function initScrollspy() {
         });
     }, { rootMargin: '-40% 0px -55% 0px', threshold: 0 });
     qsa('.sheet').forEach(section => observer.observe(section));
-    // Açılışta HTML'deki başlangıç işaretiyle tutarlı kal.
+    // Match the initial mark in the HTML at startup.
     const first = qs('[data-nav].is-active');
     if (first) setActiveNav(first.dataset.nav);
 }
 
-/* ══ OLAYLAR ══════════════════════════════════════════════════════════════ */
+/* Events */
 
 function bind() {
-    // Ayarlar satırları: anahtarın adı/açıklaması satırdaki metinlerden gelir
+    // Settings rows: a switch takes its name/description from the texts in its row
     wireSwitchLabels();
 
-    // Modül anahtarları
+    // Module switches
     MODULE_KEYS.forEach(key => {
         const box = $('mod-' + key);
         if (!box) return;
@@ -1832,7 +1826,7 @@ function bind() {
         });
     });
 
-    // Modül satırından ilgili rol filtresine atla (bölümler arası bağlantı)
+    // Jump from a module row to its role filter
     qsa('[data-jump-module]').forEach(button => button.addEventListener('click', () => {
         selectStudioModule(button.dataset.jumpModule);
         scrollToSection('sec-role-filters');
@@ -1868,7 +1862,7 @@ function bind() {
     if ($('channel-select')) $('channel-select').addEventListener('change', onChannelChange);
     if ($('btn-retry-channels')) $('btn-retry-channels').addEventListener('click', retryDiscordChannels);
 
-    // Rol stüdyosu: sekmeler (ok tuşlarıyla gezinme dahil)
+    // Role studio: tabs (including arrow key navigation)
     const tablist = qs('.studio-list');
     if (tablist) tablist.addEventListener('keydown', onStudioKeydown);
     qsa('[data-studio-module]').forEach(button => button.addEventListener('click', () => selectStudioModule(button.dataset.studioModule)));
@@ -1898,31 +1892,31 @@ function bind() {
     });
     if ($('btn-add-role')) $('btn-add-role').addEventListener('click', addRoleFromInput);
 
-    // Kapsam
+    // Scope
     if ($('server-select')) $('server-select').addEventListener('change', onServerChange);
     if ($('btn-toggle-custom')) $('btn-toggle-custom').addEventListener('click', toggleServerCustomSettings);
 
-    // Bölüm bazlı "genele sıfırla" (yalnızca sunucu kapsamında, sabitlenmiş bölümde görünür)
+    // "Reset to global" per section (visible only for a pinned section in a server scope)
     qsa('[data-block-reset]').forEach(button => button.addEventListener('click', () => resetBlockToGlobal(button.dataset.blockReset)));
 
-    // Kaydet / geri yükle / vazgeç
+    // Save / reload / discard
     ['btn-save', 'btn-save-dock'].forEach(id => {
         const el = $(id);
         if (el) el.addEventListener('click', saveSettingsToServer);
     });
     if ($('btn-reload')) $('btn-reload').addEventListener('click', () => requestReload(
-        'Kayıtlı ayarları geri yükle',
-        'Sunucudaki kayıtlı ayarlar yeniden yüklenecek; kaydedilmemiş tüm değişiklikler kaybolacak.'
+        'Reload saved settings',
+        'The settings saved on the server will be loaded again; all unsaved changes will be lost.'
     ));
     if ($('btn-discard')) $('btn-discard').addEventListener('click', () => requestReload(
-        'Değişiklikleri at',
-        'Kaydedilmemiş değişiklikler silinecek ve sunucudaki kayıtlı ayarlar geri yüklenecek.'
+        'Discard changes',
+        'Unsaved changes will be deleted and the settings saved on the server restored.'
     ));
 
-    // Onay penceresi: odak tuzağı (Tab pencerede döner, Escape kapatır, kapanınca odak döner)
+    // Confirmation dialog: focus trap (Tab cycles inside, Escape closes, focus returns on close)
     if ($('modal')) $('modal').addEventListener('keydown', trapModalFocus);
 
-    // Onay penceresi
+    // Confirmation dialog
     if ($('modal-confirm')) $('modal-confirm').addEventListener('click', () => {
         const action = modalAction;
         closeModal();
@@ -1930,11 +1924,11 @@ function bind() {
     });
     qsa('[data-modal-close]').forEach(el => el.addEventListener('click', closeModal));
 
-    // Açılır menü: dışarı tıklama ve klavye
+    // Dropdown: outside clicks and keyboard
     document.addEventListener('click', onDocumentClick);
     window.addEventListener('keydown', onGlobalKeydown);
 
-    // Kaydedilmemiş değişiklik varken sekmeden çıkışta uyar.
+    // Warn before leaving the tab with unsaved changes.
     window.addEventListener('beforeunload', e => {
         if (!dirty) return;
         e.preventDefault();
@@ -1979,14 +1973,14 @@ function onGlobalKeydown(e) {
     }
 }
 
-/* ══ AÇILIŞ ═══════════════════════════════════════════════════════════════ */
+/* Startup */
 
 async function boot() {
     $('btn-logout').addEventListener('click', async () => {
-        if (dirty && !window.confirm('Kaydedilmemiş değişiklikler var. Çıkış yapılsın mı?')) return;
+        if (dirty && !window.confirm('There are unsaved changes. Log out anyway?')) return;
         try {
             const response = await apiFetch('/api/auth/logout', { method: 'POST' });
-            if (!response.ok) throw new Error('Çıkış yapılamadı');
+            if (!response.ok) throw new Error('Could not log out');
             window.location.replace('/login');
         } catch (error) { showToast(error.message, true); }
     });
@@ -1994,7 +1988,7 @@ async function boot() {
     initScrollspy();
     refreshScope();
     renderUI();
-    // .env kaynaklı adresler ve sürüm bilgisi önce gelir: ipuçları bunları kullanır.
+    // Addresses from .env and the version come first: the hints use them.
     await fetchInfo();
     await fetchSettings();
     fetchDiscordRoles();

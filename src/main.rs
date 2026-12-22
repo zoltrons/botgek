@@ -31,34 +31,34 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-/// Komut satırı kullanımı (`botgek --help`).
+/// Command line usage (`botgek --help`).
 const USAGE: &str = "\
-botgek — Discord link dönüştürücü + AI bot
+botgek — Discord link converter + AI bot
 
-Kullanım:
-  botgek            botu başlatır (.env + settings.json)
-  botgek --version  sürüm künyesini basar (sürüm, sha, tarih, hedef, etiket)
-  botgek --healthcheck  çalışan botun /api/ready ucunu yoklar (Docker HEALTHCHECK)
-  botgek --help     bu metni basar
+Usage:
+  botgek            start the bot (.env + settings.json)
+  botgek --version  print the version details (version, sha, date, target, tag)
+  botgek --healthcheck  poll /api/ready of the running bot (Docker HEALTHCHECK)
+  botgek --help     print this text
 
-Yapılandırma: .env (bkz. .env.example) ve settings.json (WebUI /api/settings).";
+Configuration: .env (see .env.example) and settings.json (WebUI /api/settings).";
 
-/// Komut satırı bayrağının yorumu.
+/// Interpretation of a command line flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliAction {
-    /// Botu normal başlat.
+    /// Start the bot normally.
     Run,
-    /// `--version` / `-V`: sürüm künyesini bas.
+    /// `--version` / `-V`: print the version details.
     Version,
-    /// `--help` / `-h`: kullanımı bas.
+    /// `--help` / `-h`: print the usage.
     Help,
-    /// `--healthcheck`: çalışan botun readiness ucunu yokla (0 = sağlıklı).
+    /// `--healthcheck`: poll the running bot's readiness endpoint (0 = healthy).
     Healthcheck,
-    /// Tanınmayan bayrak (kullanım hatası → çıkış kodu 2).
+    /// Unknown flag (usage error → exit code 2).
     Unknown(String),
 }
 
-/// İlk argümanı yorumlar. Saf fonksiyondur: yan etkisi yoktur, testler doğrudan çağırır.
+/// Interprets the first argument. Pure function, called directly by tests.
 fn parse_cli_arg(arg: Option<&str>) -> CliAction {
     match arg {
         None => CliAction::Run,
@@ -69,33 +69,33 @@ fn parse_cli_arg(arg: Option<&str>) -> CliAction {
     }
 }
 
-/// Kart gönderiminde/veri çekiminde kullanılan uçlar. Her biri için DNS + TCP + TLS
-/// el sıkışması bir kez ödenir; bağlantı havuzu atıl kalırsa **her dönüşüm** bu maliyeti
-/// yeniden öder (ölçülen: Discord POST'unda ~150-250 ms).
+/// Endpoints used for sending cards/fetching data. DNS + TCP + TLS handshakes are paid once per
+/// endpoint; if the pool goes idle, **every conversion** pays again (measured: ~150-250 ms on the
+/// Discord POST).
 const KEEPALIVE_TARGETS: [(&str, &str); 11] = [
-    // X verisi (FxTwitter API) — açıkça FxTwitter seçildiyse kullanılan yol
+    // X data (FxTwitter API)
     (
         "https://api.fxtwitter.com/i/status/20",
         converters::builtin::USER_AGENT,
     ),
-    // X verisi (vxTwitter API) — veri ve geç çeviri yedeği
+    // X data (vxTwitter API), the fallback
     (
         "https://api.vxtwitter.com/i/status/20",
         converters::builtin::USER_AGENT,
     ),
-    // Discord REST — kart gönderimi (serenity'den ayrı istemci kullanılır)
+    // Discord REST: sending cards (uses a client separate from serenity's)
     (
         "https://discord.com/api/v10/gateway",
         converters::builtin::DISCORD_USER_AGENT,
     ),
-    // Medya CDN'i — ışık hızı modunda kart bu bağlantıları taşır
+    // Media CDN: cards carry these links
     (
         "https://pbs.twimg.com/media/",
         converters::builtin::USER_AGENT,
     ),
-    // Aşağıdakiler veri fazının kritik yolundaki uçlar; robots.txt birkaç yüz bayttır.
-    // Ölçülen soğuk bağlantı bedeli: Reddit OAuth ~100 ms, Instagram ~160 ms,
-    // Instagram uygulama API'si ~500 ms, Xbox ~90 ms, Twitch GQL ~150 ms, TikTok ~200 ms.
+    // Endpoints on the critical path of the data phase; robots.txt is a few hundred bytes. Measured
+    // cost of a cold connection: Reddit OAuth ~100 ms, Instagram ~160 ms, Instagram app API ~500
+    // ms, Xbox ~90 ms, Twitch GQL ~150 ms, TikTok ~200 ms.
     (
         "https://oauth.reddit.com/robots.txt",
         converters::builtin::USER_AGENT,
@@ -120,21 +120,21 @@ const KEEPALIVE_TARGETS: [(&str, &str); 11] = [
     ("https://tnktok.com/", converters::builtin::USER_AGENT),
 ];
 
-/// Boştaki bağlantının havuzda tutulduğu süre.
+/// How long an idle connection stays in the pool.
 ///
-/// Isıtılan uçlar ([`KEEPALIVE_TARGETS`]) dışındaki platformlar (Instagram, Reddit, TikTok,
-/// Bluesky...) yalnızca kullanıldıklarında bağlanır; 90 sn'lik varsayılanla birkaç dakika arayla
-/// gelen dönüşümler her seferinde DNS + TCP + TLS öderdi. HTTP/2 PING'leri boştaki bağlantıyı
-/// canlı tutar ve kopanı tespit eder; sunucunun kendi kapattığı bağlantı yeniden kurulur.
+/// Platforms outside the warmed endpoints ([`KEEPALIVE_TARGETS`]) connect only when used; with the
+/// 90 s default, conversions a few minutes apart would pay for DNS + TCP + TLS every time. HTTP/2
+/// PINGs keep idle connections alive and detect broken ones; a connection closed by the server is
+/// opened again.
 const POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Bağlantı havuzunu sıcak tutmak için yoklama aralığı. [`POOL_IDLE_TIMEOUT`] değerinden
-/// **küçük** olmalı; aksi hâlde bağlantı iki yoklama arasında atıl kalır. Daha sık yoklamak kazanç
-/// getirmez, yalnızca dış servislere gereksiz istek gönderir.
+/// Polling interval that keeps the pool warm. Must be **shorter** than [`POOL_IDLE_TIMEOUT`], or
+/// connections go idle between polls. Polling more often only sends needless requests to external
+/// services.
 const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(240);
 
-/// Tek bir uca **arka planda** ısıtma isteği yapar (yanıt içeriği önemsiz: amaç DNS +
-/// TCP + TLS + HTTP/2 el sıkışmasını kurup bağlantı havuzunu sıcak tutmak).
+/// Sends a warmup request to one endpoint **in the background** (the response does not matter: the
+/// point is to complete the DNS + TCP + TLS + HTTP/2 handshake).
 async fn warm(client: &reqwest::Client, url: &str, user_agent: &str) {
     let Ok(response) = client
         .get(url)
@@ -145,13 +145,13 @@ async fn warm(client: &reqwest::Client, url: &str, user_agent: &str) {
     else {
         return;
     };
-    // Gövdeyi tüketmeden Response'u bırakmak HTTP/2 akışını sıfırlayıp bağlantının
-    // sonraki kart gönderiminde yeniden kullanılmasını engelleyebilir.
+    // Dropping the Response without consuming the body can reset the HTTP/2 stream and keep the
+    // connection from being reused for the next card.
     let _ = response.bytes().await;
 }
 
-/// Tüm uçları ısıtır; her istek kendi görevinde yürür, biri yavaşsa diğerlerini beklemez.
-/// Hatalar sessizce yutulur (ısıtma başarısız olsa da dönüşüm çalışır).
+/// Warms all endpoints, each request in its own task so that a slow one holds nobody up. Errors are
+/// ignored (conversions work without warmup too).
 fn warm_all(client: &reqwest::Client, reddit_client_id: &str) {
     for (url, user_agent) in KEEPALIVE_TARGETS {
         let client = client.clone();
@@ -159,8 +159,8 @@ fn warm_all(client: &reqwest::Client, reddit_client_id: &str) {
             warm(&client, url, user_agent).await;
         });
     }
-    // Reddit token'ı dönüşümün kritik yolunda alınmasın (~230 ms): taze ise istek atılmaz,
-    // süresi dolmak üzereyse burada yenilenir.
+    // Keeps the Reddit token off the critical path (~230 ms): no request while it is fresh, renewed
+    // here when it is about to expire.
     let client = client.clone();
     let reddit_client_id = reddit_client_id.to_string();
     tokio::spawn(async move {
@@ -168,15 +168,15 @@ fn warm_all(client: &reqwest::Client, reddit_client_id: &str) {
     });
 }
 
-/// İlk dönüşümde DNS + TLS el sıkışması beklenmesin diye uçları **açılışta** ısıtır ve
-/// dönüşümler seyrek olduğu için bağlantı havuzunu düzenli aralıklarla sıcak tutar.
+/// Warms the endpoints **at startup** so the first conversion does not wait for DNS + TLS, and
+/// keeps the pool warm at regular intervals because conversions are infrequent.
 fn prewarm_connections(client: &reqwest::Client, reddit_client_id: String) {
     let client = client.clone();
     tokio::spawn(async move {
         warm_all(&client, &reddit_client_id);
         let mut ticker = tokio::time::interval(KEEPALIVE_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // `interval` ilk tıkı hemen verir; açılış ısıtması zaten yapıldı.
+        // `interval` ticks immediately; the startup warmup is already done.
         ticker.tick().await;
         loop {
             ticker.tick().await;
@@ -185,10 +185,10 @@ fn prewarm_connections(client: &reqwest::Client, reddit_client_id: String) {
     });
 }
 
-/// Aynı container'daki botun `/api/ready` ucunu yoklar; Discord ve SQLite sağlamsa 0 döner.
+/// Polls `/api/ready` of the bot in the same container; returns 0 if Discord and SQLite are fine.
 ///
-/// WebUI bu ortamla açılmıyorsa (token geçersiz, `WEB_BIND` bozuk) yoklanacak uç yoktur;
-/// container sağlıklı sayılır.
+/// If this environment does not start the WebUI (invalid token, broken `WEB_BIND`) there is no
+/// endpoint to poll and the container counts as healthy.
 async fn healthcheck() -> i32 {
     dotenvy::dotenv().ok();
     let Some(url) = web::ready_url(
@@ -207,11 +207,11 @@ async fn healthcheck() -> i32 {
     match client.get(url).send().await {
         Ok(response) if response.status().is_success() => 0,
         Ok(response) => {
-            eprintln!("hazır değil: {}", response.status());
+            eprintln!("not ready: {}", response.status());
             1
         }
         Err(err) => {
-            eprintln!("yoklama başarısız: {err}");
+            eprintln!("poll failed: {err}");
             1
         }
     }
@@ -219,8 +219,8 @@ async fn healthcheck() -> i32 {
 
 #[tokio::main]
 async fn main() {
-    // CLI: sürüm/kullanım bayrakları bot yapılandırmasından **önce** işlenir; böylece
-    // `botgek --version` .env olmadan da çalışır (systemd/CI/Docker teşhisi).
+    // CLI: version/usage flags are handled **before** the bot configuration, so `botgek --version`
+    // works without a .env (systemd/CI/Docker diagnostics).
     match parse_cli_arg(std::env::args().nth(1).as_deref()) {
         CliAction::Run => {}
         CliAction::Version => {
@@ -233,17 +233,17 @@ async fn main() {
         }
         CliAction::Healthcheck => std::process::exit(healthcheck().await),
         CliAction::Unknown(flag) => {
-            eprintln!("bilinmeyen argüman: {flag}\n");
+            eprintln!("unknown argument: {flag}\n");
             eprintln!("{USAGE}");
             std::process::exit(2);
         }
     }
 
-    // .env dosyasını yükle
+    // Load the .env file
     dotenvy::dotenv().ok();
 
-    // Loglama: terminal çıktısı + MCP/WebUI için sınırlı bellek halkası (`logs`).
-    // Aynı olaylar iki katmana da gider; halka diske yazmaz ve kapasiteyle sınırlıdır.
+    // Logging: terminal output + a bounded in-memory ring for MCP/WebUI (`logs`), which never
+    // writes to disk.
     let default_filter = "botgek=info,serenity=warn";
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
@@ -254,13 +254,13 @@ async fn main() {
         .with(logs::CaptureLayer)
         .init();
 
-    info!("Botgek başlatılıyor...");
+    info!("Starting Botgek...");
     telemetry::mark_started();
-    // Sürüm, derleme zamanında git etiketlerinden gömülür (`build.rs`): hangi ikilinin
-    // çalıştığı, hangi commit'ten ve hangi hedeften geldiği tek satırda görünür.
-    info!("Sürüm: {}", version::summary());
+    // The version is embedded from the git tags at build time (`build.rs`): binary, commit and
+    // target in one line.
+    info!("Version: {}", version::summary());
 
-    // Konfigürasyonu oku
+    // Read the configuration
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(err) => {
@@ -269,7 +269,7 @@ async fn main() {
         }
     };
 
-    // Dinamik Ayarları Yükle (settings.json)
+    // Load the dynamic settings (settings.json)
     let loaded = match settings::AppSettings::load() {
         Ok(settings) => settings,
         Err(reason) => {
@@ -279,57 +279,56 @@ async fn main() {
     };
     let settings = Arc::new(RwLock::new(loaded));
 
-    // Kalıcı kayıt deposu (SQLite): kart kayıtları, Apps → Sil izni ve AI koruması.
-    // Bot yeniden başladığında/güncellendiğinde hiçbir kayıt kaybolmaz.
+    // Persistent record store (SQLite): card records, the Apps → Sil permission and the AI guard.
     if let Err(reason) = store::init() {
-        error!("Kalıcı kayıt deposu hazır değil: {reason}");
+        error!("Persistent record store not ready: {reason}");
         std::process::exit(1);
     }
 
-    // HTTP/2 + bağlantı havuzu: paralel istekler tek bağlantıda çoğullanır, TLS el sıkışması
-    // tekrarlanmaz → dönüşüm gecikmesi düşer.
+    // HTTP/2 + connection pool: parallel requests share one connection without repeated TLS
+    // handshakes.
     let http_client = reqwest::Client::builder()
         .tls_backend_rustls()
         .timeout(std::time::Duration::from_secs(30))
         .connect_timeout(std::time::Duration::from_secs(8))
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .pool_max_idle_per_host(8)
-        // Discord bağlantısını boşta da canlı tut: ilk karttan sonra oluşan TLS/HTTP2
-        // yeniden el sıkışması, gönderim fazının kuyruğa takılmasına neden olmasın.
+        // Keep the Discord connection alive while idle, so no new TLS/HTTP2 handshake delays the
+        // send phase.
         .http2_keep_alive_interval(std::time::Duration::from_secs(30))
         .http2_keep_alive_timeout(std::time::Duration::from_secs(10))
         .http2_keep_alive_while_idle(true)
         .http2_adaptive_window(true)
         .tcp_nodelay(true)
-        // hyper'ın varsayılanı 16 KiB: YouTube sayfalarının yanıt başlıkları ~17 KiB tutabiliyor
-        // (2026-12-01) ve istek `PROTOCOL_ERROR` ile düşüyordu.
+        // hyper's default is 16 KiB: response headers of YouTube pages can reach ~17 KiB
+        // (2026-12-01) and the request failed with `PROTOCOL_ERROR`.
         .http2_max_header_list_size(64 * 1024)
         .build();
-    // Zaman aşımsız bir yedek istemci, takılan her isteği sonsuza dek bekletirdi.
+    // A fallback client without a timeout would let every stuck request hang forever.
     let http_client = match http_client {
         Ok(client) => client,
         Err(err) => {
-            error!("HTTP istemcisi kurulamadı: {err}");
+            error!("HTTP client could not be created: {err}");
             std::process::exit(1);
         }
     };
 
-    // Işık hızı: ilk dönüşümde DNS + TLS el sıkışması beklemesin diye bağlantılar ısıtılır.
+    // Connections are warmed so the first conversion does not wait for DNS + TLS.
     prewarm_connections(&http_client, config.reddit_client_id.clone());
 
-    // Letterboxd takip akışı: yalnızca REST kullanır, gateway bağlantısını beklemez.
+    // Letterboxd follow feed: uses only REST and does not wait for the gateway.
     letterboxd_feed::spawn(http_client.clone(), config.discord_token.clone());
 
-    // Bot Gateway Intent'leri
-    // NOT: Discord Developer Portal'dan "MESSAGE CONTENT INTENT" mutlaka aktif edilmelidir!
+    // Gateway intents of the bot
+    // NOTE: "MESSAGE CONTENT INTENT" must be enabled in the Discord Developer Portal!
     let intents = GatewayIntents::GUILDS
         | GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT
-        // AI yanıtlarında sunucu emojileri: sonradan eklenen/silinen emojiler önbelleğe yansısın.
+        // Server emojis in AI replies: emojis added/removed later must reach the cache.
         | GatewayIntents::GUILD_EMOJIS_AND_STICKERS
         | GatewayIntents::DIRECT_MESSAGES;
 
-    // MCP `convert_preview` WebUI ile aynı HTTP istemcisini kullanır (ayrı TLS yığını yok).
+    // MCP `convert_preview` uses the same HTTP client as the WebUI (no second TLS stack).
     let web_client = http_client.clone();
     let handler = Handler {
         config: config.clone(),
@@ -343,12 +342,12 @@ async fn main() {
     {
         Ok(c) => c,
         Err(err) => {
-            error!("Serenity Client oluşturulamadı: {:?}", err);
+            error!("Serenity client could not be created: {:?}", err);
             std::process::exit(1);
         }
     };
 
-    // Minimal WebUI Sunucusunu Başlat (Arka planda - Discord Http ve Cache ile)
+    // Start the WebUI server in the background (with the Discord Http and Cache)
     let web_settings = settings.clone();
     let web_config = config.clone();
     let web_http = client.http.clone();
@@ -357,13 +356,13 @@ async fn main() {
         web::start_web_server(web_settings, &web_config, web_http, web_cache, web_client).await;
     });
 
-    // Güvenli durdurma sinyali dinleyicisi (CTRL+C ve Unix SIGTERM)
+    // Graceful shutdown signals (CTRL+C and Unix SIGTERM)
     let shard_manager = client.shard_manager.clone();
     tokio::spawn(async move {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{SignalKind, signal};
-            // SIGTERM kaydı başarısız olsa da süreç en azından Ctrl+C ile temiz kapanabilmeli
+            // If registering SIGTERM fails, the process must at least shut down cleanly on Ctrl+C
             match signal(SignalKind::terminate()) {
                 Ok(mut sigterm) => {
                     tokio::select! {
@@ -373,7 +372,7 @@ async fn main() {
                 }
                 Err(err) => {
                     tracing::warn!(
-                        "SIGTERM dinleyicisi kaydedilemedi: {err:?}; yalnızca Ctrl+C dinleniyor"
+                        "SIGTERM listener could not be registered: {err:?}; listening for Ctrl+C only"
                     );
                     let _ = tokio::signal::ctrl_c().await;
                 }
@@ -382,11 +381,11 @@ async fn main() {
         #[cfg(not(unix))]
         {
             if let Err(err) = tokio::signal::ctrl_c().await {
-                error!("Sinyal dinleyicisi başlatılamadı: {err:?}");
+                error!("Signal listener could not be started: {err:?}");
                 return;
             }
         }
-        info!("Kapatma sinyali alındı. Shard yöneticisi durduruluyor...");
+        info!("Shutdown signal received. Stopping the shard manager...");
         shard_manager.shutdown_all().await;
     });
 
@@ -395,11 +394,11 @@ async fn main() {
         .await
         .is_err()
     {
-        tracing::warn!("Kapanışta dönüşümler 20 saniyede tamamlanamadı");
+        tracing::warn!("Conversions did not finish within 20 seconds at shutdown");
     }
     if let Err(err) = result {
-        error!("Bot çalışırken kritik hata oluştu: {:?}", err);
-        // Sıfır olmayan çıkış: systemd/Docker yeniden başlatma politikası devreye girsin.
+        error!("Critical error while the bot was running: {:?}", err);
+        // Non-zero exit: triggers the systemd/Docker restart policy.
         std::process::exit(1);
     }
 }
@@ -408,12 +407,12 @@ async fn main() {
 mod tests {
     use super::*;
 
-    /// Isıtma aralığı bağlantı havuzunun atıl kalma süresinden **kısa** olmalı; aksi hâlde
-    /// bağlantı her yoklama arasında kapanır ve kazanç kaybolur.
+    /// The warmup interval must be **shorter** than the pool's idle timeout, or connections close
+    /// between polls.
     #[test]
     fn keepalive_interval_is_shorter_than_the_idle_pool_timeout() {
         assert!(KEEPALIVE_INTERVAL < POOL_IDLE_TIMEOUT);
-        // Token, iki ısıtma turu arasında süresi dolmadan yenilenmeli.
+        // The token must be renewed between two warmup rounds, before it expires.
         assert!(KEEPALIVE_INTERVAL < converters::builtin::reddit::TOKEN_REFRESH_MARGIN);
         assert!(
             KEEPALIVE_TARGETS
@@ -427,7 +426,7 @@ mod tests {
         );
     }
 
-    /// CLI bayrakları: bayrak yoksa bot çalışır; sürüm/kullanım bayrakları çıkışa yol açar.
+    /// CLI flags: without one the bot runs; version/usage flags exit.
     #[test]
     fn cli_flags_are_parsed() {
         assert_eq!(parse_cli_arg(None), CliAction::Run);
@@ -442,7 +441,7 @@ mod tests {
         );
     }
 
-    /// Kullanım metni bayrakları ve yapılandırma kaynaklarını belgelemeli.
+    /// The usage text must document the flags and configuration sources.
     #[test]
     fn usage_text_documents_flags() {
         assert!(USAGE.contains("--version"));

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 authors = ["Eray"]
 license = "MIT"
-description = "Discord için sosyal medya bağlantı dönüştürücü: Components V2 kartları, yönetim paneli ve AI sohbeti"
+description = "Social media link converter for Discord: Components V2 cards, admin panel and AI chat"
 repository = "https://github.com/zoltrons/botgek"
 homepage = "https://github.com/zoltrons/botgek"
 readme = "README.md"
@@ -33,25 +33,26 @@ regex = "1.10"
 dotenvy = "0.15"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# Serenity ile aynı sürüm: tek reqwest derlenir; rustls sistem kök sertifikalarını kullanır.
+# Same version as Serenity, so only one reqwest is built; rustls uses the system root certificates.
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "rustls",
     "http2",
     "gzip"
 ] }
-# Reddit videolarında video + ses rendition'larını tek MP4'te birleştirir (çok-izli oturum).
-# `default-source` kapalı: HTTP kaynağı kendi reqwest istemcimizle sağlanır; yeniden kodlama yoktur.
+# Merges the video + audio renditions of Reddit videos into one MP4 (multi-track session), without
+# re-encoding. `default-source` is off: HTTP goes through our own reqwest client.
 hls-transmux = { version = "0.10", default-features = false }
-# Spotify önizlemesi: kapak (JPEG) + 30 sn MP3 → sesli tek MP4. Saf Rust; görüntü tek kayıpsız
-# I-kare (I_PCM), ses AAC-LC (iOS MP4 içindeki MP3'ü çalmaz). MP3 çözme symphonia, AAC kodlama
-# rusty_aac (bağımlılıksız; ölçülen adaylar arasında en düşük CPU/bellek).
+# Spotify preview: cover (JPEG) + 30 s MP3 → one MP4 with sound, in pure Rust. The picture is a single
+# lossless I-frame (I_PCM), the audio AAC-LC (iOS does not play MP3 in MP4). rusty_aac has no
+# dependencies and the lowest CPU/memory of the measured candidates.
 less-avc = "0.1.5"
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 rusty_aac = "2.0.1"
 shiguredo_mp4 = "2026.5.0"
-# `/gif-yap`: MP4 → H.264 çözme (OpenH264, kaynaktan derlenir; B-kareli Main profil test edildi) → animasyonlu WebP (libwebp, `static` ile kaynaktan derlenir,
-# sistem kütüphanesi gerekmez). GIF/APNG/AVIF ölçüldü; WebP en iyi hız/boyut/bellek dengesi.
+# `/gif-yap`: MP4 → H.264 decoding (OpenH264, built from source; tested with Main profile B-frames) →
+# animated WebP (libwebp, built from source with `static`, no system library needed). GIF/APNG/AVIF were
+# measured; WebP has the best balance of speed/size/memory.
 openh264 = "0.9.10"
 webp-animation = { version = "0.10", features = ["static"] }
 zune-jpeg = "0.5.15"
@@ -64,7 +65,7 @@ rusqlite = { version = "0.41.1", features = ["bundled"] }
 urlencoding = "2.1.3"
 getrandom = "0.4"
 subtle = "2"
-# Çerez gönderiminde "aynı site" (kayıtlı alan adı) kararı: `co.uk` gibi çok parçalı sonekler.
+# "Same site" (registrable domain) decision when sending cookies: multi-part suffixes like `co.uk`.
 psl = "2.1"
 base64 = "0.22"
 html-escape = "0.2"
@@ -73,38 +74,38 @@ mime_guess = "2"
 moka = { version = "0.12", default-features = false, features = ["sync"] }
 thiserror = "2"
 time = { version = "0.3", features = ["parsing", "formatting"] }
-# Yuvarlak avatar emojisi: PNG okuma, kenar yumuşatmalı çizim.
+# Round avatar emoji: reading PNG, anti-aliased drawing.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 
 [dev-dependencies]
 proptest = "1"
 tokio = { version = "1.38", features = ["test-util"] }
 
-# Serenity 0.12'nin Rustls gateway arka ucu savunmasız rustls-webpki 0.102'yi sabitler; upstream
-# güncellenene kadar native-TLS kullanılır. Botun kendi HTTP istemcileri Rustls 0.23'te kalır.
-# Vendored OpenSSL, Linux/ARM çapraz derlemelerini host libssl başlıklarından bağımsız kılar.
+# Serenity 0.12's Rustls gateway backend pins the vulnerable rustls-webpki 0.102; native-TLS is used until
+# upstream is updated. The bot's own HTTP clients stay on Rustls 0.23. Vendored OpenSSL makes Linux/ARM
+# builds independent of the host's libssl headers.
 [target.'cfg(unix)'.dependencies]
 native-tls = { version = "0.2", features = ["vendored"] }
 
-# Geri izlemeler dosya/satır bilgisiyle çalışsın, ancak `target/` hacmi ve link süresi küçük kalsın.
+# Backtraces with file/line information while `target/` and link times stay small.
 [profile.dev]
 debug = "line-tables-only"
 
-# Bağımlılıklar için debug bilgisi üretme; `target/` hacminin çoğu buradan geliyordu.
+# No debug info for dependencies; most of the size of `target/` came from it.
 [profile.dev.package."*"]
 debug = false
 
-# Tam debugger deneyimi gerektiğinde: `cargo build --profile debugging`
+# For full debugger support: `cargo build --profile debugging`
 [profile.debugging]
 inherits = "dev"
 debug = true
 
 [profile.release]
 opt-level = 3
-# İnce LTO: çalışma zamanı hızı ile CI derleme süresi arasında denge.
+# Thin LTO: a balance between runtime speed and CI build time.
 lto = "thin"
 codegen-units = 16
-# Panik = unwind: tek bir görev paniği süreci (gateway + panel) öldürmesin.
+# Panics unwind (default): a panic in one task must not kill the process (gateway + panel).
 strip = true
 
 # Simplicity and AI-slop guards: keep functions small, forbid silencing lints without a reason.

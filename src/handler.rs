@@ -16,7 +16,7 @@ static BOT_SOURCE_GUARD: LazyLock<Mutex<HashMap<MessageId, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 const BOT_SOURCE_TTL: Duration = Duration::from_secs(300);
 
-/// Aynı kullanıcının iki AI isteği arasındaki en kısa süre.
+/// Minimum time between two AI requests of the same user.
 const AI_USER_COOLDOWN: Duration = Duration::from_secs(3);
 const AI_BUDGET_WINDOW: Duration = Duration::from_secs(10);
 const AI_GLOBAL_REQUESTS_PER_WINDOW: u32 = 20;
@@ -112,49 +112,49 @@ impl EventHandler for Handler {
         crate::alerts::init(ctx.http.clone(), self.config.owner_id);
         crate::converters::builtin::avatar_emoji::preload(ctx.http.clone());
         info!("===========================================");
-        info!("Botgek başarıyla bağlandı!");
-        info!("Giriş yapılan hesap: {}", ready.user.tag());
+        info!("Botgek connected successfully!");
+        info!("Logged in as: {}", ready.user.tag());
         info!("WebUI: http://localhost:{}", self.config.web_port);
-        info!("Dönüştürme: tüm platformlar native kart (proxy yok)");
+        info!("Conversion: native cards for all platforms (no proxy)");
         info!(
-            "Instagram Oturum Çerezi: {}",
+            "Instagram session cookie: {}",
             if self.config.instagram_sessionid.is_some() {
-                "tanımlı (reel/video kartta oynar)"
+                "set (reels/videos play on the card)"
             } else {
-                "yok (reel kapak karesi + etiket olarak gösterilir)"
+                "not set (reels show the cover frame + a label)"
             }
         );
         info!(
-            "AI Entegrasyonu: {}",
+            "AI integration: {}",
             match (
                 self.config.groq_api_key.is_some(),
                 self.config.gemini_api_key.is_some(),
             ) {
-                (true, true) => "Aktif (Groq + Gemini)",
-                (true, false) => "Aktif (Groq; görsel okuma ve yedek yok)",
-                (false, true) => "Aktif (Gemini; web araması yok)",
-                (false, false) => "Devre Dışı (API Key yok)",
+                (true, true) => "Enabled (Groq + Gemini)",
+                (true, false) => "Enabled (Groq; no image reading or fallback)",
+                (false, true) => "Enabled (Gemini; no web search)",
+                (false, false) => "Disabled (no API key)",
             }
         );
         info!(
-            "Orijinal Mesajı Silme (üst anahtar; sunucu/kanal ayarı panelde): {}",
+            "Delete original message (master switch; server/channel setting in the panel): {}",
             self.config.delete_original
         );
         info!("===========================================");
 
-        // Global slash + mesaj komutları: DM'ler dâhil her yerde görünür. Kayıt ağ isteği
-        // olduğu için gateway olay döngüsü bekletilmez.
+        // Global slash + message commands, visible everywhere including DMs. Registration is a
+        // network request, so the gateway event loop does not wait for it.
         let http = ctx.http;
         let dev_guild = self.config.dev_guild_id;
         tokio::spawn(async move { crate::commands::register(http, dev_guild).await });
     }
 
-    /// Slash ve sağ tık (mesaj) komutları.
+    /// Slash and right-click (message) commands.
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         crate::telemetry::gateway_event(crate::telemetry::GatewayEvent::Interaction);
-        // Dönüşüm veri çekme + kart gönderimi nedeniyle uzun sürebilir; etkileşim hemen
-        // ertelenir (komut tarafında), bu yüzden olay işleyicisi ayrı görevde çalıştırılır.
-        // `commands::handle` işleyiciyi kendi görevinde koşturur ve paniği yakalar.
+        // Fetching data + sending a card can take long. The command side defers the interaction
+        // right away, so the handler runs in its own task. `commands::handle` runs it in a task and
+        // catches panics.
         tokio::spawn(crate::commands::handle(
             ctx,
             interaction,
@@ -174,8 +174,8 @@ impl EventHandler for Handler {
             return;
         }
 
-        // Bağlantı içermeyen, botu etiketlemeyen ve yanıt olmayan sıradan sohbet mesajı hiçbir
-        // akışı tetikleyemez: ayar çözümleme (tam kopya) ve kanal sorgusu atlanır.
+        // An ordinary chat message without a link, bot mention or reply triggers nothing: skip
+        // resolving the settings (a full copy) and the channel query.
         let could_convert = msg.content.contains("://");
         let could_chat =
             msg.message_reference.is_some() || msg.mentions.iter().any(|u| u.id == current_user_id);
@@ -190,8 +190,8 @@ impl EventHandler for Handler {
             parent_id,
         );
 
-        // Bot kaynakları yalnızca açıkça etkinleştirilmiş dönüşüme girebilir. AI akışı aşağıda
-        // bot girdileri için hiç çalıştırılmaz; taklit de botlar için zorla kapatılır.
+        // Bot sources can only enter an explicitly enabled conversion. The AI flow below never runs
+        // for bot input, and impersonation is forced off for bots.
         if msg.author.bot {
             if !current_settings.engine.respond_to_bots || !claim_bot_source(msg.id).await {
                 return;
@@ -203,7 +203,7 @@ impl EventHandler for Handler {
             return;
         }
 
-        // 1. Sosyal Medya Link Dönüştürme Kontrolü
+        // 1. Social media link conversion
         converters::enqueue_message(
             &ctx,
             &msg,
@@ -213,15 +213,16 @@ impl EventHandler for Handler {
         )
         .await;
 
-        // 2. Bot Etiketleme (@botgekv2) veya Yanıt (Reply) ile AI Sohbet Kontrolü.
-        // Modül kapalıysa yanıtlanan mesaj için REST/kayıt sorgusu hiç yapılmaz.
+        // 2. AI chat through a bot mention or a reply. With the module off, no REST/record query is
+        //    made for the
+        // replied-to message.
         if current_settings.enabled(crate::settings::Module::AiChat) {
             self.reply_with_ai(&ctx, &msg, current_user_id, &current_settings)
                 .await;
         }
     }
 
-    /// Kaynak mesaj silinirse ondan üretilen kart da silinir.
+    /// If a source message is deleted, its card is deleted too.
     async fn message_delete(
         &self,
         ctx: Context,
@@ -244,7 +245,7 @@ impl EventHandler for Handler {
         converters::tracking::sources_deleted(&ctx, &multiple_deleted_messages_ids).await;
     }
 
-    /// Kaynak mesaj düzenlenirse kart bağlantıya göre güncellenir (bkz. `converters::tracking`).
+    /// If a source message is edited, its card follows the link (see `converters::tracking`).
     async fn message_update(
         &self,
         ctx: Context,
@@ -265,9 +266,9 @@ impl EventHandler for Handler {
 }
 
 impl Handler {
-    /// Bot etiketlendiğinde veya botun dönüşüm kartı olmayan bir mesajına yanıt verildiğinde
-    /// AI sohbet yanıtı üretir. Ucuz kontroller (rol, boş istem, yuva) kullanıcı bekleme
-    /// süresini ve guild/global bütçeyi tüketmeden önce yapılır.
+    /// Produces an AI chat reply when the bot is mentioned or a message of the bot that is not a
+    /// card is replied to. Cheap checks (role, empty prompt, slot) come before the user cooldown
+    /// and guild/global budget are spent.
     async fn reply_with_ai(
         &self,
         ctx: &Context,
@@ -302,13 +303,13 @@ impl Handler {
         };
         if !keys.any() {
             info!(
-                "Bot etiketlendi veya yanıtlandı fakat GROQ_API_KEY ya da GEMINI_API_KEY .env dosyasında tanımlı değil."
+                "The bot was mentioned or replied to, but neither GROQ_API_KEY nor GEMINI_API_KEY is set in .env."
             );
             return;
         }
 
-        // Boş etiket ancak yanıtlanan bir mesaj ya da görsel varsa anlamlıdır ("@bot" + yanıt
-        // = "buna ne dersin?"). Bağlamın kendisi bütçe kontrollerinden sonra toplanır.
+        // An empty mention makes sense only with a replied-to message or an image ("@bot" + reply =
+        // "what do you think of this?"). The context itself is collected after the budget checks.
         let bare_mention = msg
             .content
             .replace(&format!("<@{bot_id}>"), "")
@@ -320,28 +321,28 @@ impl Handler {
         }
         if !crate::ai::has_capacity() {
             warn!(
-                "AI sağlayıcı yuvaları dolu, istek atlandı: {}",
+                "AI provider slots are full, request skipped: {}",
                 msg.author.id
             );
             return;
         }
         if !claim_ai_cooldown(msg.author.id).await {
-            warn!("AI hız sınırı aşıldı, istek atlandı: {}", msg.author.id);
+            warn!("AI rate limit exceeded, request skipped: {}", msg.author.id);
             return;
         }
         if !consume_ai_budget(msg.guild_id).await {
             warn!(
                 guild_id = ?msg.guild_id,
-                "AI guild/global bütçesi dolu, istek atlandı"
+                "AI guild/global budget exhausted, request skipped"
             );
             return;
         }
 
-        // Discord "Yazıyor..." göstergesi
+        // Discord "typing..." indicator
         let _ = msg.channel_id.broadcast_typing(&ctx.http).await;
 
-        // Yanıt zinciri, yanıtlanan mesaj, görseller ve sunucu emojileri; kimlikler takma ada
-        // çevrilir (bkz. `ai::discord`).
+        // Reply chain, replied-to message, images and server emojis; identities become pseudonyms
+        // (see `ai::discord`).
         let emojis = crate::ai::discord::GuildEmojis::from_cache(ctx, msg.guild_id);
         let Some(gathered) = crate::ai::discord::gather(
             ctx,
@@ -367,13 +368,13 @@ impl Handler {
                 DISCORD_CONTENT_LIMIT,
             ),
             Err(e) => {
-                // Ayrıntı yalnızca log'a yazılır: sunucu yapılandırmasına (.env, API anahtarı)
-                // dair bilgi Discord kullanıcılarına sızdırılmaz.
-                error!("AI yanıtı üretilirken hata oluştu: {e}");
+                // The details go only to the log: Discord users must not learn about the server
+                // configuration (.env, API key).
+                error!("Error while producing the AI reply: {e}");
                 ai_error_notice(&e).to_string()
             }
         };
-        // Güvenlik: LLM çıktısındaki @everyone, rol veya kullanıcı etiketleri bildirim tetiklemez.
+        // Safety: @everyone, role or user mentions in LLM output do not notify anyone.
         let allowed_mentions = CreateAllowedMentions::new()
             .empty_roles()
             .empty_users()
@@ -384,19 +385,19 @@ impl Handler {
             .reference_message(soft_reply(msg))
             .allowed_mentions(allowed_mentions);
         if let Err(e) = msg.channel_id.send_message(&ctx.http, builder).await {
-            error!("AI yanıtı Discord'a gönderilemedi: {:?}", e);
+            error!("AI reply could not be sent to Discord: {:?}", e);
         }
     }
 }
 
-/// Yanıtlanan mesaj ve AI tetikleme kararı için ondan çıkarılan bilgiler.
+/// The replied-to message and what the AI trigger decision needs from it.
 struct ReferencedMessage {
     message: Message,
-    /// Kart, embed, feed kaydı ya da komut yanıtı (bkz. `builtin::is_bot_output`).
+    /// Card, embed, feed entry or command response (see `builtin::is_bot_output`).
     bot_output: bool,
 }
 
-/// Yanıtlanan mesajı gateway yükünden, yoksa REST'ten okur.
+/// Reads the replied-to message from the gateway payload, otherwise through REST.
 async fn referenced_message_info(
     ctx: &Context,
     msg: &Message,
@@ -416,7 +417,7 @@ async fn referenced_message_info(
     })
 }
 
-/// Kullanıcı başına AI bekleme süresini talep eder; süre dolmadıysa `false`.
+/// Claims the AI cooldown of a user; `false` if it has not passed yet.
 async fn claim_ai_cooldown(user: UserId) -> bool {
     let mut cooldowns = AI_COOLDOWNS.lock().await;
     cooldowns.retain(|_, at| at.elapsed() < AI_USER_COOLDOWN);
@@ -427,7 +428,7 @@ async fn claim_ai_cooldown(user: UserId) -> bool {
     true
 }
 
-/// Sağlayıcı hatasını kullanıcıya gösterilecek, sır içermeyen bildirime çevirir.
+/// Turns a provider error into a user-facing notice without secrets.
 fn ai_error_notice(error: &crate::ai::AiError) -> &'static str {
     use crate::ai::AiError;
     match error {
@@ -461,7 +462,7 @@ pub(crate) async fn discord_thread_parent(
     guild_id: Option<GuildId>,
     channel_id: ChannelId,
 ) -> Option<ChannelId> {
-    // DM kanallarında alt başlık (thread) yoktur: REST'e gitmeden `None`.
+    // DM channels have no threads: `None` without a REST call.
     let guild_id = guild_id?;
     let cached = ctx.cache.guild(guild_id).and_then(|guild| {
         guild
@@ -485,15 +486,17 @@ pub(crate) async fn discord_thread_parent(
     }
 }
 
-/// Apps → Sil kararı: kaydedilmiş paylaşan ya da mesaj yönetme izni olan kişi silebilir.
-/// Kaydı olmayan bot mesajını (AI yanıtı) yalnızca moderatör siler.
+/// Apps → Sil decision: the recorded sharer or a member who can manage messages. A bot message
+/// without a record (an AI reply) can be deleted only by a moderator.
 pub(crate) fn may_delete_card(author: Option<UserId>, user: UserId, moderator: bool) -> bool {
     author == Some(user) || moderator
 }
 
-/// Üyenin bu kanalda mesaj yönetme (veya yönetici) izni var mı?
+/// Can the member manage messages (or administrate) in this channel?
 ///
-/// Thread'ler önbellekte `guild.threads` içindedir ve izinlerini üst kanaldan alır; yalnızca `guild.channels`'a bakmak thread'lerde kanal ezmelerini yok sayıp sunucu geneli izne düşüyordu.
+/// Threads are cached in `guild.threads` and inherit permissions from their parent channel; looking
+/// only at `guild.channels` ignored channel overwrites in threads and fell back to server-wide
+/// permissions.
 pub(crate) fn can_manage_messages(
     ctx: &Context,
     guild_id: GuildId,
@@ -518,13 +521,13 @@ pub(crate) fn can_manage_messages(
     }
     #[allow(
         deprecated,
-        reason = "Kanal önbellekte yoksa üye izinlerine geri dönülür"
+        reason = "If the channel is not cached, fall back to the member permissions"
     )]
     member.permissions(&ctx.cache).is_ok_and(allowed)
 }
 
-/// Yanıt referansı: hedef mesaj silinmişse (ör. `DELETE_ORIGINAL` ile dönüştürülen bağlantı)
-/// Discord isteği "Unknown message" ile reddetmez, yanıtı normal mesaj olarak gönderir.
+/// Reply reference: if the target message is gone (e.g. a link converted with `DELETE_ORIGINAL`),
+/// Discord sends the reply as a normal message instead of rejecting it with "Unknown message".
 fn soft_reply(msg: &Message) -> MessageReference {
     MessageReference::from(msg).fail_if_not_exists(false)
 }
@@ -540,20 +543,19 @@ async fn claim_bot_source(message_id: MessageId) -> bool {
     true
 }
 
-/// Mesajın AI sohbeti tetikleyip tetiklemeyeceğini belirler.
-/// Kurallar:
-/// 1. Mesaj botun bir çıktısına (kart, embed, feed kaydı, komut yanıtı; bkz.
-///    `builtin::is_bot_output`) yanıtsa -> ASLA tetikleme (yanıtta mention olsa bile).
-/// 2. Mesaj botun AI sohbet yanıtına yanıtsa -> Tetikle.
-/// 3. Mesaj bota yanıt değilse ama bot etiketlenmişse -> Tetikle.
-/// 4. Diğer tüm durumlarda -> Tetikleme.
+/// Decides whether a message triggers the AI chat. Rules:
+/// 1. Reply to a bot output (card, embed, feed entry, command response; see
+///    `builtin::is_bot_output`) -> NEVER (even with a mention).
+/// 2. Reply to an AI chat reply of the bot -> yes.
+/// 3. Not a reply to the bot but the bot is mentioned -> yes.
+/// 4. Anything else -> no.
 pub fn should_trigger_ai_chat(
     is_mentioned: bool,
     referenced_author_id: Option<UserId>,
     referenced_is_bot_output: bool,
     bot_id: UserId,
 ) -> bool {
-    // Taklit edilen mesajlarda yazar bot olmadığı için ayrıca kontrol edilir.
+    // Impersonated messages are not authored by the bot and are checked separately.
     if referenced_is_bot_output {
         return false;
     }
@@ -561,9 +563,8 @@ pub fn should_trigger_ai_chat(
     referenced_author_id == Some(bot_id) || is_mentioned
 }
 
-/// LLM veya kullanıcı girdilerinden kaynaklanan @everyone, @here veya rol pingleme risklerini
-/// sıfır genişlikli boşluk (zero-width space, U+200B) enjekte ederek tamamen etkisiz hale getirir.
-/// Bu sayede Discord mesajı metin olarak gösterse bile asla mention olarak algılamaz ve bildirim tetiklemez.
+/// Neutralizes @everyone, @here and role mentions from LLM or user input by inserting a zero-width
+/// space (U+200B): Discord shows the text but never parses it as a mention.
 pub fn sanitize_mentions(text: &str) -> String {
     static RE_EVERYONE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)@\s*everyone").unwrap());
@@ -603,7 +604,7 @@ mod tests {
 
     #[test]
     fn test_sanitize_mentions() {
-        let input = "Selam @everyone ve @HERE, ayrıca @ everyone toplanın! Rol: <@&123456789>";
+        let input = "Hi @everyone and @HERE, also @ everyone gather! Role: <@&123456789>";
         let cleaned = sanitize_mentions(input);
 
         assert!(!cleaned.contains("@everyone"));
@@ -621,26 +622,29 @@ mod tests {
         let bot_id = UserId::new(100);
         let user_id = UserId::new(200);
 
-        // 1. Bot çıktısına yanıt: yazar bot ya da taklit webhook olsun, mention açık olsa bile ASLA.
+        // 1. Reply to a bot output: NEVER, whether the author is the bot or the impersonation
+        //    webhook, even with a
+        // mention.
         assert!(!should_trigger_ai_chat(true, Some(bot_id), true, bot_id));
         assert!(!should_trigger_ai_chat(true, Some(user_id), true, bot_id));
 
-        // 2. Botun AI yanıtına verilen yanıt, mention kapalı olsa bile tetikler.
+        // 2. A reply to the bot's AI reply triggers even without a mention.
         assert!(should_trigger_ai_chat(true, Some(bot_id), false, bot_id));
         assert!(should_trigger_ai_chat(false, Some(bot_id), false, bot_id));
 
-        // 3. Direkt bot etiketleme.
+        // 3. Mentioning the bot directly.
         assert!(should_trigger_ai_chat(true, None, false, bot_id));
 
-        // 4. Başka bir kullanıcının mesajına yanıt verip botu etiketleme.
+        // 4. Replying to another user's message while mentioning the bot.
         assert!(should_trigger_ai_chat(true, Some(user_id), false, bot_id));
 
-        // 5. Normal mesaj: etiket yok, bota yanıt yok.
+        // 5. Normal message: no mention, no reply to the bot.
         assert!(!should_trigger_ai_chat(false, None, false, bot_id));
         assert!(!should_trigger_ai_chat(false, Some(user_id), false, bot_id));
     }
 
-    /// Sil: paylaşan ve moderatör siler; başkası, kaydı olmayan mesajı dahil, silemez.
+    /// Sil: the sharer and moderators can delete; anyone else cannot, not even a message without a
+    /// record.
     #[test]
     fn only_the_author_or_a_moderator_may_delete_a_card() {
         let author = UserId::new(1);

@@ -1,18 +1,18 @@
-//! Instagram gönderi verisi (native motor).
+//! Instagram post data (native engine).
 //!
-//! Veri, giriş/API anahtarı gerektirmeyen **iki herkese açık** kaynaktan **paralel** çekilir
-//! (toplam gecikme tek istek kadardır):
-//! - **Embed sayfası** (`/{p|reel|tv}/{kod}/embed/captioned/`): yazar kullanıcı adı, doğrulama
-//!   işareti, avatar, açıklama (caption) ve beğeni/yorum sayısı. Instagram, tarayıcı olmayan
-//!   User-Agent'lara bu sayfayı **sunucu tarafında** (SSR) verir; bot da böyle bir UA kullanır.
-//! - **Gönderi sayfası** (`/{tür}/{kod}/`): `og:title` (görünen ad), `og:url` (kullanıcı adı),
-//!   `og:description` (beğeni/yorum/tarih) ve `og:image`.
+//! Data comes from **two public** sources that need no login or API key, fetched in **parallel**
+//! (total latency is that of one request):
+//! - **Embed page** (`/{p|reel|tv}/{code}/embed/captioned/`): author username, verified mark,
+//!   avatar, caption and like/comment counts. Instagram renders this page on the **server** (SSR)
+//!   for non-browser User-Agents, so the bot uses one.
+//! - **Post page** (`/{kind}/{code}/`): `og:title` (display name), `og:url` (username),
+//!   `og:description` (likes/comments/date) and `og:image`.
 //!
-//! Üçüncü uç yalnızca `INSTAGRAM_SESSIONID` tanımlıysa kullanılır: uygulama API'sinden
-//! (`/api/v1/media/{pk}/info/`) video mp4 ve carousel görselleri gelir. Üç kaynak da
-//! yararsızsa (ör. giriş duvarı) akış hata döner. Oturum yoksa Instagram video/reel akışını
-//! (mp4) sayfa kaynağına koymadığı için kart videonun **kapak karesini** gösterir ve gönderi
-//! bağlantısına `Reel`/`Video` etiketi eşlik eder.
+//! A third endpoint is used only when `INSTAGRAM_SESSIONID` is set: the app API
+//! (`/api/v1/media/{pk}/info/`) supplies the video mp4 and carousel images. If all three are
+//! useless (e.g. a login wall) an error is returned. Without a session Instagram does not include
+//! the video/reel stream (mp4) in the page source, so the card shows the video's **cover frame**
+//! and the post link gets a `Reel`/`Video` label.
 
 use std::sync::LazyLock;
 
@@ -27,120 +27,115 @@ use super::{
 };
 use crate::converters::parser::{ParsedPost, Platform};
 
-/// Kalıcı gönderi bağlantısından (`/p/`, `/reel/`, `/reels/`, `/tv/`) tür + kodu çıkarır.
+/// Extracts kind + code from a permalink (`/p/`, `/reel/`, `/reels/`, `/tv/`).
 static PERMALINK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"instagram\.com/(p|reel|reels|tv)/([A-Za-z0-9_-]+)")
-        .expect("geçerli Instagram permalink regex")
+        .expect("valid Instagram permalink regex")
 });
 
 static MEDIA_TYPE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)data-media-type="([A-Za-z]+)""#).expect("geçerli medya türü regex")
+    Regex::new(r#"(?is)data-media-type="([A-Za-z]+)""#).expect("valid media kind regex")
 });
 static USERNAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<span class="UsernameText">([^<]*)</span>"#)
-        .expect("geçerli kullanıcı adı regex")
+    Regex::new(r#"(?is)<span class="UsernameText">([^<]*)</span>"#).expect("valid username regex")
 });
-/// `alt="Instagram post shared by @kullanici"` (kullanıcı adı için yedek kaynak).
+/// `alt="Instagram post shared by @user"` (fallback source of the username).
 static ALT_USERNAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?is)Instagram post shared by (?:&#0?64;|@)([A-Za-z0-9_.]+)")
-        .expect("geçerli alt kullanıcı adı regex")
+        .expect("valid alt username regex")
 });
 static VERIFIED_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)class="UsernameText">[^<]*</span>\s*<i class="Sprite[^"]*VerifiedSprite"#)
-        .expect("geçerli doğrulama regex")
+        .expect("valid verified regex")
 });
 static AVATAR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)class="AvatarContainer".*?<img[^>]*\ssrc="([^"]+)""#)
-        .expect("geçerli avatar regex")
+        .expect("valid avatar regex")
 });
 static IMAGE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)EmbeddedMediaImage"[^>]*\ssrc="([^"]+)""#)
-        .expect("geçerli medya görseli regex")
+    Regex::new(r#"(?is)EmbeddedMediaImage"[^>]*\ssrc="([^"]+)""#).expect("valid media image regex")
 });
 static LIKES_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)class="SocialProof">.{0,600}?([0-9][0-9.,]*[KkMmBb]?)\s*likes"#)
-        .expect("geçerli beğeni regex")
+        .expect("valid like regex")
 });
 static COMMENTS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)View all ([0-9][0-9.,]*[KkMmBb]?) comments").expect("geçerli yorum regex")
+    Regex::new(r"(?is)View all ([0-9][0-9.,]*[KkMmBb]?) comments").expect("valid comment regex")
 });
 static CAPTION_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<div class="Caption">(.*?)<div class="CaptionComments""#)
-        .expect("geçerli açıklama regex")
+        .expect("valid caption regex")
 });
 static CAPTION_FALLBACK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<div class="Caption">(.*?)<div class="Footer""#)
-        .expect("geçerli yedek açıklama regex")
+        .expect("valid fallback caption regex")
 });
 static CAPTION_USERNAME_TAG_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<a class="CaptionUsername".*?</a>"#)
-        .expect("geçerli caption kullanıcı regex")
+    Regex::new(r#"(?is)<a class="CaptionUsername".*?</a>"#).expect("valid caption username regex")
 });
 static BR_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("geçerli br regex"));
+    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("valid br regex"));
 static ANCHOR_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<a[^>]*>(.*?)</a>").expect("geçerli anchor regex"));
+    LazyLock::new(|| Regex::new(r"(?is)<a[^>]*>(.*?)</a>").expect("valid anchor regex"));
 static TAG_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("geçerli etiket regex"));
+    LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("valid tag regex"));
 
-// OpenGraph açıklaması: `975K likes, 16K comments - kullanici on August 26, 2022: "..."`.
+// OpenGraph description: `975K likes, 16K comments - user on August 26, 2022: "..."`.
 static OG_LIKES_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)([0-9][0-9.,]*[KkMmBb]?)\s+likes").expect("geçerli og beğeni regex")
+    Regex::new(r"(?is)([0-9][0-9.,]*[KkMmBb]?)\s+likes").expect("valid og like regex")
 });
 static OG_COMMENTS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)([0-9][0-9.,]*[KkMmBb]?)\s+comments").expect("geçerli og yorum regex")
+    Regex::new(r"(?is)([0-9][0-9.,]*[KkMmBb]?)\s+comments").expect("valid og comment regex")
 });
 static OG_DATE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)\bon ([A-Za-z]+) ([0-9]{1,2}), ([0-9]{4}):").expect("geçerli og tarih regex")
+    Regex::new(r"(?is)\bon ([A-Za-z]+) ([0-9]{1,2}), ([0-9]{4}):").expect("valid og date regex")
 });
 static OG_URL_USERNAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"instagram\.com/([A-Za-z0-9_.]+)/(?:p|reel|reels|tv)/")
-        .expect("geçerli og url regex")
+    Regex::new(r"instagram\.com/([A-Za-z0-9_.]+)/(?:p|reel|reels|tv)/").expect("valid og url regex")
 });
 
-// =====================================================================================
-// OTURUM (sessionid) DESTEĞİ
-// =====================================================================================
+// Session (sessionid) support
 //
-// Instagram, reel/video akışını (mp4) ve carousel görsellerinin tamamını **girişsiz**
-// istemcilere vermiyor: `/api/v1/media/{pk}/info/` çerezsiz çağrıldığında giriş sayfasına
-// yönlendiriyor, embed sayfasının `contextJSON` alanı `null` dönüyor ve web GraphQL'i
-// tarayıcı-olmayan istemcileri engelliyor. Bu yüzden mp4 **yalnızca** `INSTAGRAM_SESSIONID`
-// tanımlıysa çekilir; değer yoksa mevcut davranış (kapak görseli + `Reel` etiketi) korunur.
+// Instagram does not give the reel/video stream (mp4) or the full set of carousel images to clients
+// **without a login**: without a cookie `/api/v1/media/{pk}/info/` redirects to the login page, the
+// embed page's `contextJSON` is `null` and the web GraphQL blocks non-browser clients. The mp4 is
+// therefore fetched **only** if `INSTAGRAM_SESSIONID` is set; otherwise the card has the cover
+// image + `Reel` label.
 
-/// Kısa kod (shortcode) alfabesi — Instagram medya kimliği (pk) bu taban-64 alfabesiyle kodlanır.
+/// Shortcode alphabet: an Instagram media id (pk) is encoded in this base-64 alphabet.
 const SHORTCODE_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-/// Uygulama API'si (`/media/{pk}/info/`) için uç nokta tabanları.
+/// Endpoint bases of the app API (`/media/{pk}/info/`).
 ///
-/// Birincil yol iOS uygulama kimliği + `i.instagram.com` (yt-dlp de bunu kullanır); sessizce
-/// başarısız olursa web kimliği + `www.instagram.com` ile bir kez daha denenir.
+/// The primary path is the iOS app id + `i.instagram.com` (used by yt-dlp too); if it fails
+/// silently, the web id + `www.instagram.com` is tried once.
 const SESSION_API_BASES: [(&str, &str); 2] = [
     ("https://i.instagram.com/api/v1/media", "124024574287414"),
     ("https://www.instagram.com/api/v1/media", "936619743392459"),
 ];
-/// Uygulama API'sinin beklediği istemci kimliği (mobil uygulama User-Agent'ı).
+/// Client identity the app API expects (mobile app User-Agent).
 const SESSION_USER_AGENT: &str = "Instagram 273.0.0.16.70 (iPhone15,2; iOS 17_5_1; en_US; en-US; scale=3.00; 1290x2796; 470085518)";
-/// Oturum yanıtı için okunacak en büyük gövde (1 MB) — video listesi + açıklama fazlasıyla sığar.
+/// Maximum body read for the session response (1 MB): plenty for the video list + caption.
 const SESSION_MAX_BODY_BYTES: usize = 1024 * 1024;
-/// Oturum denemelerinin **toplam** süresi. Denemeler sıralıdır (uç × çerez biçimi); her biri
-/// [`super::REQUEST_TIMEOUT`] alabildiğinden sınır olmadan yanıt vermeyen bir uç, herkese
-/// açık kaynaklar çoktan hazırken kartı dört kat bekletebiliyordu.
+/// **Total** time of the session attempts. They are sequential (endpoint × cookie form) and each
+/// can take [`super::REQUEST_TIMEOUT`]; without a limit an unresponsive endpoint could hold the
+/// card up four times over while the public sources were long ready.
 const SESSION_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
-/// Çerez her uçta ve biçimde reddedilince oturum yolu bu süre denenmez: ölü çerez her Instagram
-/// kartını sıralı denemelerle (~2 sn) bekletiyordu.
+/// When every endpoint rejects the cookie in every form, the session path is skipped for this long:
+/// a dead cookie would delay every Instagram card by ~2 s of sequential attempts.
 const SESSION_REJECT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Son başarılı deneme: (uç sırası, çözülmüş çerez mi). Sonraki istek ilk olarak bunu dener.
+/// Last successful attempt: (endpoint index, was the cookie decoded?). The next request tries it
+/// first.
 static SESSION_PREFERRED: std::sync::Mutex<Option<(usize, bool)>> = std::sync::Mutex::new(None);
-/// Çerez reddedildiyse oturum yolunun yeniden deneneceği an.
+/// When a rejected session path is tried again.
 static SESSION_RETRY_AFTER: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
-/// Oturum API'sinden çözülen medya ve kartı zenginleştiren alanlar.
+/// Media and enriching fields read from the session API.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct SessionMedia {
-    /// Gönderinin tüm medyaları: video varsa video, carousel'de her öğe sırayla.
+    /// All media of the post: the video if there is one; for a carousel every item in order.
     media: Vec<Media>,
     username: Option<String>,
     full_name: Option<String>,
@@ -151,21 +146,21 @@ struct SessionMedia {
     comments: Option<u64>,
     views: Option<u64>,
     taken_at: Option<i64>,
-    /// `product_type == "clips"` → gönderi reel.
+    /// `product_type == "clips"` → the post is a reel.
     is_reel: bool,
 }
 
 impl SessionMedia {
-    /// Çözülen medya bir video içeriyor mu?
+    /// Do the resolved media include a video?
     fn has_video(&self) -> bool {
         self.media.iter().any(Media::is_video)
     }
 }
 
-/// Instagram kısa kodunu sayısal medya kimliğine (pk) çevirir.
+/// Converts an Instagram shortcode to the numeric media id (pk).
 ///
-/// `BsOGulcndj-` → `1949525278281554174` (Instagram'ın embed sayfasındaki `data-media-id` ile
-/// birebir doğrulandı).
+/// `BsOGulcndj-` → `1949525278281554174` (verified against `data-media-id` on Instagram's embed
+/// page).
 fn shortcode_to_pk(shortcode: &str) -> Option<u64> {
     if shortcode.is_empty() {
         return None;
@@ -178,11 +173,11 @@ fn shortcode_to_pk(shortcode: &str) -> Option<u64> {
     Some(value)
 }
 
-/// Oturum API'sinden gönderi verisini çeker (yalnızca çerez tanımlıysa anlamlıdır).
+/// Fetches post data from the session API (only useful with a cookie).
 ///
-/// Herhangi bir hata (çerez geçersiz, gönderi gizli, ağ hatası, giriş yönlendirmesi) `None`
-/// döner: kart yine herkese açık kaynaklarla üretilir, akış hiçbir durumda bozulmaz. Tüm
-/// denemeler birlikte [`SESSION_TOTAL_TIMEOUT`] ile sınırlıdır.
+/// Any error (invalid cookie, private post, network error, login redirect) returns `None`: the card
+/// is still made from the public sources. All attempts together are limited by
+/// [`SESSION_TOTAL_TIMEOUT`].
 async fn fetch_session_media(
     client: &reqwest::Client,
     code: &str,
@@ -196,15 +191,16 @@ async fn fetch_session_media(
         session
     } else {
         debug!(
-            "Instagram oturum verisi {} sn içinde gelmedi",
+            "Instagram session data did not arrive within {} s",
             SESSION_TOTAL_TIMEOUT.as_secs()
         );
         None
     }
 }
 
-/// Uç noktalarını sırayla, her birinde çerezin ham ve çözülmüş biçimini dener. Son çalışan
-/// birleşim önce denenir; çerez her yerde reddedilirse oturum yolu bir süre atlanır.
+/// Tries the endpoints in order, each with the raw and decoded form of the cookie. The last working
+/// combination goes first; if the cookie is rejected everywhere, the session path is skipped for a
+/// while.
 async fn try_session_bases(client: &reqwest::Client, pk: u64, token: &str) -> Option<SessionMedia> {
     if SESSION_RETRY_AFTER
         .lock()
@@ -213,7 +209,7 @@ async fn try_session_bases(client: &reqwest::Client, pk: u64, token: &str) -> Op
     {
         return None;
     }
-    // Tarayıcı çerezi `%3A` ile kodlanmış olabilir: ham değer ve çözülmüş biçim denenir.
+    // A browser cookie may be encoded with `%3A`: both the raw and the decoded value are tried.
     let decoded = token.replace("%3A", ":").replace("%3a", ":");
     let preferred = *SESSION_PREFERRED.lock().ok()?;
     let attempts = session_attempt_order(preferred, decoded != token);
@@ -237,14 +233,16 @@ async fn try_session_bases(client: &reqwest::Client, pk: u64, token: &str) -> Op
                 return Some(session);
             }
             SessionAttempt::Rejected => request.error(),
-            // Çerez geçerli ama gönderi bu uçtan gelmedi (silinmiş/gizli ya da `i.instagram`'ın
-            // sessiz boş yanıtı): çerezin diğer biçimi aynı sonuca varır, sıradaki uç denenir.
+            // The cookie is valid but this endpoint has no post (deleted/private, or the silent
+            // empty response of `i.instagram`): the other cookie form would give the same result,
+            // so try the next endpoint.
             SessionAttempt::Missing => {
                 request.success(0);
                 rejected_everywhere = false;
                 skipped_base = Some(base_index);
             }
-            // Uç erişilemiyorsa çerezin diğer biçimi de aynı sonuca varır: sıradaki uca geç.
+            // If the endpoint is unreachable, the other cookie form gives the same result: next
+            // endpoint.
             SessionAttempt::Unreachable => {
                 request.error();
                 rejected_everywhere = false;
@@ -257,8 +255,8 @@ async fn try_session_bases(client: &reqwest::Client, pk: u64, token: &str) -> Op
             *slot = Some(std::time::Instant::now() + SESSION_REJECT_BACKOFF);
         }
         warn!(
-            "Instagram oturum çerezi (INSTAGRAM_SESSIONID) reddedildi; {} dk denenmeyecek. \
-             Çerez süresi dolmuş olabilir: yenileyin.",
+            "Instagram session cookie (INSTAGRAM_SESSIONID) rejected; not trying again for {} \
+             min. It may have expired: renew it.",
             SESSION_REJECT_BACKOFF.as_secs() / 60
         );
         crate::alerts::notify(
@@ -271,7 +269,8 @@ async fn try_session_bases(client: &reqwest::Client, pk: u64, token: &str) -> Op
     None
 }
 
-/// Denenecek (uç sırası, çözülmüş çerez) birleşimleri: önce son çalışan, sonra varsayılan sıra.
+/// (endpoint index, decoded cookie) combinations to try: the last working one, then the default
+/// order.
 fn session_attempt_order(
     preferred: Option<(usize, bool)>,
     has_decoded: bool,
@@ -290,11 +289,11 @@ fn session_attempt_order(
 
 enum SessionAttempt {
     Found(SessionMedia),
-    /// Uç çerezi kabul etmedi (giriş sayfası, 401/403, yönlendirme, okunamayan gövde).
+    /// The endpoint rejected the cookie (login page, 401/403, redirect, unreadable body).
     Rejected,
-    /// Çerez kabul edildi ama gönderi gelmedi (404 ya da medyasız JSON).
+    /// The cookie was accepted but no post came back (404 or JSON without media).
     Missing,
-    /// Bağlantı kurulamadı ya da zaman aşımı.
+    /// Connection failed or timed out.
     Unreachable,
 }
 
@@ -320,7 +319,7 @@ async fn session_attempt(
     let response = match response {
         Ok(response) => response,
         Err(err) => {
-            debug!("Instagram oturum isteği başarısız ({url}): {err}");
+            debug!("Instagram session request failed ({url}): {err}");
             return SessionAttempt::Unreachable;
         }
     };
@@ -333,41 +332,42 @@ async fn session_attempt(
     let attempt = classify_session_response(status, body.as_deref());
     if let SessionAttempt::Found(session) = &attempt {
         debug!(
-            "Instagram oturum verisi alındı ({url}): {} medya, video: {}",
+            "Instagram session data received ({url}): {} media, video: {}",
             session.media.len(),
             session.has_video()
         );
     } else {
-        debug!("Instagram oturum yanıtı kullanılamadı ({status}): {url}");
+        debug!("Instagram session response unusable ({status}): {url}");
     }
     attempt
 }
 
-/// Oturum yanıtını sonuca çevirir. Yalnızca çerezin reddedildiğini gösteren yanıt `Rejected`
-/// olur; geri çekilme (`SESSION_REJECT_BACKOFF`) yalnızca ona bakar.
+/// Turns the session response into a result. Only a response that shows a rejected cookie becomes
+/// `Rejected`; the backoff (`SESSION_REJECT_BACKOFF`) looks at nothing else.
 fn classify_session_response(status: reqwest::StatusCode, body: Option<&str>) -> SessionAttempt {
     if status == reqwest::StatusCode::NOT_FOUND {
         return SessionAttempt::Missing;
     }
-    // Sunucu arızası ve hız sınırı geçicidir: çerezle ilgisi yoktur.
+    // Server errors and rate limits are temporary and unrelated to the cookie.
     if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return SessionAttempt::Unreachable;
     }
-    // Çerez geçersizse Instagram 401/403 döner (giriş sayfasına yönlendirme aşağıda yakalanır).
+    // Instagram returns 401/403 for an invalid cookie (the redirect to the login page is caught
+    // below).
     if !status.is_success() {
         return SessionAttempt::Rejected;
     }
-    // Boş, 1 MiB'tan büyük ya da UTF-8 olmayan gövde çerezle ilgili değildir.
+    // A body that is empty, larger than 1 MiB or not UTF-8 is unrelated to the cookie.
     let Some(body) = body else {
         return SessionAttempt::Missing;
     };
-    // Geçersiz çerezde yönlendirilen giriş sayfası HTML'dir; JSON olarak çözülemez.
+    // The login page an invalid cookie redirects to is HTML and does not parse as JSON.
     let Ok(json) = serde_json::from_str::<Value>(body) else {
         return SessionAttempt::Rejected;
     };
     match parse_session_media(&json) {
         Some(session) if !session.media.is_empty() => SessionAttempt::Found(session),
-        // Geçersiz çerezle uygulama API'si 200 + `login_required` da dönebilir.
+        // With an invalid cookie the app API can also return 200 + `login_required`.
         _ if json.get("require_login").and_then(Value::as_bool) == Some(true)
             || json.get("message").and_then(Value::as_str) == Some("login_required") =>
         {
@@ -377,17 +377,17 @@ fn classify_session_response(status: reqwest::StatusCode, body: Option<&str>) ->
     }
 }
 
-/// Yanıt gövdesini sınırlı okuyup UTF-8 metne çevirir (`None` = boş/çok büyük/geçersiz gövde).
+/// Reads the response body up to the limit as UTF-8 (`None` = empty/too large/invalid body).
 async fn read_body_limited(response: reqwest::Response, max: usize) -> Option<String> {
     let body = crate::utils::read_limited_bytes(response, max).await.ok()?;
     String::from_utf8(body).ok()
 }
 
-/// Uygulama API'si yanıtını (`{"items":[…]}`) çözümler; gönderi yoksa `None`.
+/// Parses the app API response (`{"items":[…]}`); `None` without a post.
 fn parse_session_media(json: &Value) -> Option<SessionMedia> {
     let item = json.get("items")?.as_array()?.first()?;
 
-    // Carousel: tüm öğeler galeriye girer. Tek gönderide yalnızca kendisi.
+    // Carousel: every item goes into the gallery. A single post has only itself.
     let mut media: Vec<Media> = Vec::new();
     match item.get("carousel_media").and_then(Value::as_array) {
         Some(nodes) if !nodes.is_empty() => {
@@ -415,7 +415,7 @@ fn parse_session_media(json: &Value) -> Option<SessionMedia> {
             .map(str::to_string),
         likes: item.get("like_count").and_then(Value::as_u64),
         comments: item.get("comment_count").and_then(Value::as_u64),
-        // Görüntülenme alanı sürüme göre farklı adlarla gelir.
+        // The view count field has different names depending on the version.
         views: [
             "play_count",
             "ig_play_count",
@@ -432,7 +432,7 @@ fn parse_session_media(json: &Value) -> Option<SessionMedia> {
     })
 }
 
-/// JSON nesnesinden boş olmayan metin alanı okur.
+/// Reads a non-empty text field from a JSON object.
 fn string_field(parent: Option<&Value>, key: &str) -> Option<String> {
     parent
         .and_then(|value| value.get(key))
@@ -441,7 +441,7 @@ fn string_field(parent: Option<&Value>, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Tek bir medya düğümünü (gönderi ya da carousel öğesi) listeye ekler.
+/// Adds a single media node (post or carousel item) to the list.
 fn push_session_node(out: &mut Vec<Media>, node: &Value) {
     let poster = node.get("image_versions2").and_then(largest_candidate_url);
     let width = node
@@ -465,7 +465,7 @@ fn push_session_node(out: &mut Vec<Media>, node: &Value) {
                 .get("video_duration")
                 .and_then(Value::as_f64)
                 .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-                // Diğer platformlarla aynı: süre saniyeye yukarı yuvarlanır.
+                // Same as other platforms: the duration is rounded up to whole seconds.
                 .map(|seconds| seconds.ceil() as u64),
         });
     } else if let Some(image) = poster {
@@ -484,7 +484,7 @@ fn push_session_node(out: &mut Vec<Media>, node: &Value) {
     }
 }
 
-/// `video_versions` listesinden en yüksek çözünürlüklü mp4'ü seçer.
+/// Picks the highest-resolution mp4 from `video_versions`.
 fn session_video_url(node: &Value) -> Option<String> {
     node.get("video_versions")?
         .as_array()?
@@ -496,7 +496,7 @@ fn session_video_url(node: &Value) -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
-/// `image_versions2.candidates` listesinden en yüksek çözünürlüklü görseli seçer.
+/// Picks the highest-resolution image from `image_versions2.candidates`.
 fn largest_candidate_url(image_versions: &Value) -> Option<String> {
     image_versions
         .get("candidates")?
@@ -509,8 +509,8 @@ fn largest_candidate_url(image_versions: &Value) -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
-/// Kalıcı bağlantının türü. `/reels/` Instagram'da `/reel/`'e yönlendirildiği için aynı
-/// türdür; istekler doğrudan kanonik yola gider (fazladan yönlendirme yok).
+/// Kind of the permalink. Instagram redirects `/reels/` to `/reel/`, so they are the same kind;
+/// requests go straight to the canonical path (no extra redirect).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PostKind {
     Post,
@@ -536,13 +536,13 @@ impl PostKind {
         }
     }
 
-    /// Bağlantının kendisi videoyu işaret ediyor mu?
+    /// Does the link itself point at a video?
     fn is_video(self) -> bool {
         matches!(self, Self::Reel | Self::Tv)
     }
 }
 
-/// Embed (SSR) sayfasından çıkarılan alanlar.
+/// Fields extracted from the embed (SSR) page.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct EmbedData {
     media_type: Option<String>,
@@ -552,22 +552,22 @@ struct EmbedData {
     caption: Option<String>,
     likes: Option<u64>,
     comments: Option<u64>,
-    /// Gönderinin yüksek çözünürlüklü görseli (video için kapak karesi).
+    /// High-resolution image of the post (cover frame for a video).
     image: Option<String>,
 }
 
 impl EmbedData {
-    /// Sayfa gerçekten gönderi içeriyor mu? (Giriş duvarı/boş sayfa `false` döner.)
+    /// Does the page really contain a post? (`false` for a login wall/empty page.)
     fn is_useful(&self) -> bool {
         self.username.is_some() || self.image.is_some() || self.caption.is_some()
     }
 }
 
-/// Instagram gönderisini herkese açık iki kaynaktan (embed + OpenGraph) ve — tanımlıysa —
-/// oturum API'sinden **paralel** çekip karta dönüştürür.
+/// Fetches an Instagram post from the two public sources (embed + OpenGraph) and, if configured,
+/// the session API in **parallel** and turns it into a card.
 ///
-/// `instagram_sessionid` yalnızca reel/video mp4'ü ve carousel görsellerinin tamamı için
-/// gerekir; tanımlı değilse oturum isteği hiç yapılmaz (mevcut davranış korunur).
+/// `instagram_sessionid` is needed only for the reel/video mp4 and the full set of carousel images;
+/// without it no session request is made.
 pub async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
@@ -575,7 +575,7 @@ pub async fn fetch(
 ) -> Result<BuiltinPost, String> {
     let (kind, code) = parse_permalink(&parsed.original_url).ok_or_else(|| {
         format!(
-            "Instagram kalıcı linki çözümlenemedi: {}",
+            "Instagram permalink could not be resolved: {}",
             parsed.original_url
         )
     })?;
@@ -584,7 +584,7 @@ pub async fn fetch(
     let embed_url = format!("https://www.instagram.com/{path}/{code}/embed/captioned/");
     let page_url = format!("https://www.instagram.com/{path}/{code}/");
 
-    // Üç uç **paralel** istenir: toplam gecikme tek isteğin gecikmesi kadardır.
+    // The three endpoints are requested in **parallel**: total latency is that of one request.
     let (embed_html, page_html, session) = tokio::join!(
         super::get_text(client, &embed_url),
         super::get_text(client, &page_url),
@@ -592,19 +592,19 @@ pub async fn fetch(
     );
 
     let embed = embed_html
-        .inspect_err(|err| debug!("Instagram embed sayfası alınamadı: {err}"))
+        .inspect_err(|err| debug!("Instagram embed page could not be fetched: {err}"))
         .ok()
         .map(|html| parse_embed(&html))
         .filter(EmbedData::is_useful);
     let graph = page_html
-        .inspect_err(|err| debug!("Instagram gönderi sayfası alınamadı: {err}"))
+        .inspect_err(|err| debug!("Instagram post page could not be fetched: {err}"))
         .ok()
         .map(|html| opengraph::parse_open_graph(&html))
         .filter(graph_is_useful);
 
     if embed.is_none() && graph.is_none() && session.is_none() {
         return Err(format!(
-            "Instagram gönderi verisi alınamadı (giriş duvarı olabilir): {}",
+            "Instagram post data could not be fetched (possibly a login wall): {}",
             parsed.original_url
         ));
     }
@@ -612,12 +612,12 @@ pub async fn fetch(
     Ok(build_post(parsed, kind, embed, graph, session))
 }
 
-/// OpenGraph verisi kart üretmeye yetiyor mu? (Giriş duvarı yalnızca site adını döndürür.)
+/// Is the OpenGraph data enough for a card? (A login wall returns only the site name.)
 fn graph_is_useful(graph: &OpenGraph) -> bool {
     graph.image.is_some() || graph.description.is_some()
 }
 
-/// Kalıcı bağlantıdan gönderi türü ve kodunu çıkarır.
+/// Extracts post kind and code from a permalink.
 fn parse_permalink(url: &str) -> Option<(PostKind, String)> {
     let caps = PERMALINK_REGEX.captures(url)?;
     Some((
@@ -626,7 +626,7 @@ fn parse_permalink(url: &str) -> Option<(PostKind, String)> {
     ))
 }
 
-/// SSR embed sayfasını ayrıştırır.
+/// Parses the SSR embed page.
 fn parse_embed(html: &str) -> EmbedData {
     let username = USERNAME_REGEX
         .captures(html)
@@ -662,7 +662,7 @@ fn parse_embed(html: &str) -> EmbedData {
     }
 }
 
-/// Regex'in ilk yakalama grubunu (HTML varlıkları çözülmüş hâlde) döndürür.
+/// Returns the regex's first capture group (HTML entities decoded).
 fn first_capture(regex: &Regex, html: &str) -> Option<String> {
     regex
         .captures(html)
@@ -671,7 +671,7 @@ fn first_capture(regex: &Regex, html: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Regex'in ilk yakalama grubunu kompakt sayıya çevirir (`975K` → 975000).
+/// Converts the regex's first capture group from a compact number (`975K` → 975000).
 fn number_from(regex: &Regex, text: &str) -> Option<u64> {
     regex
         .captures(text)
@@ -679,8 +679,8 @@ fn number_from(regex: &Regex, text: &str) -> Option<u64> {
         .and_then(|m| parse_compact_count(m.as_str()))
 }
 
-/// Embed açıklamasını düz metne çevirir: kullanıcı adı bağlantısı atılır, `<br />` satır sonu
-/// olur, etiket bağlantıları (`#etiket`) korunur, kalan HTML etiketleri ve varlıkları temizlenir.
+/// Converts the embed caption to plain text: the username link is dropped, `<br />` becomes a line
+/// break, hashtag links (`#tag`) are kept, remaining HTML tags and entities are cleaned.
 fn clean_caption(raw: &str) -> String {
     let without_username = CAPTION_USERNAME_TAG_REGEX.replace_all(raw, "");
     let with_breaks = BR_REGEX.replace_all(&without_username, "\n");
@@ -688,7 +688,7 @@ fn clean_caption(raw: &str) -> String {
     let text = TAG_REGEX.replace_all(&with_tags, "");
     let decoded = unescape_html(&text);
 
-    // 3+ ardışık satır sonu 2'ye indirilir; satır başları/sonları kırpılır.
+    // 3+ consecutive line breaks become 2; line starts/ends are trimmed.
     let mut out = String::with_capacity(decoded.len());
     let mut blank_run = 0;
     for line in decoded.split('\n') {
@@ -709,9 +709,9 @@ fn clean_caption(raw: &str) -> String {
     out.trim().to_string()
 }
 
-/// Embed, OpenGraph ve (varsa) oturum API'si verilerini gönderi modeline birleştirir.
-/// Embed (SSR) alanları önceliklidir; eksik kalanlar OpenGraph'tan; medya ve kesin
-/// metrik/ad bilgileri (varsa) oturum API'sinden tamamlanır.
+/// Merges embed, OpenGraph and (if any) session API data into the post model. Embed (SSR) fields
+/// take precedence, OpenGraph fills the gaps, and the session API supplies the media and exact
+/// metrics/names.
 fn build_post(
     parsed: &ParsedPost,
     kind: PostKind,
@@ -729,17 +729,17 @@ fn build_post(
         author(&embed, &graph, session.as_ref()),
     );
 
-    // Açıklama: embed caption öncelikli; yoksa og:description arındırılır.
+    // Caption: the embed's first, otherwise a cleaned og:description.
     post.text = embed
         .caption
         .clone()
         .or_else(|| description.and_then(caption_from_og_description))
         .unwrap_or_default();
 
-    // Tarih: og:description içindeki `... on August 26, 2022: ...`.
+    // Date: `... on August 26, 2022: ...` in og:description.
     post.created_at = description.and_then(parse_ig_date);
 
-    // Metrikler: embed (tam sayı) öncelikli; yoksa og (kısaltmalı: 975K).
+    // Metrics: embed (exact) first, otherwise og (abbreviated: 975K).
     let og_stat = |regex: &Regex| description.and_then(|text| number_from(regex, text));
     post.stats = Stats {
         replies: embed
@@ -753,7 +753,7 @@ fn build_post(
         ..Stats::default()
     };
 
-    // Medya: embed görseli (video için kapak karesi) öncelikli; yoksa og görseli/videosu.
+    // Media: embed image (cover frame for a video) first, otherwise the og image/video.
     if let Some(image) = embed.image.clone().or_else(|| graph.image.clone()) {
         post.media.push(Media {
             alt: None,
@@ -776,13 +776,13 @@ fn build_post(
         });
     }
 
-    // Medya: oturum API'si (varsa) kesin kaynaktır — reel/video mp4'ü ve carousel'in tamamı.
+    // Media: the session API (if any) is authoritative: reel/video mp4 and the whole carousel.
     let session_reel = session.as_ref().is_some_and(|session| session.is_reel);
     if let Some(session) = session {
         apply_session(&mut post, session);
     }
 
-    // Video/reel göstergesi: mp4 gömülemediğinde kart kapak + etiket gösterir.
+    // Video/reel mark: when the mp4 cannot be embedded the card shows the cover + a label.
     let video = post.media.iter().any(Media::is_video)
         || embed.media_type.as_deref() == Some("GraphVideo")
         || kind.is_video();
@@ -794,11 +794,10 @@ fn build_post(
     post
 }
 
-/// Yazar kimliği tüm kaynaklardan tek seferde çözülür.
+/// Resolves the author identity from all sources at once.
 ///
-/// Kullanıcı adı: embed > og:url yolu > oturum API'si. Görünen ad: og:title > oturum
-/// API'sinin `full_name`'i > kullanıcı adı > "Instagram". (Eskiden ad önce "Instagram" yer
-/// tutucusuna düşüyor, oturumun gerçek adı bu yer tutucunun yerine geçemiyordu.)
+/// Username: embed > og:url path > session API. Display name: og:title > the session API's
+/// `full_name` > username > "Instagram".
 fn author(embed: &EmbedData, graph: &OpenGraph, session: Option<&SessionMedia>) -> Author {
     let nonblank = |value: &Option<String>| value.clone().filter(|v| !v.trim().is_empty());
     let username = nonblank(&embed.username)
@@ -824,11 +823,11 @@ fn author(embed: &EmbedData, graph: &OpenGraph, session: Option<&SessionMedia>) 
     author
 }
 
-/// Oturum API'sinden gelen medya, metin, tarih ve metrikleri karta uygular.
+/// Applies media, text, date and metrics from the session API to the card.
 ///
-/// Medya **kesin kaynak** olarak değiştirilir (reel/video mp4'ü kartın içinde oynar,
-/// carousel'in tüm öğeleri galeriye girer). Açıklama ve tarih yalnızca eksikse doldurulur;
-/// metrikler API'nin kesin değerleriyle değişir. (Yazar kimliği [`author`]'da çözülür.)
+/// Media are replaced as the **authoritative source** (the reel/video mp4 plays in the card, all
+/// carousel items go into the gallery). Caption and date are filled only if missing; metrics are
+/// replaced with the API's exact values. (The author identity is resolved in [`author`].)
 fn apply_session(post: &mut BuiltinPost, session: SessionMedia) {
     if !session.media.is_empty() {
         post.media = session.media;
@@ -852,14 +851,14 @@ fn apply_session(post: &mut BuiltinPost, session: SessionMedia) {
     }
 }
 
-/// og:title'ın `<Ad> on Instagram: "..."` biçiminden görünen adı çıkarır.
+/// Extracts the display name from an og:title of the form `<Name> on Instagram: "..."`.
 fn display_name_from_title(title: &str) -> Option<String> {
     let index = title.find(" on Instagram:")?;
     let name = title[..index].trim();
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// `og:url` yolundan kullanıcı adını çıkarır (`.../kullanici/reel/kod/` → `kullanici`).
+/// Extracts the username from the `og:url` path (`.../user/reel/code/` → `user`).
 fn username_from_og_url(url: &str) -> Option<String> {
     OG_URL_USERNAME_REGEX
         .captures(url)
@@ -867,7 +866,7 @@ fn username_from_og_url(url: &str) -> Option<String> {
         .map(|m| m.as_str().to_string())
 }
 
-/// og:description'ın `... on <tarih>: "<açıklama>".` biçiminden açıklamayı çıkarır.
+/// Extracts the caption from an og:description of the form `... on <date>: "<caption>".`
 fn caption_from_og_description(description: &str) -> Option<String> {
     let start = description.find(": \"")? + 3;
     let mut text = description[start..].trim_end().to_string();
@@ -881,7 +880,7 @@ fn caption_from_og_description(description: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// og:description içindeki `on August 26, 2022:` tarihini unix zaman damgasına çevirir.
+/// Converts the `on August 26, 2022:` date in og:description to a unix timestamp.
 fn parse_ig_date(description: &str) -> Option<i64> {
     let caps = OG_DATE_REGEX.captures(description)?;
     let month = month_number(caps.get(1)?.as_str())?;
@@ -894,8 +893,8 @@ fn parse_ig_date(description: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
-    /// Yalnızca çerezi reddeden yanıt geri çekilmeyi tetikler; geçici hata ve gönderiye özgü yanıt
-    /// tetiklemez.
+    /// Only a response that rejects the cookie triggers the backoff; temporary errors and
+    /// post-specific responses do not.
     #[test]
     fn session_responses_are_classified_by_what_they_say_about_the_cookie() {
         use reqwest::StatusCode;
@@ -925,7 +924,8 @@ mod tests {
         assert_eq!(kind(429, None), "unreachable");
     }
 
-    /// Son çalışan birleşim önce denenir; çözülmüş biçim yalnızca ham değerden farklıysa denenir.
+    /// The last working combination goes first; the decoded form is tried only if it differs from
+    /// the raw value.
     #[test]
     fn session_attempts_start_with_the_last_working_combination() {
         assert_eq!(
@@ -939,7 +939,7 @@ mod tests {
     }
     use std::time::Duration;
 
-    /// Gerçek SSR embed sayfasından alınan (kısaltılmış) örnek: fotoğraf gönderisi.
+    /// (Shortened) sample from a real SSR embed page: photo post.
     const EMBED_PHOTO: &str = r#"<html class="_9dls"><body>
         <div class="EmbedFrame" data-media-type="GraphImage" data-media-id="1949525278281554174" data-owner-id="10013772027">
         <div><div class="Header">
@@ -956,7 +956,7 @@ mod tests {
         <div class="CaptionComments"><a class="CaptionCommentsExpand">View all 3,771,804 comments</a></div></div>
         <div class="Footer"><a class="CommentInput">Add a comment...</a></div></div></div></body></html>"#;
 
-    /// Gerçek SSR embed sayfasından alınan (kısaltılmış) örnek: reel (video).
+    /// (Shortened) sample from a real SSR embed page: reel (video).
     const EMBED_REEL: &str = r#"<div class="EmbedFrame" data-media-type="GraphVideo" data-media-id="2913440072144448240" data-owner-id="25025320">
         <div class="Header"><div class="AvatarContainer">
         <a class="Avatar" href="https://www.instagram.com/instagram/"><img src="https://scontent.cdninstagram.com/ig.jpg" alt="instagram" /></a></div>
@@ -995,10 +995,10 @@ mod tests {
         assert_eq!(
             parse_permalink("https://www.instagram.com/reels/C3abcXYZ123/"),
             Some((PostKind::Reel, "C3abcXYZ123".to_string())),
-            "/reels/ kanonik /reel/ yoluna iner"
+            "/reels/ is reduced to the canonical /reel/ path"
         );
         assert_eq!(PostKind::Reel.path(), "reel");
-        assert_eq!(parse_permalink("https://x.com/kullanici/status/1"), None);
+        assert_eq!(parse_permalink("https://x.com/user/status/1"), None);
     }
 
     #[test]
@@ -1009,12 +1009,12 @@ mod tests {
         assert_eq!(parse_compact_count("2b"), Some(2_000_000_000));
         assert_eq!(parse_compact_count("12"), Some(12));
         assert_eq!(parse_compact_count(""), None);
-        // Kayan nokta hatası kesilmez, yuvarlanır (1.15 × 1000 = 1149.999…).
+        // A floating point error is rounded, not truncated (1.15 × 1000 = 1149.999…).
         assert_eq!(parse_compact_count("1.15K"), Some(1_150));
         assert_eq!(parse_compact_count("2.3M"), Some(2_300_000));
     }
 
-    /// Oturum API'si (`/media/{pk}/info/`) yanıtı: reel (video).
+    /// Session API (`/media/{pk}/info/`) response: reel (video).
     const SESSION_REEL: &str = r#"{
         "items": [{
             "taken_at": 1784937600,
@@ -1039,7 +1039,7 @@ mod tests {
         }]
     }"#;
 
-    /// Oturum API'si yanıtı: carousel (iki görsel + bir video).
+    /// Session API response: carousel (two images + one video).
     const SESSION_CAROUSEL: &str = r#"{
         "items": [{
             "media_type": 8,
@@ -1057,7 +1057,7 @@ mod tests {
 
     #[test]
     fn shortcode_converts_to_media_pk() {
-        // Instagram embed sayfasındaki `data-media-id` değerleriyle birebir eşleşir.
+        // Matches the `data-media-id` values on Instagram's embed page exactly.
         assert_eq!(
             shortcode_to_pk("BsOGulcndj-"),
             Some(1_949_525_278_281_554_174)
@@ -1068,22 +1068,22 @@ mod tests {
         );
         assert_eq!(shortcode_to_pk(""), None);
         assert_eq!(
-            shortcode_to_pk("geçersiz!"),
+            shortcode_to_pk("inválid!"),
             None,
-            "alfabe dışı karakter reddedilir"
+            "a character outside the alphabet is rejected"
         );
     }
 
     #[test]
     fn session_reel_is_parsed_with_mp4_poster_and_stats() {
         let json: Value = serde_json::from_str(SESSION_REEL).unwrap();
-        let session = parse_session_media(&json).expect("reel çözülmeli");
+        let session = parse_session_media(&json).expect("the reel must be resolved");
 
         assert!(session.has_video());
         assert!(session.is_reel, "product_type=clips → reel");
         assert_eq!(session.media.len(), 1);
         assert_eq!(session.media[0].kind, MediaKind::Video);
-        // En yüksek çözünürlüklü mp4 ve kapak seçilir.
+        // The highest-resolution mp4 and cover are picked.
         assert_eq!(session.media[0].url, "https://cdn/video-1080.mp4");
         assert_eq!(
             session.media[0].poster.as_deref(),
@@ -1092,7 +1092,7 @@ mod tests {
         assert_eq!(
             session.media[0].duration,
             Some(13),
-            "12,34 sn → 13 (yukarı)"
+            "12.34 s → 13 (rounded up)"
         );
         assert_eq!(session.media[0].width, Some(1080));
         assert_eq!(session.media[0].height, Some(1920));
@@ -1113,9 +1113,13 @@ mod tests {
     #[test]
     fn session_carousel_keeps_every_item() {
         let json: Value = serde_json::from_str(SESSION_CAROUSEL).unwrap();
-        let session = parse_session_media(&json).expect("carousel çözülmeli");
+        let session = parse_session_media(&json).expect("the carousel must be resolved");
 
-        assert_eq!(session.media.len(), 3, "carousel'in tamamı galeriye girer");
+        assert_eq!(
+            session.media.len(),
+            3,
+            "the whole carousel goes into the gallery"
+        );
         assert_eq!(session.media[0].kind, MediaKind::Image);
         assert_eq!(session.media[0].url, "https://cdn/a.jpg");
         assert_eq!(session.media[1].kind, MediaKind::Image);
@@ -1126,7 +1130,7 @@ mod tests {
             Some("https://cdn/c.jpg")
         );
         assert!(session.has_video());
-        assert!(!session.is_reel, "carousel gönderi reel değil");
+        assert!(!session.is_reel, "a carousel post is not a reel");
     }
 
     #[test]
@@ -1140,9 +1144,9 @@ mod tests {
             Some(session),
         );
 
-        // Kapak görseli yerine oynayan mp4 kartın içine girer.
+        // The playable mp4 goes into the card instead of the cover image.
         assert_eq!(post.media.len(), 1);
-        assert!(post.media[0].is_video(), "reel mp4 olarak taşınmalı");
+        assert!(post.media[0].is_video(), "the reel must be carried as mp4");
         assert_eq!(post.media[0].url, "https://cdn/video-1080.mp4");
         assert_eq!(
             post.media[0].poster.as_deref(),
@@ -1150,13 +1154,13 @@ mod tests {
         );
         assert_eq!(post.extra_label.as_deref(), Some("Reel"));
 
-        // API verisi kartı zenginleştirir (embed metrikleri kesin değerlerle değişir).
+        // API data enriches the card (embed metrics are replaced with exact values).
         assert_eq!(post.stats.likes, 2_000_000);
         assert_eq!(post.stats.replies, 3_000);
         assert_eq!(post.stats.views, Some(12_345_678));
         assert_eq!(post.created_at, Some(1_784_937_600));
         assert!(post.author.verified);
-        // og:title/görünen ad yoksa API'nin `full_name`'i kullanılır.
+        // Without og:title/display name the API's `full_name` is used.
         assert_eq!(post.author.name, "Efe ince");
     }
 
@@ -1165,12 +1169,12 @@ mod tests {
         let embed = parse_embed(EMBED_PHOTO);
         assert_eq!(embed.media_type.as_deref(), Some("GraphImage"));
         assert_eq!(embed.username.as_deref(), Some("world_record_egg"));
-        assert!(embed.verified, "doğrulama işareti bulunmalı");
-        let avatar = embed.avatar.expect("avatar bulunmalı");
+        assert!(embed.verified, "the verified mark must be found");
+        let avatar = embed.avatar.expect("the avatar must be found");
         assert!(avatar.starts_with("https://scontent.cdninstagram.com/avatar.jpg"));
         assert!(
             avatar.contains("&_nc_cat=110"),
-            "HTML varlıkları çözülmeli: {avatar}"
+            "HTML entities must be decoded: {avatar}"
         );
         assert_eq!(embed.likes, Some(60_279_326));
         assert_eq!(embed.comments, Some(3_771_804));
@@ -1179,19 +1183,22 @@ mod tests {
             Some("https://instagram.fesb6-1.fna.fbcdn.net/v/photo.jpg?stp=dst-jpg_e35&_nc_cat=104")
         );
 
-        let caption = embed.caption.expect("açıklama bulunmalı");
+        let caption = embed.caption.expect("the caption must be found");
         assert!(
             caption.contains("Let\u{2019}s set a world record together!"),
             "caption: {caption}"
         );
-        assert!(caption.contains("#EggGang"), "etiket korunmalı: {caption}");
+        assert!(
+            caption.contains("#EggGang"),
+            "the hashtag must be kept: {caption}"
+        );
         assert!(
             !caption.contains("world_record_egg"),
-            "kullanıcı adı çıkarılmalı: {caption}"
+            "the username must be removed: {caption}"
         );
         assert!(
             !caption.contains('<'),
-            "HTML etiketleri temizlenmeli: {caption}"
+            "HTML tags must be removed: {caption}"
         );
     }
 
@@ -1212,7 +1219,7 @@ mod tests {
         assert_eq!(
             display_name_from_title("Instagram"),
             None,
-            "sadece site adı ad sayılmaz"
+            "the site name alone does not count as a name"
         );
         assert_eq!(
             username_from_og_url("https://www.instagram.com/world_record_egg/p/BsOGulcndj-/")
@@ -1242,7 +1249,7 @@ mod tests {
         assert_eq!(post.platform, Platform::Instagram);
         assert_eq!(
             post.author.name, "Just An Egg \u{1f95a}",
-            "og:title'dan görünen ad"
+            "display name from og:title"
         );
         assert_eq!(post.author.handle, "world_record_egg");
         assert!(post.author.verified);
@@ -1250,14 +1257,14 @@ mod tests {
             post.author.profile_url.as_deref(),
             Some("https://www.instagram.com/world_record_egg/")
         );
-        // Embed (tam) metrikleri og'nin kısaltmalı değerlerini geçersiz kılar.
+        // Embed (exact) metrics override og's abbreviated values.
         assert_eq!(post.stats.likes, 60_279_326);
         assert_eq!(post.stats.replies, 3_771_804);
         assert_eq!(post.created_at, parse_timestamp("2019-01-04T00:00:00Z"));
         assert!(post.text.contains("world record together"));
         assert_eq!(post.media.len(), 1);
         assert!(post.media[0].is_image());
-        assert_eq!(post.extra_label, None, "fotoğraf gönderisi etiket almaz");
+        assert_eq!(post.extra_label, None, "a photo post gets no label");
     }
 
     #[test]
@@ -1277,17 +1284,17 @@ mod tests {
         assert_eq!(post.media.len(), 1);
         assert!(
             post.media[0].is_image(),
-            "video kapağı görsel olarak taşınır"
+            "the video cover is carried as an image"
         );
     }
 
     #[test]
     fn open_graph_only_post_still_builds() {
         let graph = opengraph::parse_open_graph(
-            r#"<meta property="og:title" content="Somebody on Instagram: &quot;Merhaba&quot;" />
+            r#"<meta property="og:title" content="Somebody on Instagram: &quot;Hello&quot;" />
                <meta property="og:url" content="https://www.instagram.com/somebody/reel/CDUMkliABpa/" />
                <meta property="og:image" content="https://cdn/photo.jpg" />
-               <meta property="og:description" content="120 likes, 3 comments - somebody on March 2, 2023: &quot;Merhaba dünya&quot;. " />"#,
+               <meta property="og:description" content="120 likes, 3 comments - somebody on March 2, 2023: &quot;Hello world&quot;. " />"#,
         );
 
         let post = build_post(
@@ -1300,7 +1307,7 @@ mod tests {
 
         assert_eq!(post.author.name, "Somebody");
         assert_eq!(post.author.handle, "somebody");
-        assert_eq!(post.text, "Merhaba dünya");
+        assert_eq!(post.text, "Hello world");
         assert_eq!(post.stats.likes, 120);
         assert_eq!(post.stats.replies, 3);
         assert_eq!(post.extra_label.as_deref(), Some("Reel"));
@@ -1320,7 +1327,7 @@ mod tests {
             None,
             Some(session),
         );
-        // Herkese açık kaynak yokken ad "Instagram" yer tutucusunda takılı kalmaz.
+        // Without a public source the name does not get stuck on the "Instagram" placeholder.
         assert_eq!(post.author.name, "Efe ince");
         assert_eq!(post.author.handle, "efewissiex");
         assert_eq!(
@@ -1339,7 +1346,7 @@ mod tests {
         assert!(empty.author.profile_url.is_none());
     }
 
-    /// Canlı kaynak testi: Instagram'ın herkese açık uçları gerçek veri döndürmeli.
+    /// Live source test: Instagram's public endpoints must return real data.
     #[tokio::test]
     #[ignore = "requires live Instagram access; run explicitly"]
     async fn live_fetch_photo_and_reel() {
@@ -1350,24 +1357,24 @@ mod tests {
 
         let photo = fetch(&client, &parsed("p", "BsOGulcndj-"), None)
             .await
-            .expect("Instagram fotoğraf gönderisi çekilmeli");
+            .expect("the Instagram photo post must be fetched");
         assert_eq!(photo.author.handle, "world_record_egg");
-        assert!(photo.author.verified, "doğrulanmış hesap işareti gelmeli");
-        assert!(!photo.media.is_empty(), "görsel gelmeli");
-        assert!(photo.stats.likes > 0, "beğeni sayısı gelmeli");
+        assert!(photo.author.verified, "the verified mark must arrive");
+        assert!(!photo.media.is_empty(), "the image must arrive");
+        assert!(photo.stats.likes > 0, "the like count must arrive");
 
         let reel = fetch(&client, &parsed("reel", "Chunk8-jurw"), None)
             .await
-            .expect("Instagram reel gönderisi çekilmeli");
+            .expect("the Instagram reel post must be fetched");
         assert_eq!(reel.author.handle, "instagram");
         assert_eq!(reel.extra_label.as_deref(), Some("Reel"));
-        assert!(!reel.media.is_empty(), "video kapak karesi gelmeli");
+        assert!(!reel.media.is_empty(), "the video cover frame must arrive");
     }
 
-    /// Canlı test: **geçersiz** oturum çerezi akışı bozmamalı.
+    /// Live test: an **invalid** session cookie must not break the flow.
     ///
-    /// Instagram çerezi reddeder (giriş sayfasına yönlendirir); kart yine herkese açık
-    /// kaynaklarla üretilmeli ve video iddia edilmemelidir (kapak karesi kalır).
+    /// Instagram rejects the cookie (redirects to the login page); the card must still be made from
+    /// the public sources and must not claim a video (the cover frame stays).
     #[tokio::test]
     #[ignore = "requires live Instagram access; run explicitly"]
     async fn live_invalid_session_falls_back_to_cover() {
@@ -1382,25 +1389,25 @@ mod tests {
             Some("gecersiz-cerez-degeri"),
         )
         .await
-        .expect("geçersiz çerezde bile kart üretilmeli");
+        .expect("a card must be made even with an invalid cookie");
 
         assert_eq!(post.author.handle, "efewissiex");
         assert_eq!(
             post.extra_label.as_deref(),
             Some("Reel"),
-            "reel etiketi korunur"
+            "the reel label is kept"
         );
-        assert!(!post.media.is_empty(), "kapak karesi gelmeli");
+        assert!(!post.media.is_empty(), "the cover frame must arrive");
         assert!(
             post.media.iter().all(Media::is_image),
-            "çerez geçersizken video iddia edilmez: {:?}",
+            "no video is claimed with an invalid cookie: {:?}",
             post.media
         );
     }
 
-    /// Canlı test: **geçerli** oturum çerezi verildiğinde reel **mp4** olarak gelmeli.
+    /// Live test: with a **valid** session cookie the reel must arrive as **mp4**.
     ///
-    /// `INSTAGRAM_SESSIONID` ortam değişkeni yoksa test atlanır (CI'da sır bulunmaz).
+    /// Skipped without the `INSTAGRAM_SESSIONID` environment variable (CI has no secrets).
     #[tokio::test]
     #[ignore = "requires a private Instagram cookie and live access; run explicitly"]
     async fn live_session_reel_is_playable_when_cookie_is_set() {
@@ -1421,19 +1428,19 @@ mod tests {
             Some(sessionid.trim()),
         )
         .await
-        .expect("reel çekilmeli");
+        .expect("the reel must be fetched");
 
         let video = post
             .media
             .iter()
             .find(|media| media.is_video())
-            .unwrap_or_else(|| panic!("reel mp4 olarak gelmeli: {:?}", post.media));
+            .unwrap_or_else(|| panic!("the reel must arrive as mp4: {:?}", post.media));
         assert!(
             video.url.contains(".mp4"),
-            "mp4 bağlantısı beklenir: {}",
+            "expected an mp4 link: {}",
             video.url
         );
-        assert!(video.poster.is_some(), "video kapağı olmalı");
+        assert!(video.poster.is_some(), "the video must have a cover");
         assert_eq!(post.author.handle, "efewissiex");
         assert_eq!(post.extra_label.as_deref(), Some("Reel"));
     }

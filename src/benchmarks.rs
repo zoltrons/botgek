@@ -20,7 +20,7 @@ fn offline_card_baseline() {
         "https://x.com/example/status/1",
         Author::new("Example", "example"),
     );
-    post.text = "Representative Unicode body: merhaba dünya. ".repeat(20);
+    post.text = "Representative Unicode body: hello wörld. ".repeat(20);
     let options = RenderOptions::from_engine(&EngineSettings::default(), "twitter");
     let emojis = EmojiSettings::default();
     let resolved = ResolvedMedia::default();

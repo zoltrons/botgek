@@ -1,46 +1,47 @@
-//! Reddit'in Android GraphQL `PostComments` işleminden yorum bağlamı.
+//! Comment context from Reddit's Android GraphQL operation `PostComments`.
 //!
-//! Reddit, anonim istemcilerde `/comments/` JSON yolunu `403` (HTML) ile engelliyor; kodlanmış
-//! ayırıcı (`/comments%2F...`) da aynı engeli alıyor. Gönderi verisi
-//! `oauth.reddit.com/by_id/t3_{id}.json` ile alınır (bkz. [`super::reddit`]); tek bir yorumun
-//! metni ise Android uygulamasının `gql-fed.reddit.com` üzerindeki kalıcı `PostComments`
-//! işleminden gelir. Yaklaşım redlib PR #603'te doğrulandı; buradaki istemci botgek'in ihtiyacı
-//! olan yorumları okuyacak kadar dar tutuldu (gönderi dönüşümü ve RTJSON/HTML üretimi yok).
+//! Reddit answers anonymous clients on the `/comments/` JSON path with `403` (HTML), with an
+//! encoded separator (`/comments%2F...`) too. Post data comes from
+//! `oauth.reddit.com/by_id/t3_{id}.json` (see [`super::reddit`]); the text of a single comment
+//! comes from the Android app's persisted `PostComments` operation on `gql-fed.reddit.com`. The
+//! approach was verified in redlib PR #603; this client reads only the comments botgek needs (no
+//! post conversion, no RTJSON/HTML).
 
 use tracing::debug;
 
 use super::{Media, MediaKind, REQUEST_TIMEOUT, parse_timestamp, read_limited_text};
 
-/// Reddit Android uygulamasının GraphQL ucu.
+/// GraphQL endpoint of the Reddit Android app.
 const GQL_URL: &str = "https://gql-fed.reddit.com/";
-/// Android `PostComments` kalıcı işleminin özeti. Ham GraphQL sorguları reddediliyor; Reddit bu
-/// işlemi döndürürse istek hata verir ve yorum bağlamı atlanır (kart yine kurulur).
+/// Hash of the persisted Android operation `PostComments`. Raw GraphQL queries are rejected; if
+/// Reddit rotates the operation the request fails and the comment context is skipped (the card is
+/// still made).
 const POST_COMMENTS_HASH: &str = "314f29c2494fd78c7844ef2c6b09acb4bef5b37ab50b4ddc01691d6d5c8433f8";
-/// Tek istekte dönen yorum sayısı ve ağaç derinliği (Reddit üst sınırları).
+/// Comments per request and tree depth (Reddit's maximums).
 const COMMENT_COUNT: u32 = 200;
 const MAX_DEPTH: u32 = 10;
 
-/// GraphQL yanıtından çıkarılan tek yorum.
+/// A single comment from the GraphQL response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Comment {
-    /// Yorum kimliği (`t1_` öneki atılmış).
+    /// Comment id (without the `t1_` prefix).
     pub id: String,
     pub author: String,
     pub body: String,
-    /// Yanıtlanan yorumun kimliği (`t1_` öneki atılmış); üst seviye yorumda `None`.
+    /// Id of the replied-to comment (without the `t1_` prefix); `None` for a top-level comment.
     pub parent_id: Option<String>,
     pub score: Option<i64>,
     pub permalink: Option<String>,
-    /// Unix zamanı (`createdAt`).
+    /// Unix time (`createdAt`).
     pub created_at: Option<i64>,
-    /// Metne gömülü medya (`content.richtextMedia`): video ve görsel/GIF.
+    /// Media embedded in the text (`content.richtextMedia`): videos and images/GIFs.
     pub media: Vec<Media>,
 }
 
-/// Gönderinin yorumlarını getirir; `focused` verilirse o yorumun dalı (kök yorumdan itibaren
-/// ataları dahil) istenir.
+/// Fetches the comments of a post; with `focused`, the branch of that comment (including its
+/// ancestors from the root).
 ///
-/// Herhangi bir hata boş liste döner: yorum bağlamı kartın zorunlu parçası değildir.
+/// Any error returns an empty list: the comment context is not a mandatory part of the card.
 pub(super) async fn comments(
     client: &reqwest::Client,
     token: &str,
@@ -63,13 +64,13 @@ pub(super) async fn comments(
         Ok(response) if response.status().is_success() => response,
         Ok(response) => {
             debug!(
-                "Reddit GraphQL yorum isteği reddedildi: {}",
+                "Reddit GraphQL comment request rejected: {}",
                 response.status()
             );
             return Vec::new();
         }
         Err(err) => {
-            debug!("Reddit GraphQL yorum isteği başarısız: {err}");
+            debug!("Reddit GraphQL comment request failed: {err}");
             return Vec::new();
         }
     };
@@ -77,14 +78,14 @@ pub(super) async fn comments(
     let text = match read_limited_text(response, GQL_URL).await {
         Ok(text) => text,
         Err(err) => {
-            debug!("Reddit GraphQL yanıtı okunamadı: {err}");
+            debug!("Reddit GraphQL response unreadable: {err}");
             return Vec::new();
         }
     };
     let json: serde_json::Value = match serde_json::from_str(&text) {
         Ok(json) => json,
         Err(err) => {
-            debug!("Reddit GraphQL yanıtı JSON değil: {err}");
+            debug!("Reddit GraphQL response is not JSON: {err}");
             return Vec::new();
         }
     };
@@ -92,10 +93,10 @@ pub(super) async fn comments(
     parse_comments(&json)
 }
 
-/// Kalıcı `PostComments` isteğinin gövdesi.
+/// Body of the persisted `PostComments` request.
 ///
-/// `focused` verilirse Reddit yalnızca o yorumun bulunduğu dalı döndürür. `isFocusedThreadOnly`
-/// kapalıdır: açıkken dal odaklı yorumdan başlar ve yanıtlanan üst yorum gelmez.
+/// With `focused` Reddit returns only that comment's branch. `isFocusedThreadOnly` is off: when on,
+/// the branch starts at the focused comment and the replied-to parent is missing.
 fn query_body(post_id: &str, focused: Option<&str>) -> serde_json::Value {
     let mut variables = serde_json::json!({
         "id": format!("t3_{post_id}"),
@@ -120,10 +121,10 @@ fn query_body(post_id: &str, focused: Option<&str>) -> serde_json::Value {
     })
 }
 
-/// `commentForest.trees` düğümlerinden yorumları çıkarır.
+/// Extracts the comments from the `commentForest.trees` nodes.
 ///
-/// Ağaç düğümleri düz bir listedir (`depth`/`parentId` taşır); botgek yalnızca yorum metnini ve
-/// yazarını kullandığı için iç içe yapı kurulmaz. Silinmiş/kaldırılmış ve metinsiz düğümler atlanır.
+/// The tree is a flat list (with `depth`/`parentId`); only text and author are used, so no nesting
+/// is built. Deleted/removed nodes and nodes without text are skipped.
 fn parse_comments(json: &serde_json::Value) -> Vec<Comment> {
     let Some(trees) = json
         .pointer("/data/postInfoById/commentForest/trees")
@@ -136,7 +137,7 @@ fn parse_comments(json: &serde_json::Value) -> Vec<Comment> {
         .iter()
         .filter_map(|tree| {
             let node = tree.get("node")?;
-            // `more` düğümlerinin `node` alanı yoktur; silinmiş yorumlar farklı türdedir.
+            // `more` nodes have no `node` field; deleted comments have another type.
             if node.get("__typename").and_then(serde_json::Value::as_str) != Some("Comment") {
                 return None;
             }
@@ -174,11 +175,11 @@ fn parse_comments(json: &serde_json::Value) -> Vec<Comment> {
         .collect()
 }
 
-/// `richtextMedia` öğesini karta konacak medyaya çevirir; tanınmayan tür atlanır.
+/// Turns a `richtextMedia` item into media for the card; unknown types are skipped.
 ///
-/// Video (`VideoAsset`) yalnızca HLS listesi verir: adres önce o listedir, kartta kullanılmadan
-/// [`playable`] onu klasördeki sessiz MP4'e çevirir. Gönderimde [`super::reddit_video`] aynı
-/// klasörün listesinden sesli MP4 üretir.
+/// A video (`VideoAsset`) has only an HLS list: that is its address until [`playable`] turns it
+/// into the silent MP4 in the same folder before the card uses it. When sending,
+/// [`super::reddit_video`] makes an MP4 with sound from the list in that folder.
 fn rich_media(asset: &serde_json::Value) -> Option<Media> {
     let text = |key: &str| asset.get(key).and_then(serde_json::Value::as_str);
     let size = |key: &str| {
@@ -209,7 +210,8 @@ fn rich_media(asset: &serde_json::Value) -> Option<Media> {
     })
 }
 
-/// Liste klasöründeki MP4 adresi: `…/v1/HLSPlaylist.m3u8?imza` + `CMAF_720.mp4` → `…/v1/CMAF_720.mp4`.
+/// MP4 address in the list's folder: `…/v1/HLSPlaylist.m3u8?signature` + `CMAF_720.mp4` →
+/// `…/v1/CMAF_720.mp4`.
 fn mp4_url(playlist: &str, master: &str) -> Option<String> {
     let folder = &playlist[..=playlist.find("/HLSPlaylist")?];
     Some(format!(
@@ -218,8 +220,9 @@ fn mp4_url(playlist: &str, master: &str) -> Option<String> {
     ))
 }
 
-/// Video öğelerinin HLS listesini okuyup en yüksek kalitenin sessiz MP4 adresine çevirir. Listesi
-/// okunamayan video atılır: tahmini bir ad Discord'da kırık oynatıcı bırakabilirdi.
+/// Reads the HLS list of video items and turns it into the silent MP4 address of the highest
+/// quality. A video with an unreadable list is dropped: a guessed name could leave a broken player
+/// in Discord.
 pub(super) async fn playable(client: &reqwest::Client, media: &[Media]) -> Vec<Media> {
     let mut out = Vec::with_capacity(media.len());
     for item in media {
@@ -234,7 +237,7 @@ pub(super) async fn playable(client: &reqwest::Client, media: &[Media]) -> Vec<M
                 ..item.clone()
             });
         } else {
-            debug!("Reddit yorum videosunun listesi okunamadı: {}", item.url);
+            debug!("List of the Reddit comment video unreadable: {}", item.url);
         }
     }
     out
@@ -262,7 +265,7 @@ mod tests {
             POST_COMMENTS_HASH
         );
 
-        // Odak verilmezse bağlam değişkeni hiç gönderilmez (tüm ağaç istenir).
+        // Without a focus the context variable is not sent at all (the whole tree is requested).
         let plain = query_body("1xfsgvu", None);
         assert!(plain["variables"].get("focusedCommentContext").is_none());
         assert_eq!(plain["variables"]["count"], COMMENT_COUNT);
@@ -275,10 +278,10 @@ mod tests {
             "data": { "postInfoById": { "commentForest": { "trees": [
                 { "depth": 0, "node": {
                     "__typename": "Comment", "id": "t1_aaa",
-                    "authorInfo": { "name": "yazar" }, "score": 5,
+                    "authorInfo": { "name": "author" }, "score": 5,
                     "permalink": "/r/x/comments/p/_/aaa/",
                     "createdAt": "2026-11-27T13:10:26.276000+0000",
-                    "content": { "markdown": "  metin  ", "richtextMedia": [
+                    "content": { "markdown": "  text  ", "richtextMedia": [
                         { "__typename": "VideoAsset", "width": 720, "height": 786,
                           "hlsUrl": "https://v.redd.it/link/p/asset/v1/HLSPlaylist.m3u8?a=imza" },
                         { "__typename": "ImageAsset", "width": 200, "height": 200,
@@ -288,12 +291,12 @@ mod tests {
                 { "depth": 1, "parentId": "t1_aaa", "node": {
                     "__typename": "Comment", "id": "t1_ddd",
                     "authorInfo": { "name": "yanitci" },
-                    "content": { "markdown": "yanıt" } } },
+                    "content": { "markdown": "reply" } } },
                 { "depth": 1, "node": { "__typename": "MoreComments" } },
                 { "depth": 1, "more": { "count": 3, "cursor": "abc" } },
                 { "depth": 1, "node": {
                     "__typename": "Comment", "id": "t1_bbb",
-                    "authorInfo": { "name": "silinmis" },
+                    "authorInfo": { "name": "deleted_user" },
                     "content": { "markdown": "[removed]" } } },
                 { "depth": 2, "node": { "__typename": "DeletedComment" } },
                 { "depth": 2, "node": {
@@ -308,8 +311,8 @@ mod tests {
             vec![
                 Comment {
                     id: "aaa".to_string(),
-                    author: "yazar".to_string(),
-                    body: "metin".to_string(),
+                    author: "author".to_string(),
+                    body: "text".to_string(),
                     parent_id: None,
                     score: Some(5),
                     permalink: Some("/r/x/comments/p/_/aaa/".to_string()),
@@ -339,7 +342,7 @@ mod tests {
                 Comment {
                     id: "ddd".to_string(),
                     author: "yanitci".to_string(),
-                    body: "yanıt".to_string(),
+                    body: "reply".to_string(),
                     parent_id: Some("aaa".to_string()),
                     score: None,
                     permalink: None,

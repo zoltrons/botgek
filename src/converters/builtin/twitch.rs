@@ -1,11 +1,11 @@
-//! Twitch klibi: Twitch'in web oynatıcısının kullandığı GraphQL uç noktasından okunur.
+//! Twitch clip: read from the GraphQL endpoint used by Twitch's web player.
 //!
-//! Resmi Helix API klip videosunun adresini vermez; kart içinde oynayan video için sitenin
-//! kendi istemci kimliğiyle `gql.twitch.tv`'ye tek sorgu atılır. Sorgu klibin bilgisini ve
-//! imzalı MP4 adresini (`sig` + `token`, ~20 saat geçerli) birlikte döner. Kart imzalı
-//! adresle hemen gönderilir; video arka planda indirilip karta dosya olarak eklenir ki imza süresi
-//! dolunca eski mesajlardaki oynatıcı bozulmasın (bkz. `keep_video`). Uç nokta belgelenmemiştir: sorgu başarısız olursa
-//! sayfanın genel önizlemesine düşülür.
+//! The official Helix API does not return the clip's video address, so a single query goes to
+//! `gql.twitch.tv` with the site's own client id. It returns the clip's details and a signed MP4
+//! address (`sig` + `token`, valid for ~20 h). The card goes out right away with the signed
+//! address; the video is downloaded in the background and attached, so players in old messages
+//! survive the expiry (see `keep_video`). The endpoint is undocumented: if the query fails the
+//! page's generic preview is used.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -19,17 +19,17 @@ use super::{
 use crate::converters::parser::{ParsedPost, Platform};
 
 const GQL_URL: &str = "https://gql.twitch.tv/gql";
-/// Twitch web sitesinin herkese açık istemci kimliği (oturum gerektirmez).
+/// Public client id of the Twitch website (no session needed).
 const WEB_CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 const TWITCH: &str = "https://www.twitch.tv";
-/// Twitch moru (`0x9146FF`).
+/// Twitch purple (`0x9146FF`).
 const TWITCH_PURPLE: u32 = 0x9146FF;
-/// Kartta oynayacak en yüksek çözünürlük: 60 sn'lik klip 720p'de en fazla ~19 MB
-/// ölçüldü (2026-12, 20 klip) ve Discord'un 20 MB sınırına sığar; 1080p ~2-3 kat büyüktür.
+/// Highest resolution played on the card: a 60 s clip in 720p measured at most ~19 MB (2026-12, 20
+/// clips) and fits Discord's 20 MB limit; 1080p is ~2-3 times larger.
 const MAX_QUALITY: u32 = 720;
 
-/// Klip bilgisi ve oynatma izni tek sorguda istenir. Kalıcı (persisted) sorgu yerine satır
-/// içi sorgu kullanılır: Twitch kalıcı sorguların özetlerini zaman zaman değiştirir.
+/// Clip details and playback access in one query. Inline rather than persisted: Twitch changes the
+/// hashes of its persisted queries now and then.
 const CLIP_QUERY: &str = r#"query($slug: ID!) {
   clip(slug: $slug) {
     slug title viewCount createdAt durationSeconds
@@ -109,7 +109,7 @@ struct AccessToken {
     value: String,
 }
 
-/// Twitch klibini çeker ve karta dönüştürür.
+/// Fetches a Twitch clip and turns it into a card.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let Some(slug) = clip_slug(&parsed.original_url) else {
         return preview::fetch(parsed, Platform::Twitch).await;
@@ -117,13 +117,13 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     match fetch_clip(client, &slug).await {
         Ok(clip) => clip_post(&clip),
         Err(reason) => {
-            debug!("Twitch GQL klibi okunamadı, genel önizlemeye düşülüyor: {reason}");
+            debug!("Twitch GQL clip unreadable, falling back to the generic preview: {reason}");
             preview::fetch(parsed, Platform::Twitch).await
         }
     }
 }
 
-/// `https://clips.twitch.tv/{slug}` (ayrıştırıcının kanonik biçimi) → slug.
+/// `https://clips.twitch.tv/{slug}` (the parser's canonical form) → slug.
 fn clip_slug(url: &str) -> Option<String> {
     let slug = url
         .strip_prefix("https://clips.twitch.tv/")?
@@ -145,21 +145,21 @@ async fn fetch_clip(client: &reqwest::Client, slug: &str) -> Result<Clip, String
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Twitch GQL isteği başarısız: {e}"))?;
+        .map_err(|e| format!("Twitch GQL request failed: {e}"))?;
     if !response.status().is_success() {
-        return Err(format!("Twitch GQL {} döndü", response.status()));
+        return Err(format!("Twitch GQL returned {}", response.status()));
     }
     let body = super::read_limited_text(response, GQL_URL).await?;
-    let parsed: GqlResponse =
-        serde_json::from_str(&body).map_err(|e| format!("Twitch GQL yanıtı çözülemedi: {e}"))?;
+    let parsed: GqlResponse = serde_json::from_str(&body)
+        .map_err(|e| format!("Twitch GQL response could not be parsed: {e}"))?;
     parsed
         .data
         .and_then(|data| data.clip)
-        .ok_or_else(|| format!("Twitch klibi bulunamadı: {slug}"))
+        .ok_or_else(|| format!("Twitch clip not found: {slug}"))
 }
 
-/// Kart içinde oynayacak imzalı MP4: 720p'yi aşmayan en yüksek kalite. İmza olmadan CDN
-/// 401 döner, bu yüzden erişim tokenı yoksa video yoktur.
+/// Signed MP4 for the card: the highest quality up to 720p. Without the signature the CDN returns
+/// 401, so without an access token there is no video.
 fn video_url(clip: &Clip) -> Option<String> {
     let token = clip.playback_access_token.as_ref()?;
     let source = clip
@@ -180,7 +180,7 @@ fn clip_url(clip: &Clip) -> String {
     format!("https://clips.twitch.tv/{}", clip.slug)
 }
 
-/// Klibin alındığı yayının (VOD) klip anına giden bağlantısı.
+/// Link to the clip's moment in the broadcast (VOD) it was taken from.
 fn vod_url(clip: &Clip) -> Option<String> {
     let id = clip.video.as_ref().map(|vod| vod.id.as_str())?;
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -219,7 +219,7 @@ pub(super) fn https(url: Option<&String>) -> Option<&str> {
 fn clip_post(clip: &Clip) -> Result<BuiltinPost, String> {
     let title = clip.title.trim();
     if title.is_empty() {
-        return Err(format!("Twitch klip başlığı okunamadı: {}", clip.slug));
+        return Err(format!("Twitch clip title unreadable: {}", clip.slug));
     }
     let broadcaster = clip.broadcaster.as_ref();
     let mut author = Author::new(
@@ -260,8 +260,8 @@ fn clip_post(clip: &Clip) -> Result<BuiltinPost, String> {
     Ok(post)
 }
 
-/// Klip kartı (Twitch ve Kick): başlık + yayıncı/oyun, ayrıntı satırı ve bağlantı butonları. Video
-/// gönderimde başlığın hemen altına konur (bkz. `v2`).
+/// Clip card (Twitch and Kick): title + broadcaster/game, a detail line and link buttons. The video
+/// goes right below the title when sending (see `v2`).
 pub(super) fn clip_card(
     post: &BuiltinPost,
     duration: Option<u64>,
@@ -305,7 +305,7 @@ pub(super) fn clip_card(
     if !details.is_empty() {
         children.push(text(format!("-# {}", details.join(" · "))));
     }
-    // Section aksesuarsız olamaz: avatar yoksa klip bağlantısı aksesuar olur.
+    // A Section needs an accessory: without an avatar it is the clip link.
     let accessory = match post.author.avatar.as_deref() {
         Some(avatar) => small_thumbnail(avatar, "Yayıncı avatarı"),
         None => link_button(post.platform.display_name(), url, None),
@@ -337,7 +337,7 @@ mod tests {
     use super::*;
     use crate::converters::builtin::{components::THUMBNAIL, render};
 
-    /// Canlı GQL yanıtından kısaltılmış örnek.
+    /// Sample shortened from a live GQL response.
     const CLIP_JSON: &str = r#"{"data":{"clip":{
         "slug":"TangentialBillowingJalapenoYee-ccA2oB1pEYh4CHWJ","title":"F Shroud",
         "viewCount":563389,"createdAt":"2023-06-02T11:41:50Z","durationSeconds":28,
@@ -385,7 +385,11 @@ mod tests {
 
         let mut unsigned = sample();
         unsigned.playback_access_token = None;
-        assert_eq!(video_url(&unsigned), None, "imzasız adres 401 döner");
+        assert_eq!(
+            video_url(&unsigned),
+            None,
+            "an unsigned address returns 401"
+        );
 
         let mut only_1080 = sample();
         only_1080.video_qualities.retain(|q| q.quality == "1080");
@@ -451,18 +455,18 @@ mod tests {
         let client = reqwest::Client::new();
         let clip = fetch_clip(&client, "TangentialBillowingJalapenoYee-ccA2oB1pEYh4CHWJ")
             .await
-            .expect("klip okunmalı");
+            .expect("the clip must be read");
         assert_eq!(clip.broadcaster.as_ref().unwrap().login, "shroud");
-        let url = video_url(&clip).expect("imzalı video adresi");
+        let url = video_url(&clip).expect("signed video address");
         assert!(url.contains("?sig="), "{url}");
 
-        // Kart gönderildikten sonraki yol: video indirilip dosya olarak karta bağlanır.
+        // After the card is sent: the video is downloaded and attached to the card as a file.
         let post = clip_post(&clip).unwrap();
         let engine = crate::settings::EngineSettings::default();
         let options = render::RenderOptions::from_engine(&engine, "twitch");
         let plan = render::plan_media(&post, &options);
         let first = render::resolve_media(&client, &post, &plan, &options).await;
-        assert_eq!(first.video_link, Some(url), "ilk gönderim beklemez");
+        assert_eq!(first.video_link, Some(url), "the first send does not wait");
         let kept = render::resolve_media(&client, &post, &plan, &options.keeping_video()).await;
         assert_eq!((kept.attachments.len(), kept.video_link), (1, None));
         assert!(kept.attached_video.is_some());

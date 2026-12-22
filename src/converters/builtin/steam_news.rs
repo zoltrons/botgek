@@ -1,11 +1,13 @@
-//! Steam haber/duyuru kartı: mağaza haberi (`store.steampowered.com/news/app/{id}/view/{olay}`) ve
-//! topluluk duyurusu (`steamcommunity.com/games/{id}/announcements/detail/{duyuru}`).
+//! Steam news/announcement card: store news (`store.steampowered.com/news/app/{id}/view/{event}`)
+//! and community announcements
+//! (`steamcommunity.com/games/{id}/announcements/detail/{announcement}`).
 //!
-//! Veri `store.steampowered.com/events/ajaxgetpartnerevent` (anahtarsız) uç noktasından gelir;
-//! `lang_list=21_0` Türkçe çeviri varsa onu, yoksa İngilizceyi döndürür. Gövde Steam BBCode'udur,
-//! Discord markdown'ına çevrilir: başı kartta, devamı açılır bölümdedir; oraya da sığmayan metin
-//! "Devamını oku" ile sayfa sayfa okunur ([`super::pager`]). Oyunun adı ayrıca `GetItems`'tan
-//! (paralel) alınır; gelmezse künyede yalnızca tür görünür.
+//! Data comes from `store.steampowered.com/events/ajaxgetpartnerevent` (no key); `lang_list=21_0`
+//! returns the Turkish translation if there is one, otherwise English. The body is Steam BBCode
+//! converted to Discord markdown:
+//! the start is on the card, the rest in the collapsible section, and text that does not fit there
+//! either is read page by page with "Devamını oku" ([`super::pager`]). The game's name comes from
+//! `GetItems` in parallel; without it the details show only the type.
 
 use serde_json::{Value, json};
 
@@ -17,16 +19,17 @@ use super::{Author, BuiltinPost, CustomCard};
 use crate::converters::parser::{ParsedPost, Platform};
 
 const EVENT_API: &str = "https://store.steampowered.com/events/ajaxgetpartnerevent/";
-/// Steam dil sırası: Türkçe (21), yoksa İngilizce (0).
+/// Steam language order: Turkish (21), otherwise English (0).
 const LANGUAGES: &str = "21_0";
 const TURKISH: usize = 21;
 const CLAN_IMAGES: &str = "https://clan.akamai.steamstatic.com/images";
-/// Kartta görünen baş kısım.
+/// Start of the body visible on the card.
 const PREVIEW_CHARS: usize = 400;
-/// Karttaki toplam gövde; Discord'un 4000 karakterlik sınırından başlık ve kullanıcı notuna pay kalır.
+/// Total body on the card; leaves room for title and user note within Discord's 4000 character
+/// limit.
 const CARD_BODY_LIMIT: usize = 3200;
 
-/// Bağlantının kimliği: mağaza haberi olay kimliği, topluluk duyurusu duyuru kimliği taşır.
+/// Id in the link: store news has an event id, a community announcement an announcement id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct NewsLink {
     appid: u64,
@@ -51,7 +54,7 @@ impl NewsLink {
     }
 }
 
-/// Alan adı olmadan kısa yol ("Devamını oku" düğmesinin kimliğinde taşınır).
+/// Short path without the domain (carried in the id of the "Devamını oku" button).
 pub(super) fn compact_path(url: &str) -> Option<String> {
     let NewsLink {
         appid,
@@ -70,10 +73,10 @@ struct News {
     title: String,
     game: Option<String>,
     kind: &'static str,
-    /// Unix saniye.
+    /// Unix seconds.
     posted: Option<i64>,
     image: Option<String>,
-    /// Gövdenin tamamı (Discord markdown).
+    /// The whole body (Discord markdown).
     body: String,
 }
 
@@ -97,12 +100,12 @@ pub(super) async fn fetch(
     );
     let event = event?;
     if event["success"].as_u64() != Some(1) {
-        return Err(format!("Steam haberi bulunamadı ({})", link.gid));
+        return Err(format!("Steam news not found ({})", link.gid));
     }
     let game = item
         .ok()
         .and_then(|item| item["name"].as_str().map(str::to_string));
-    let news = read_event(&event["event"], game).ok_or("Steam haberi okunamadı")?;
+    let news = read_event(&event["event"], game).ok_or("Steam news unreadable")?;
 
     let mut post = BuiltinPost::new(
         Platform::Steam,
@@ -131,7 +134,7 @@ fn read_event(event: &Value, game: Option<String>) -> Option<News> {
         .filter(|t| !t.is_empty())?
         .to_string();
     let clan = body["clanid"].as_str().map(str::to_string).or_else(|| {
-        // `clan_steamid` 64 bitlik grup kimliği; alt 32 bit hesap kimliğidir.
+        // `clan_steamid` is a 64-bit group id; its lower 32 bits are the account id.
         event["clan_steamid"]
             .as_str()?
             .parse::<u64>()
@@ -164,7 +167,7 @@ fn read_event(event: &Value, game: Option<String>) -> Option<News> {
     })
 }
 
-/// Dil dizisinden Türkçe, yoksa İngilizce, yoksa ilk dolu öğe.
+/// From a language array: Turkish, otherwise English, otherwise the first non-empty item.
 fn localized(list: &Value) -> Option<String> {
     let list = list.as_array()?;
     [TURKISH, 0]
@@ -191,7 +194,7 @@ fn clan_image(url: &str) -> String {
         .replace("{STEAM_CLAN_IMAGE}", CLAN_IMAGES)
 }
 
-/// Gövdedeki ilk görsel: `[img]url[/img]` ya da `[img src="url"]`.
+/// First image in the body: `[img]url[/img]` or `[img src="url"]`.
 fn first_image(body: &str) -> Option<String> {
     let start = body.find("[img")?;
     let tag_end = start + body[start..].find(']')?;
@@ -205,15 +208,15 @@ fn first_image(body: &str) -> Option<String> {
     url.starts_with("https://").then_some(url)
 }
 
-/// Steam BBCode → Discord markdown. Başlıklar kalın satır olur (kartın kendi başlığıyla yarışmasın),
-/// liste öğeleri `- `, bağlantılar `[metin](adres)`; görsel, video ve tablo atlanır. Düz metin
-/// kaçışlanır.
+/// Steam BBCode → Discord markdown. Headings become bold lines (so they do not compete with the
+/// card's title), list items `- `, links `[text](address)`; images, videos and tables are skipped.
+/// Plain text is escaped.
 fn bbcode_to_markdown(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut skip = 0usize;
     let mut heading = 0usize;
     let mut in_item = false;
-    // Açık bağlantılar: (çıktıdaki metin başlangıcı, adres).
+    // Open links: (start of the text in the output, address).
     let mut links: Vec<(usize, Option<String>)> = Vec::new();
     let mut rest = body;
     while let Some(open) = rest.find('[') {
@@ -237,7 +240,7 @@ fn bbcode_to_markdown(body: &str) -> String {
             None => (tag_body, None),
         };
         let name = name.to_ascii_lowercase();
-        // Bilinmeyen köşeli parantez metni ("[Beta]") olduğu gibi kalır.
+        // Unknown text in brackets ("[Beta]") stays as is.
         let known = matches!(
             name.as_str(),
             "h1" | "h2"
@@ -281,7 +284,7 @@ fn bbcode_to_markdown(body: &str) -> String {
             "img" | "video" | "previewyoutube" | "table" | "carousel" | "dynamiclink"
         );
         if media {
-            // `[img src=…][/img]`, `[img]url[/img]`: kapanana dek içerik atlanır.
+            // `[img src=…][/img]`, `[img]url[/img]`: content is skipped until the closing tag.
             if closing {
                 skip = skip.saturating_sub(1);
             } else if !tag.ends_with('/') {
@@ -301,7 +304,7 @@ fn bbcode_to_markdown(body: &str) -> String {
                 heading = heading.saturating_sub(1);
                 out.push_str("**\n");
             }
-            // Başlığın içindeki vurgu ikinci kez kalınlaştırmasın.
+            // Emphasis inside a heading must not make it bold twice.
             ("b" | "i" | "u", _) if heading > 0 => {}
             ("b", _) => out.push_str("**"),
             ("i", _) => out.push('*'),
@@ -324,7 +327,7 @@ fn bbcode_to_markdown(body: &str) -> String {
                 }
             }
             ("*", false) => {
-                // Öğeler arasındaki kaynak satır sonu boş satır bırakmasın.
+                // A source line break between items must not leave a blank line.
                 if in_item {
                     out.truncate(out.trim_end().len());
                 }
@@ -347,7 +350,7 @@ fn bbcode_to_markdown(body: &str) -> String {
     normalize(&out)
 }
 
-/// Satır sonu boşluklarını atar, en çok bir boş satır bırakır, boş vurgu işaretlerini temizler.
+/// Drops trailing whitespace, keeps at most one blank line and removes empty emphasis marks.
 fn normalize(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -368,7 +371,7 @@ fn normalize(text: &str) -> String {
     lines.join("\n")
 }
 
-/// [`cut`] ile kısaltır; kesik ortasında kalan `||` kapatılır ki spoiler açıkta kalmasın.
+/// Shortens with [`cut`]; a `||` left open by the cut is closed so the spoiler stays hidden.
 fn excerpt(text: &str, limit: usize) -> String {
     let mut out = cut(text, limit);
     if out.matches("||").count() % 2 == 1 {
@@ -377,7 +380,8 @@ fn excerpt(text: &str, limit: usize) -> String {
     out
 }
 
-/// Paragraf (boş satır) sınırından kısaltır; ilk paragraf tek başına uzunsa karakterden keser.
+/// Shortens at a paragraph (blank line) boundary; if the first paragraph alone is too long, cuts by
+/// characters.
 fn cut(text: &str, limit: usize) -> String {
     let mut out = String::new();
     for paragraph in text.split("\n\n") {
@@ -390,7 +394,7 @@ fn cut(text: &str, limit: usize) -> String {
             if out.is_empty() {
                 return crate::utils::truncate_chars(paragraph, limit);
             }
-            // Arkası kesilen ara başlık asılı kalmasın.
+            // A subheading whose text was cut off must not be left hanging.
             if let Some((kept, last)) = out.rsplit_once("\n\n")
                 && is_heading(last)
             {
@@ -407,7 +411,7 @@ fn cut(text: &str, limit: usize) -> String {
     out
 }
 
-/// Tek satırlık kalın paragraf: BBCode başlığından gelir.
+/// A single-line bold paragraph: comes from a BBCode heading.
 fn is_heading(paragraph: &str) -> bool {
     !paragraph.contains('\n')
         && paragraph.len() > 4
@@ -415,8 +419,8 @@ fn is_heading(paragraph: &str) -> bool {
         && paragraph.ends_with("**")
 }
 
-/// Gövdenin başı açıkta, devamı "Devamını göster" bölümünde. Karta sığmayan gövdede bölümün
-/// sonuna `read_more` düğmesi gelir.
+/// The start of the body is visible, the rest is under "Devamını göster". If the body does not fit
+/// the card, the section ends with the `read_more` button.
 fn body_components(body: &str, read_more: Option<Value>) -> Vec<Value> {
     if body.is_empty() {
         return Vec::new();
@@ -426,7 +430,8 @@ fn body_components(body: &str, read_more: Option<Value>) -> Vec<Value> {
     let Some((head, tail)) = split_preview(&shown, PREVIEW_CHARS) else {
         return std::iter::once(text(shown)).chain(read_more).collect();
     };
-    // Ara başlık açıkta asılı kalmasın, metniyle birlikte bölüme insin.
+    // A subheading must not be left hanging in the visible part; it moves into the section with its
+    // text.
     let (head, tail) = match head.rsplit_once("\n\n") {
         Some((kept, last)) if is_heading(last) => (kept.trim_end(), format!("{last}\n\n{tail}")),
         _ => (head, tail.to_string()),
@@ -437,7 +442,7 @@ fn body_components(body: &str, read_more: Option<Value>) -> Vec<Value> {
 }
 
 fn build_card(news: &News, url: &str, appid: u64, read_more: Option<Value>) -> CustomCard {
-    // Başlık düz beyaz; bağlantıyı "Steam'de aç" butonu taşır.
+    // The title is plain white; the "Steam'de aç" button carries the link.
     let mut header = format!("## {}", escape_markdown(&news.title));
     let mut facts: Vec<String> = Vec::new();
     if let Some(game) = &news.game {
@@ -475,7 +480,8 @@ fn build_card(news: &News, url: &str, appid: u64, read_more: Option<Value>) -> C
 mod tests {
     use super::*;
 
-    /// Gerçek `ajaxgetpartnerevent` yanıtından (SCP: Secret Laboratory, Türkçe) kısaltılmış örnek.
+    /// Sample shortened from a real `ajaxgetpartnerevent` response (SCP: Secret Laboratory,
+    /// Turkish).
     const EVENT: &str = r#"{
         "gid": "685271070563894457", "clan_steamid": "103582791460901430",
         "event_name": "Özel Beta Fiyatı $10'a Düşürüldü // Betaya Nasıl Erişilir",
@@ -554,7 +560,7 @@ mod tests {
 
     #[test]
     fn unknown_brackets_bare_urls_and_images_are_handled() {
-        assert_eq!(bbcode_to_markdown("[Beta] notları"), "\\[Beta\\] notları");
+        assert_eq!(bbcode_to_markdown("[Beta] notes"), "\\[Beta\\] notes");
         assert_eq!(
             bbcode_to_markdown("[url]https://example.com/a[/url]"),
             "[https://example.com/a](<https://example.com/a>)"
@@ -569,21 +575,21 @@ mod tests {
     #[test]
     fn long_body_folds_and_only_an_oversized_one_gets_read_more() {
         let button = || Some(json!({ "type": 1 }));
-        let paragraph = "Uzun bir paragraf. ".repeat(10);
-        let short = body_components("Kısa.", button());
-        assert_eq!(short, vec![text("Kısa.")]);
+        let paragraph = "A long paragraph. ".repeat(10);
+        let short = body_components("Short.", button());
+        assert_eq!(short, vec![text("Short.")]);
 
-        let heading = format!("{paragraph}\n\n**Başlık**\n\n{}", paragraph.repeat(4));
+        let heading = format!("{paragraph}\n\n**Title**\n\n{}", paragraph.repeat(4));
         let parts = body_components(&heading, button());
-        assert!(!parts[0]["content"].as_str().unwrap().contains("Başlık"));
+        assert!(!parts[0]["content"].as_str().unwrap().contains("Title"));
         let inside = parts[1]["items"][0]["components"].as_array().unwrap();
         assert!(
             inside[0]["content"]
                 .as_str()
                 .unwrap()
-                .starts_with("**Başlık**")
+                .starts_with("**Title**")
         );
-        assert_eq!(inside.len(), 1, "sığan gövdede düğme yok");
+        assert_eq!(inside.len(), 1, "a body that fits has no button");
 
         let long = vec![paragraph.as_str(); 30].join("\n\n");
         let parts = body_components(&long, button());
@@ -592,17 +598,20 @@ mod tests {
 
     #[test]
     fn excerpt_cuts_at_paragraphs() {
-        let text = "Birinci paragraf.\n\nİkinci paragraf biraz daha uzun.\n\nÜçüncü.";
-        assert_eq!(excerpt(text, 40), "Birinci paragraf. …");
+        let text = "First paragraph.\n\nThe second paragraph is a bit longer.\n\nThird.";
+        assert_eq!(excerpt(text, 40), "First paragraph. …");
         assert_eq!(excerpt(text, 500), text);
-        let dangling = "Giriş.\n\n**Ara başlık**\n\nUzun bir paragraf burada devam ediyor.";
-        assert_eq!(excerpt(dangling, 30), "Giriş. …");
-        assert_eq!(excerpt("çok uzun tek paragraf", 8).chars().count(), 8);
+        let dangling = "Intro.\n\n**Subheading**\n\nA long paragraph goes on here.";
+        assert_eq!(excerpt(dangling, 30), "Intro. …");
+        assert_eq!(
+            excerpt("a single, very long paragraph", 8).chars().count(),
+            8
+        );
     }
 
     #[test]
     fn excerpt_keeps_a_cut_spoiler_hidden() {
-        for text in ["||katil uşak çıktı|| son", "||katil\n\nuşak çıktı|| son"] {
+        for text in ["||the butler did it|| end", "||the butler\n\ndid it|| end"] {
             let cut = excerpt(text, 12);
             assert!(cut.starts_with("||") && cut.ends_with("||"), "{cut}");
             assert_eq!(cut.matches("||").count(), 2, "{cut}");
@@ -616,7 +625,7 @@ mod tests {
         for url in [
             "https://store.steampowered.com/news/app/700330/view/685271070563894457",
             "https://steamcommunity.com/games/700330/announcements/detail/685271070563894458",
-            // Uzun yama notu: "Devamını oku" sayfaları.
+            // Long patch notes: the "Devamını oku" pages.
             "https://steamcommunity.com/games/1091500/announcements/detail/671761540138929448",
         ] {
             let parsed = ParsedPost {

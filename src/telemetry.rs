@@ -1,9 +1,8 @@
-//! Süreç içi, sınırlı telemetri (hata ayıklama için).
+//! Bounded in-process telemetry (for debugging).
 //!
-//! Tek tür ([`Metric`]) tek tabloda tutulur; etiket kümesi enum'larla sınırlıdır, Discord
-//! kimlikleri etiket olmaz. Adlar varyantlardan türetilir (`Cache(Webhook, Hit)` →
-//! `cache.webhook.hit`). JSON yalnızca MCP/WebUI istediğinde üretilir; sayaçlar yeniden
-//! başlatmada sıfırlanır.
+//! A single type ([`Metric`]) in a single table; the label set is limited by enums and Discord ids
+//! are never labels. Names derive from the variants (`Cache(Webhook, Hit)` → `cache.webhook.hit`).
+//! JSON is produced only when MCP/WebUI asks; counters reset on restart.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -19,7 +18,7 @@ const RELAXED: Ordering = Ordering::Relaxed;
 pub static DISCORD_READY: AtomicBool = AtomicBool::new(false);
 pub static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 pub static OVERLOADS: AtomicU64 = AtomicU64::new(0);
-/// Komut/bileşen işleyicilerinde yakalanan panik sayısı (bkz. `commands::hooks`).
+/// Panics caught in command/component handlers (see `commands::hooks`).
 pub static COMMAND_PANICS: AtomicU64 = AtomicU64::new(0);
 pub static CONVERSION_QUEUE_ENQUEUED: AtomicU64 = AtomicU64::new(0);
 pub static CONVERSION_QUEUE_COMPLETED: AtomicU64 = AtomicU64::new(0);
@@ -30,7 +29,7 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Metric {
-    /// `builtin::platform_key` ile adlandırılan platform dönüşümü.
+    /// Conversion of a platform, named with `builtin::platform_key`.
     Conversion(&'static str),
     Phase(Phase),
     Rest(RouteClass, Rest),
@@ -46,7 +45,7 @@ pub enum Phase {
     Fetch,
     Media,
     Render,
-    /// İlk paylaşımda avatar emojisinin beklendiği süre.
+    /// Time spent waiting for the avatar emoji on a first share.
     AvatarWait,
     WebhookWait,
     WebhookResolve,
@@ -70,7 +69,7 @@ pub enum RouteClass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rest {
     Request,
-    /// Tek HTTP denemesi; ağ hatasında hata sayılır.
+    /// A single HTTP attempt; a network error counts as an error.
     Attempt,
     Status(u16),
     Retry,
@@ -125,7 +124,7 @@ pub enum DbOp {
     Healthy,
     /// Letterboxd takip tablosu.
     Follow,
-    /// X avatar emojisi paylaşım sayacı (kalıcı tutulacak hesaplar).
+    /// X avatar emoji share counter (accounts to keep permanently).
     Avatar,
 }
 
@@ -207,7 +206,7 @@ fn snake(debug: &str) -> String {
     out
 }
 
-/// Mikrosaniye üst sınırları; son kova `+Inf`.
+/// Upper bounds in microseconds; the last bucket is `+Inf`.
 const BUCKETS_US: [u64; 12] = [
     1_000,
     2_500,
@@ -247,7 +246,8 @@ impl Stat {
         self.buckets[bucket] += 1;
     }
 
-    /// Kova üst sınırından yaklaşık yüzdelik (ms); son kovada gözlenen en büyük değer.
+    /// Approximate percentile (ms) from a bucket's upper bound; the largest observed value for the
+    /// last bucket.
     fn percentile_ms(&self, fraction: f64) -> u64 {
         let target = ((self.timed as f64) * fraction).ceil().max(1.0) as u64;
         let mut cumulative = 0;
@@ -328,7 +328,7 @@ pub fn rest_time(class: RouteClass, event: Rest, elapsed: Duration) {
     observe(Metric::Rest(class, event), elapsed, true);
 }
 
-/// Tek HTTP denemesinin sonucu. `status` ağ hatasında `None`.
+/// Result of a single HTTP attempt. `status` is `None` on a network error.
 pub fn rest_attempt(class: RouteClass, elapsed: Duration, status: Option<u16>) {
     let ok = status.is_some_and(|status| (200..300).contains(&status));
     observe(Metric::Rest(class, Rest::Attempt), elapsed, ok);
@@ -342,7 +342,7 @@ pub fn gateway_event(kind: GatewayEvent) {
     LAST_GATEWAY_EVENT_MS.store(crate::utils::unix_millis(), RELAXED);
 }
 
-/// Kapsam dışına çıkıldığında (erken `return`/`?`/panik) süreyi kaydeden koruma.
+/// Guard that records the duration when it goes out of scope (early `return`/`?`/panic).
 pub struct PhaseTimer {
     phase: Phase,
     started: Instant,
@@ -363,8 +363,8 @@ impl Drop for PhaseTimer {
     }
 }
 
-/// Süren bir upstream isteği. Sonucu kaydedilmeden düşürülürse (ör. yarışı kaybedip iptal
-/// edildiyse) hiç sayılmaz.
+/// An upstream request in progress. Dropped without a result (e.g. cancelled after losing a race)
+/// it is not counted.
 pub struct InFlight {
     host: HttpHost,
     started: Instant,
@@ -397,7 +397,8 @@ impl InFlight {
     }
 }
 
-/// Gövdesi ayrıca sayılmayan bir isteği (ör. doğrudan JSON'a çözülen) sayar ve süresini ölçer.
+/// Counts and times a request whose body is not counted separately (e.g. parsed straight into
+/// JSON).
 pub async fn track_http<T, E>(
     host: HttpHost,
     request: impl Future<Output = Result<T, E>>,
@@ -411,7 +412,7 @@ pub async fn track_http<T, E>(
     result
 }
 
-// ======================= Dönüşüm izleri (veri fazının istek zaman çizelgesi) =======================
+// Conversion traces (request timeline of the data phase)
 
 const TRACE_CAPACITY: usize = 32;
 
@@ -426,7 +427,8 @@ tokio::task_local! {
 
 static TRACES: LazyLock<Mutex<VecDeque<Value>>> = LazyLock::new(Mutex::default);
 
-/// `trace` kapsamındaysa biten isteği ize ekler; `tokio::spawn` alt görevleri kapsam dışıdır.
+/// Inside a `trace` scope, adds the finished request to the trace; `tokio::spawn` subtasks are out
+/// of scope.
 fn trace_span(host: HttpHost, elapsed: Duration, ok: bool, bytes: usize) {
     let _ = TRACE.try_with(|trace| {
         let mut trace = trace.borrow_mut();
@@ -441,7 +443,7 @@ fn trace_span(host: HttpHost, elapsed: Duration, ok: bool, bytes: usize) {
     });
 }
 
-/// `work` içindeki HTTP isteklerini başlangıç anına göre kaydeder ve izi saklar.
+/// Records the HTTP requests in `work` by start time and stores the trace.
 pub async fn trace<T, E>(label: &str, work: impl Future<Output = Result<T, E>>) -> Result<T, E> {
     let started = Instant::now();
     let builder = RefCell::new(TraceBuilder {
@@ -472,14 +474,14 @@ pub async fn trace<T, E>(label: &str, work: impl Future<Output = Result<T, E>>) 
     result
 }
 
-// ======================= Anlık görüntü =======================
+// Snapshot
 
-/// Süreç başlangıcını işaretler (uptime için). Birden fazla çağrı zararsızdır.
+/// Marks the start of the process (for uptime). Repeated calls are harmless.
 pub fn mark_started() {
     let _ = STARTED.set(Instant::now());
 }
 
-/// Metrikler aileye göre gruplanır: `{"cache": {"webhook.hit": {...}}, "rest": {...}}`.
+/// Metrics grouped by family: `{"cache": {"webhook.hit": {...}}, "rest": {...}}`.
 fn metrics_by_family() -> serde_json::Map<String, Value> {
     let mut families = serde_json::Map::new();
     let Ok(stats) = STATS.lock() else {
@@ -528,7 +530,8 @@ pub fn snapshot() -> Value {
     Value::Object(out)
 }
 
-/// Linux `/proc` ve cgroup v2'den süreç/kaynak özeti. Diğer platformlarda yalnızca temel alanlar.
+/// Process/resource summary from Linux `/proc` and cgroup v2. Other platforms have only the basic
+/// fields.
 pub fn process_snapshot() -> Value {
     linux_process(json!({
         "os": std::env::consts::OS,
@@ -545,7 +548,7 @@ fn linux_process(out: Value) -> Value {
 
 #[cfg(target_os = "linux")]
 fn linux_process(mut out: Value) -> Value {
-    // (dosya, satır anahtarı, alan): değer anahtardan sonraki ilk sayıdır.
+    // (file, line key, field): the value is the first number after the key.
     const FIELDS: [(&str, &str, &str); 9] = [
         ("/proc/self/status", "VmRSS:", "rss_kb"),
         ("/proc/self/status", "VmHWM:", "peak_rss_kb"),
@@ -586,7 +589,7 @@ fn linux_process(mut out: Value) -> Value {
     out["cgroup_memory_max_bytes"] = json!(number("/sys/fs/cgroup/memory.max"));
     out["cgroup_pids_current"] = json!(number("/sys/fs/cgroup/pids.current"));
     out["open_fds"] = json!(std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count));
-    // `/proc/self/stat` alan 14+15 (utime+stime), saat tıkı 100 varsayılır.
+    // Fields 14+15 of `/proc/self/stat` (utime+stime), assuming 100 clock ticks.
     let stat = read("/proc/self/stat");
     let ticks: u64 = stat.rsplit_once(')').map_or(0, |(_, rest)| {
         rest.split_whitespace()
@@ -637,7 +640,7 @@ mod tests {
         assert_eq!(
             (p50, p99),
             (5, 600),
-            "kova üst sınırı, en büyük gözlemle sınırlı"
+            "bucket upper bound, limited by the largest observation"
         );
         assert!(Stat::default().json().get("latency_ms").is_none());
     }
@@ -659,7 +662,7 @@ mod tests {
             ("https://api.vxtwitter.com/x", HttpHost::VxTwitter),
             ("https://user@PBS.TWIMG.com:443/a", HttpHost::TwitterCdn),
             ("https://v.redd.it/x", HttpHost::Reddit),
-            ("bozuk", HttpHost::Other),
+            ("broken", HttpHost::Other),
         ] {
             assert_eq!(HttpHost::classify(url), host);
         }
@@ -689,7 +692,7 @@ mod tests {
         assert_eq!(
             trace["spans"].as_array().unwrap().len(),
             2,
-            "iptal edilen istek sayılmaz"
+            "a cancelled request is not counted"
         );
         assert_eq!(trace["spans"][0]["bytes"], 42);
         assert!(snapshot["phase"]["render"]["count"].as_u64().unwrap() >= 1);
@@ -701,7 +704,7 @@ mod tests {
         );
         assert!(snapshot["rest"]["other.status.500"].is_object());
         for key in ["http", "process", "conversion_queue", "traces"] {
-            assert!(snapshot.get(key).is_some(), "eksik bölüm: {key}");
+            assert!(snapshot.get(key).is_some(), "missing section: {key}");
         }
     }
 }

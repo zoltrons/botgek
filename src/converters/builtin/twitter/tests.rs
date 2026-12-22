@@ -11,23 +11,23 @@ fn engine() -> EngineSettings {
 
 fn fx(json: &serde_json::Value) -> BuiltinPost {
     let tweet: FxTweet = serde_json::from_value(json.clone()).unwrap();
-    fx_to_post(&tweet, "https://x.com/kullanici/status/1", &engine())
+    fx_to_post(&tweet, "https://x.com/user/status/1", &engine())
 }
 
 fn vx(json: &serde_json::Value) -> BuiltinPost {
     let tweet: VxTweet = serde_json::from_value(json.clone()).unwrap();
-    vx_to_post(&tweet, "https://x.com/kullanici/status/1")
+    vx_to_post(&tweet, "https://x.com/user/status/1")
 }
 
 fn post(lang: &str, text: &str) -> BuiltinPost {
     let mut post = BuiltinPost::new(
         Platform::Twitter,
-        "https://x.com/kullanici/status/1",
-        Author::new("Kullanıcı", "kullanici"),
+        "https://x.com/user/status/1",
+        Author::new("User", "user"),
     );
     post.language = Some(lang.to_string());
     post.text = text.to_string();
-    // Fx verisi gibi: görüntülenme var, Vx boşluğu yok.
+    // Like Fx data: has views, no Vx gaps.
     post.stats.views = Some(1);
     post
 }
@@ -51,11 +51,11 @@ async fn after(ms: u64, result: Reply) -> Reply {
 #[test]
 fn fx_payload_maps_every_field() {
     let post = fx(&json!({
-        "url": "https://twitter.com/kullanici/status/1",
-        "text": "Hello https://t.co/medya",
+        "url": "https://twitter.com/user/status/1",
+        "text": "Hello https://t.co/media",
         "lang": "en",
         "created_timestamp": 1_714_998_896,
-        "author": { "name": " ", "screen_name": "kullanici", "verification": { "verified": true } },
+        "author": { "name": " ", "screen_name": "user", "verification": { "verified": true } },
         "likes": 1, "retweets": 2, "replies": 3, "quotes": 4, "views": 5,
         "community_note": { "text": " Readers added context " },
         "replying_to": "calif_io", "replying_to_status": "21",
@@ -70,11 +70,11 @@ fn fx_payload_maps_every_field() {
             { "type": "unknown", "url": "https://v/skip" }
         ]}
     }));
-    assert_eq!(post.url, "https://x.com/kullanici/status/1");
+    assert_eq!(post.url, "https://x.com/user/status/1");
     assert_eq!(post.text, "Hello");
     assert_eq!(
-        post.author.name, "kullanici",
-        "boş ad kullanıcı adına düşer"
+        post.author.name, "user",
+        "an empty name falls back to the username"
     );
     assert!(post.author.verified);
     assert_eq!(
@@ -164,7 +164,8 @@ fn fx_translation_needs_grok_and_a_foreign_language() {
     );
 }
 
-/// Grok metni çevirmeden döndürünce çeviri sayılmaz (sayılsa kart boş yere düzenlenirdi).
+/// Grok returning the text untranslated does not count as a translation (the card would be edited
+/// for nothing).
 #[test]
 fn untranslated_grok_text_is_not_a_translation() {
     let quoted = fx(&json!({
@@ -187,10 +188,10 @@ fn vx_payload_maps_every_field() {
             { "url": "https://v/g.mp4", "type": "gif" },
             { "url": "https://v/s", "type": "audio" }
         ],
-        "qrt": { "text": "alıntı", "user_screen_name": "q", "qrt": null }
+        "qrt": { "text": "quote", "user_screen_name": "q", "qrt": null }
     }));
     assert_eq!(post.url, "https://x.com/ad/status/1");
-    assert_eq!(post.text, "a & b", "Vx çevirisi okunmaz");
+    assert_eq!(post.text, "a & b", "the Vx translation is not read");
     assert!(post.translation.is_none());
     assert_eq!(
         (
@@ -205,15 +206,15 @@ fn vx_payload_maps_every_field() {
     let kinds: Vec<_> = post.media.iter().map(|m| m.kind).collect();
     assert_eq!(kinds, [MediaKind::Image, MediaKind::Video, MediaKind::Gif]);
     assert_eq!(post.media[1].duration, Some(14));
-    assert_eq!(post.quote.unwrap().text, "alıntı");
+    assert_eq!(post.quote.unwrap().text, "quote");
 
     let retweet = vx(
-        &json!({ "text": "", "retweet": { "text": "iç", "user_screen_name": "a", "qrt": { "text": "q" } } }),
+        &json!({ "text": "", "retweet": { "text": "inner", "user_screen_name": "a", "qrt": { "text": "q" } } }),
     );
-    assert_eq!(retweet.text, "iç");
+    assert_eq!(retweet.text, "inner");
     assert!(
         retweet.quote.is_none(),
-        "retweet içinde alıntı zinciri gösterilmez"
+        "the quote chain inside a retweet is not shown"
     );
 }
 
@@ -221,7 +222,8 @@ fn vx_payload_maps_every_field() {
 async fn first_data_prefers_fx_briefly_then_takes_the_fastest() {
     let ok = |text: &str| Ok(post("en", text));
     let err = |msg: &str| Err(msg.to_string());
-    // (ad, ana, yedek, beklenen metin ve yedekten mi geldi); `None`: ikisi de hata
+    // (name, main, fallback, expected text and whether it came from the fallback); `None`: both
+    // fail
     type Case = (
         &'static str,
         TimedReply,
@@ -230,36 +232,36 @@ async fn first_data_prefers_fx_briefly_then_takes_the_fastest() {
     );
     let cases: Vec<Case> = vec![
         (
-            "ana hata",
+            "main fails",
             (5, err("fx 500")),
             (5, ok("vx")),
             Some(("vx", true)),
         ),
         (
-            "ana yavaş",
+            "main is slow",
             (3_000, ok("fx")),
             (10, ok("vx")),
             Some(("vx", true)),
         ),
         (
-            "ana sabırda",
+            "main within patience",
             (60, ok("fx")),
             (5, ok("vx")),
             Some(("fx", false)),
         ),
         (
-            "yedek sabırdan sonra",
+            "fallback after patience",
             (3_000, ok("fx")),
             (300, ok("vx")),
             Some(("vx", true)),
         ),
         (
-            "yedek hata, ana gelir",
+            "fallback fails, main arrives",
             (150, ok("fx")),
             (5, err("vx")),
             Some(("fx", false)),
         ),
-        ("hepsi hata", (5, err("fx 500")), (5, err("vx 404")), None),
+        ("all fail", (5, err("fx 500")), (5, err("vx 404")), None),
     ];
     for (name, primary, fallback, want) in cases {
         let started = tokio::time::Instant::now();
@@ -267,7 +269,7 @@ async fn first_data_prefers_fx_briefly_then_takes_the_fastest() {
         let fallback_at = Duration::from_millis(fallback.0);
         assert!(
             started.elapsed() <= PRIMARY_PATIENCE.max(fallback_at),
-            "{name}: kart bekletilmemeli ({:?})",
+            "{name}: the card must not be delayed ({:?})",
             started.elapsed()
         );
         match (want, result) {
@@ -285,12 +287,12 @@ async fn first_data_prefers_fx_briefly_then_takes_the_fastest() {
 
 #[test]
 fn fx_reply_is_shared_whatever_link_the_card_carries() {
-    // Vx kartı `twitter.com/…`, kullanıcı `x.com/…` taşır: ikisi de aynı Fx yanıtını beklemeli.
-    // Bu yüzden anahtar bağlantı almaz; burada yalnızca ayrışması gerekenler denetlenir.
+    // A Vx card carries `twitter.com/…` and the user `x.com/…`: both must wait for the same Fx
+    // response. The key therefore takes no link; only what must differ is checked here.
     assert_ne!(
         fx_key("42", Some("tr")),
         fx_key("42", None),
-        "dil ekli yanıt ayrı"
+        "the response with a language suffix is separate"
     );
     assert_ne!(fx_key("42", None), fx_key("43", None));
 }
@@ -300,14 +302,14 @@ fn one_fx_reply_completes_translation_and_gaps() {
     let mut with_quote = post("en", "English");
     with_quote.quote = Some(Box::new(post("ja", "すごい")));
     let mut quote_done = with_quote.clone();
-    quote_done.quote = Some(Box::new(translated("ja", "Harika")));
+    quote_done.quote = Some(Box::new(translated("ja", "Great")));
     let mut linked = post("ja", "この記事");
     linked.link_preview = Some(LinkPreview {
         url: "https://example.com/post".into(),
-        title: Some("Başlık".into()),
+        title: Some("Title".into()),
         ..LinkPreview::default()
     });
-    // (ad, kart, Fx yanıtı, beklenen kök metni, beklenen alıntı çevirisi)
+    // (name, card, Fx response, expected root text, expected quote translation)
     type Case = (
         &'static str,
         BuiltinPost,
@@ -317,31 +319,31 @@ fn one_fx_reply_completes_translation_and_gaps() {
     );
     let cases: Vec<Case> = vec![
         (
-            "kök çevrilir",
+            "the root is translated",
             post("de", "Tag"),
             translated("de", "Gün"),
             "Gün",
             None,
         ),
         (
-            "Fx çevirisiz: değişmez",
+            "Fx has no translation: unchanged",
             post("ja", "こんにちは"),
             post("ja", "こんにちは"),
             "こんにちは",
             None,
         ),
         (
-            "alıntı çevrilir",
+            "the quote is translated",
             with_quote,
             quote_done,
             "English",
-            Some("Harika"),
+            Some("Great"),
         ),
         (
-            "link kesik kalır",
+            "the link stays cut off",
             linked,
-            translated("ja", "Bu makale https://example.com/post"),
-            "Bu makale",
+            translated("ja", "This article https://example.com/post"),
+            "This article",
             None,
         ),
     ];
@@ -358,27 +360,28 @@ fn one_fx_reply_completes_translation_and_gaps() {
 
 #[test]
 fn vx_gaps_are_filled_from_fx_without_rewriting_equal_text() {
-    let mut card = post("en", "Uzun bir gönderinin başı…");
+    let mut card = post("en", "The start of a long post…");
     card.stats.views = None;
     assert!(
         needs_enrichment(&card, &engine()),
-        "Vx kartı Fx ile tamamlanır"
+        "a Vx card is completed with Fx"
     );
-    let mut full = post("en", "Uzun bir gönderinin başı ve devamı burada");
+    let mut full = post("en", "The start of a long post and the rest here");
     full.stats.views = Some(42);
     full.community_note = Some("not".into());
     fill_gaps(&mut card, &full);
-    assert_eq!(card.text, "Uzun bir gönderinin başı ve devamı burada");
+    assert_eq!(card.text, "The start of a long post and the rest here");
     assert_eq!(
         (card.stats.views, card.community_note.as_deref()),
         (Some(42), Some("not"))
     );
 
-    // Kesik değil, yalnızca biçim farkı: metin değişmez (kart boşuna düzenlenmez).
-    let mut card = post("en", "Aynı metin &amp;");
+    // Not cut off, only a formatting difference: the text stays (the card is not edited for
+    // nothing).
+    let mut card = post("en", "Same text &amp;");
     card.stats.views = None;
-    fill_gaps(&mut card, &post("en", "Aynı metin & ve fazlası"));
-    assert_eq!(card.text, "Aynı metin &amp;");
+    fill_gaps(&mut card, &post("en", "Same text & more"));
+    assert_eq!(card.text, "Same text &amp;");
     assert_eq!(card.stats.views, Some(1));
 }
 
@@ -386,28 +389,28 @@ fn vx_gaps_are_filled_from_fx_without_rewriting_equal_text() {
 fn enrichment_and_thread_rules() {
     let mut post = post("en", "1/ demo");
     assert!(!looks_like_thread(&post));
-    post.reply_to = reply_parent(Some("KULLANICI"), Some("1"));
+    post.reply_to = reply_parent(Some("USER"), Some("1"));
     assert!(
         looks_like_thread(&post),
-        "kendi tweet'ine yanıt iplik sayılır"
+        "a reply to one's own tweet counts as a thread"
     );
     assert!(
         needs_enrichment(&post, &engine()),
-        "metinsiz üst gönderi tamamlanır"
+        "a parent post without text is completed"
     );
-    post.reply_to.as_mut().unwrap().text = "üst".into();
+    post.reply_to.as_mut().unwrap().text = "parent".into();
     assert!(!needs_enrichment(&post, &engine()));
     post.language = Some("ja".into());
     assert!(
         needs_enrichment(&post, &engine()),
-        "eksik çeviri tamamlanır"
+        "a missing translation is completed"
     );
     let off = EngineSettings {
         auto_translate: false,
         ..engine()
     };
     assert!(!needs_enrichment(&post, &off));
-    post.reply_to = reply_parent(Some("baskasi"), Some("1"));
+    post.reply_to = reply_parent(Some("stranger"), Some("1"));
     assert!(!looks_like_thread(&post));
 
     assert_eq!(
@@ -425,8 +428,8 @@ fn link_helpers() {
         ("haber https://a.com/x", Some("haber")),
         ("haber https://a.com/x. ", Some("haber")),
         ("https://a.com/x", Some("")),
-        ("bak https://a.com/x sonra", None),
-        ("bak https://b.com/r?u=https://a.com/x", None),
+        ("see https://a.com/x later", None),
+        ("see https://b.com/r?u=https://a.com/x", None),
     ] {
         assert_eq!(strip_trailing_link(text, url).as_deref(), want, "{text}");
     }
@@ -436,11 +439,11 @@ fn link_helpers() {
             Some("https://example.com/h?x=1"),
         ),
         (
-            "bak https://mobile.twitter.com/b/status/9 https://pbs.twimg.com/a.jpg",
+            "see https://mobile.twitter.com/b/status/9 https://pbs.twimg.com/a.jpg",
             None,
         ),
         ("https://notx.com/haber", Some("https://notx.com/haber")),
-        ("link yok", None),
+        ("no link", None),
     ] {
         assert_eq!(external_link(text).as_deref(), want, "{text}");
     }
@@ -468,7 +471,7 @@ fn link_helpers() {
 
 #[test]
 fn link_preview_metadata_cannot_inject_masked_links() {
-    let html = r#"<meta property="og:title" content="Başlık @everyone">
+    let html = r#"<meta property="og:title" content="Title @everyone">
         <meta property="og:description" content="[Claim](https://phish)">
         <meta property="og:site_name" content="[Site](https://phish)">"#;
     let preview = build_link_preview("https://example.com/a_(b)[c]", html).unwrap();
@@ -481,17 +484,17 @@ fn link_preview_metadata_cannot_inject_masked_links() {
         preview.site_name.as_deref(),
         Some("\\[Site\\](https://phish)")
     );
-    assert_eq!(preview.title.as_deref(), Some("Başlık @\u{200b}everyone"));
+    assert_eq!(preview.title.as_deref(), Some("Title @\u{200b}everyone"));
 }
 
 #[test]
 fn urls_and_ids() {
     for (handle, id, want) in [
         (Some("biri_1"), "42", Some("https://x.com/biri_1/status/42")),
-        (Some("kötü/../ad"), "42", Some("https://x.com/i/status/42")),
+        (Some("bád/../ad"), "42", Some("https://x.com/i/status/42")),
         (None, "42", Some("https://x.com/i/status/42")),
-        (Some("biri"), "42?x=1", None),
-        (Some("biri"), "", None),
+        (Some("someone"), "42?x=1", None),
+        (Some("someone"), "", None),
     ] {
         assert_eq!(status_url(handle, id).as_deref(), want);
     }
@@ -503,7 +506,7 @@ fn urls_and_ids() {
         Some("https://x.com/a/status/2")
     );
     assert_eq!(
-        find_tweet_url("bak https://vxtwitter.com/a/status/3").as_deref(),
+        find_tweet_url("see https://vxtwitter.com/a/status/3").as_deref(),
         Some("https://x.com/a/status/3")
     );
     assert_eq!(duration_secs(13_650), 14);
@@ -552,7 +555,7 @@ async fn live_fetch_main_and_alternative_sources() {
         let fetched = fetch(&client, &parsed, &engine).await.unwrap();
         assert_eq!(fetched.post.quote.unwrap().author.handle, "Mark_Hobin");
     }
-    // Kartı hangi kaynak götürmüş olursa olsun, paylaşılan tek Fx yanıtı görüntülenmeyi taşır.
+    // Whichever source carried the card, the single shared Fx response has the view count.
     let engine = EngineSettings::default();
     let req = Request {
         client: &client,
@@ -586,7 +589,7 @@ fn reply_hides_the_leading_mentions_like_x() {
     assert_eq!(
         reply("@BNGServerStatus"),
         "@BNGServerStatus",
-        "yalnızca bahsetme kalır"
+        "only the mention remains"
     );
 
     let mut standalone = fx(&json!({
@@ -603,12 +606,12 @@ fn reply_hides_the_leading_mentions_like_x() {
     hide_reply_mentions(&mut standalone);
     assert_eq!(
         standalone.text, "@Bungie fix it",
-        "yanıt değilse dokunulmaz"
+        "not a reply, so nothing changes"
     );
     assert_eq!(
         standalone.quote.unwrap().text,
         "@elonmusk you're wrong",
-        "alıntıda Yanıtlanan satırı yok: kime yazıldığı metinde kalır"
+        "a quote has no Yanıtlanan line: the text keeps who it was written to"
     );
 }
 
@@ -616,9 +619,9 @@ fn reply_hides_the_leading_mentions_like_x() {
 fn late_vx_translation_keeps_reply_mentions_hidden() {
     let mut target = post("en", "If we can't play");
     target.reply_to = reply_parent(Some("BNGServerStatus"), Some("1"));
-    let candidate = translated("en", "@BNGServerStatus Oynayamıyorsak kendimiz yaparız");
+    let candidate = translated("en", "@BNGServerStatus If we cannot play it we build it");
     apply_translation_from(&mut target, &candidate, &engine());
-    assert_eq!(target.text, "Oynayamıyorsak kendimiz yaparız");
+    assert_eq!(target.text, "If we cannot play it we build it");
 }
 
 #[test]

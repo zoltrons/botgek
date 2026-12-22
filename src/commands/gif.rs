@@ -1,14 +1,14 @@
-//! `/gif-yap` ve mesaja sağ tık → **Apps → GIF yap**: X gönderisindeki videoları (veya
-//! GIF'leri) bot kendisi animasyonlu WebP'ye çevirip Discord'a dosya olarak yükler
-//! (`animated_webp`). Dış GIF servisi (FxEmbed, vxTwitter) kullanılmaz.
+//! `/gif-yap` and right-click on a message → **Apps → GIF yap**: the bot itself converts the videos
+//! (or GIFs) of an X post to animated WebP and uploads them to Discord as files (`animated_webp`).
+//! No external GIF service (FxEmbed, vxTwitter) is used.
 //!
-//! Hedef gönderi şu sırayla bulunur:
-//! - `/gif-yap link:<bağlantı>`: verilen bağlantı.
-//! - Linksiz `/gif-yap`: kanaldaki en yeni X bağlantısı ya da bot kartı. Discord slash
-//!   komutuna yanıtlanan mesajı eklemediği için "karta yanıt verip komutu yazmak" bu yolla
-//!   karşılanır; mesaj geçmişi okunamazsa (bot kanalda değilse) kullanım gösterilir.
-//! - Mesaj komutu: hedef mesajın metni; bot kartında bağlantı Components V2 metnindedir ve
-//!   Serenity modelinde korunmadığından mesaj REST üzerinden ham JSON olarak okunur.
+//! The target post is found in this order:
+//! - `/gif-yap link:<link>`: the given link.
+//! - `/gif-yap` without a link: the newest X link or bot card in the channel. Discord does not pass
+//!   the replied-to message to a slash command, so this stands in for "reply to the card and type
+//!   the command"; if the history is unreadable (the bot is not in the channel) the usage is shown.
+//! - Message command: the target message's text. On a bot card the link is in the Components V2
+//!   text, which Serenity's model loses, so the message is read through REST as raw JSON.
 
 use serenity::all::{
     CommandInteraction, CommandOptionType, CommandType, Context, CreateAttachment, CreateCommand,
@@ -20,12 +20,12 @@ use super::{everywhere, string_option};
 use crate::config::Config;
 use crate::converters::builtin::{animated_webp, media, raw, twitter};
 
-/// Sohbet girdisi komutunun adı.
+/// Name of the chat input command.
 pub const GIF_COMMAND: &str = "gif-yap";
-/// Mesaja sağ tıklandığında görünen komutun adı.
+/// Name of the command shown when right-clicking a message.
 pub const GIF_MESSAGE_COMMAND: &str = "GIF yap";
 const LINK_OPTION: &str = "link";
-/// Linksiz komutta geriye doğru taranan mesaj sayısı.
+/// Messages searched backwards by the command without a link.
 const HISTORY_LIMIT: u8 = 25;
 
 const USAGE: &str = "Videolu bir X gönderisi bulamadım. Bağlantı ver: \
@@ -50,14 +50,14 @@ pub fn definitions() -> Vec<CreateCommand> {
                 .required(false)
                 .max_length(2048),
             ),
-        // Discord, MESSAGE komutlarında açıklamayı boş string olarak bekler.
+        // Discord expects an empty description for MESSAGE commands.
         everywhere(CreateCommand::new(GIF_MESSAGE_COMMAND))
             .kind(CommandType::Message)
             .description(""),
     ]
 }
 
-/// Bu komut etkileşimi GIF komutlarından biri mi?
+/// Is this interaction one of the GIF commands?
 pub fn is_gif_command(command: &CommandInteraction) -> bool {
     match command.data.kind {
         CommandType::ChatInput => command.data.name == GIF_COMMAND,
@@ -72,15 +72,15 @@ pub async fn handle(
     http_client: &reqwest::Client,
     config: &Config,
 ) {
-    // Kanal geçmişi ve FxTwitter isteği üç saniyelik pencereyi aşabilir. GIF bağlantısı
-    // herkesin göreceği mesaj olarak gider; hata olursa bu yanıt silinip gizli mesaj atılır.
+    // Channel history and the FxTwitter request can exceed the three-second window. The GIF is
+    // posted publicly; on error this response is deleted and a hidden message sent.
     if let Err(err) = command.defer(&ctx.http).await {
-        warn!(interaction = %command.id, "Etkileşim ertelenemedi: {err:?}");
+        warn!(interaction = %command.id, "Interaction could not be deferred: {err:?}");
         return;
     }
 
-    // İndirmeden önce alınır ve yükleme bitene dek tutulur: bekleyen komutlar video biriktirip
-    // container'ın bellek sınırını aşmasın.
+    // Taken before the download and held until the upload ends, so waiting commands do not pile up
+    // videos and exceed the container's memory limit.
     let _slot = animated_webp::CONVERT_SLOT.acquire().await;
     let result = match find_tweet(command, http_client, config).await {
         Some(url) => match twitter::gif_sources_for(http_client, &url).await {
@@ -88,7 +88,7 @@ pub async fn handle(
             Ok(sources) => convert_all(&url, sources).await,
             Err(twitter::GifError::TooLong) => Err(TOO_LONG.to_string()),
             Err(twitter::GifError::Unreadable(err)) => {
-                warn!(%url, "GIF için gönderi okunamadı: {err}");
+                warn!(%url, "Post for the GIF unreadable: {err}");
                 Err("Gönderi okunamadı; silinmiş ya da gizli olabilir.".to_string())
             }
         },
@@ -102,7 +102,7 @@ pub async fn handle(
                 response = response.new_attachment(file);
             }
             if let Err(err) = command.edit_response(&ctx.http, response).await {
-                error!(interaction = %command.id, "GIF yanıtı gönderilemedi: {err:?}");
+                error!(interaction = %command.id, "GIF response could not be sent: {err:?}");
             }
         }
         Err(message) => {
@@ -111,14 +111,14 @@ pub async fn handle(
                 .content(message)
                 .ephemeral(true);
             if let Err(err) = command.create_followup(&ctx.http, followup).await {
-                error!(interaction = %command.id, "GIF hata yanıtı gönderilemedi: {err:?}");
+                error!(interaction = %command.id, "GIF error response could not be sent: {err:?}");
             }
         }
     }
 }
 
-/// Videoları sırayla WebP'ye çevirir; çevrilemeyen ya da Discord sınırını aşan atlanır.
-/// Hiçbiri çevrilemezse kullanıcıya gösterilecek hata döner.
+/// Converts the videos to WebP one by one, skipping any that fail or exceed Discord's limit. If
+/// none works, returns an error to show the user.
 async fn convert_all(url: &str, sources: Vec<String>) -> Result<Vec<CreateAttachment>, String> {
     let mut files = Vec::new();
     let mut too_long = false;
@@ -128,10 +128,10 @@ async fn convert_all(url: &str, sources: Vec<String>) -> Result<Vec<CreateAttach
                 let name = format!("gif-{}.webp", files.len() + 1);
                 files.push(CreateAttachment::bytes(webp, name));
             }
-            Ok(webp) => warn!(%url, bytes = webp.len(), "WebP Discord sınırını aşıyor"),
+            Ok(webp) => warn!(%url, bytes = webp.len(), "the WebP exceeds Discord's limit"),
             Err(animated_webp::ConvertError::TooLong) => too_long = true,
             Err(animated_webp::ConvertError::Failed(err)) => {
-                warn!(%url, %source, "Video WebP'ye çevrilemedi: {err}");
+                warn!(%url, %source, "Video could not be converted to WebP: {err}");
             }
         }
     }
@@ -142,7 +142,7 @@ async fn convert_all(url: &str, sources: Vec<String>) -> Result<Vec<CreateAttach
     }
 }
 
-/// Komutun hedeflediği tweet bağlantısı (bkz. modül belgesi).
+/// The tweet link the command targets (see the module docs).
 async fn find_tweet(
     command: &CommandInteraction,
     http_client: &reqwest::Client,
@@ -164,9 +164,9 @@ async fn find_tweet(
                 HISTORY_LIMIT,
             )
             .await
-            .inspect_err(|err| warn!("Kanal geçmişi okunamadı: {err:?}"))
+            .inspect_err(|err| warn!("Channel history unreadable: {err:?}"))
             .ok()?;
-            // Discord en yeni mesajı ilk sırada döner.
+            // Discord returns the newest message first.
             history.as_array()?.iter().find_map(message_tweet_url)
         }
         CommandType::Message => {
@@ -187,7 +187,7 @@ async fn find_tweet(
                 1,
             )
             .await
-            .inspect_err(|err| warn!("Hedef mesaj okunamadı: {err:?}"))
+            .inspect_err(|err| warn!("Target message unreadable: {err:?}"))
             .ok()?;
             message_tweet_url(&message)
         }
@@ -195,7 +195,7 @@ async fn find_tweet(
     }
 }
 
-/// Ham mesaj JSON'undaki (metin, embed, Components V2 metni) tweet bağlantısı.
+/// Tweet link in raw message JSON (text, embed, Components V2 text).
 fn message_tweet_url(message: &serde_json::Value) -> Option<String> {
     twitter::find_tweet_url(&message.to_string())
 }
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn plain_messages_and_mirror_domains_are_recognised() {
-        let message = serde_json::json!({"content": "bak https://fxtwitter.com/u/status/9?s=20"});
+        let message = serde_json::json!({"content": "see https://fxtwitter.com/u/status/9?s=20"});
         assert_eq!(
             message_tweet_url(&message).as_deref(),
             Some("https://x.com/u/status/9")
@@ -234,13 +234,15 @@ mod tests {
     #[test]
     fn definitions_are_available_everywhere() {
         let definitions = definitions();
-        let chat = serde_json::to_value(&definitions[0]).expect("komut JSON'a çevrilmeli");
+        let chat =
+            serde_json::to_value(&definitions[0]).expect("the command must serialize to JSON");
         assert_eq!(chat["name"], GIF_COMMAND);
         assert_eq!(chat["options"][0]["name"], LINK_OPTION);
         assert_eq!(chat["contexts"], serde_json::json!([0, 1, 2]));
         assert_eq!(chat["integration_types"], serde_json::json!([0, 1]));
 
-        let message = serde_json::to_value(&definitions[1]).expect("komut JSON'a çevrilmeli");
+        let message =
+            serde_json::to_value(&definitions[1]).expect("the command must serialize to JSON");
         assert_eq!(message["name"], GIF_MESSAGE_COMMAND);
         assert_eq!(message["type"], 3);
     }

@@ -1,9 +1,8 @@
-//! Ham Discord REST gönderimi.
+//! Raw Discord REST sending.
 //!
-//! Components V2 bileşenleri (Container / Media Gallery) serenity 0.12'nin tip güvenli
-//! builder'larıyla üretilemediği için gövde `serde_json` ile kurulur ve doğrudan
-//! Discord REST uç noktasına gönderilir. Dosya yüklemeleri için `multipart/form-data`
-//! gövdesi elle oluşturulur (ek crate bağımlılığı yok).
+//! serenity 0.12 has no type-safe builders for Components V2 (Container / Media Gallery), so the
+//! body is built with `serde_json` and sent straight to the Discord REST endpoint. The
+//! `multipart/form-data` body for file uploads is built by hand (no extra crate).
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,9 +15,9 @@ pub use super::transport::Error as DiscordError;
 #[cfg(test)]
 use super::transport::retry_after as extract_retry_after;
 
-/// Discord REST tabanı (API v10).
+/// Discord REST base (API v10).
 pub const API_BASE: &str = "https://discord.com/api/v10";
-/// Medya yüklemesi içeren istekler için zaman aşımı.
+/// Timeout for requests with a media upload.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 static BOUNDARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -59,7 +58,7 @@ fn message_request_with(
     })
 }
 
-/// Kanala mesaj gönderir ve oluşan mesajın kimliğini döner.
+/// Sends a message to a channel and returns its id.
 pub async fn send_channel_message(
     client: &reqwest::Client,
     token: &str,
@@ -68,7 +67,7 @@ pub async fn send_channel_message(
     files: &[CreateAttachment],
 ) -> Result<MessageId, DiscordError> {
     let url = format!("{API_BASE}/channels/{}/messages", channel_id.get());
-    // `username`/`avatar_url` yalnızca webhook alanlarıdır: kanal mesajında gönderilmez.
+    // `username`/`avatar_url` are webhook-only fields: not sent with a channel message.
     let payload = payload_without_fields(payload, &["username", "avatar_url"]);
     let request = message_request(client, &url, &payload, files)?
         .header("authorization", format!("Bot {token}"));
@@ -76,12 +75,13 @@ pub async fn send_channel_message(
     parse_message_id(&body).map_err(|_| DiscordError::Ambiguous)
 }
 
-/// Etkileşimin **özgün yanıtını** (defer edilmiş "düşünüyor" mesajını) kartla değiştirir.
+/// Replaces the **original response** of an interaction (the deferred "thinking" message) with the
+/// card.
 ///
-/// DM/grup DM'de bot kanal üyesi olmadığı için normal kanal mesajı gönderemez; user-install
-/// etkileşimleri yalnızca interaction token'ı üzerinden yanıtlayabilir. Uç nokta
-/// `PATCH /webhooks/{application_id}/{token}/messages/@original` şeklindedir; kimlik
-/// doğrulaması URL'deki token ile yapılır, ayrıca bot yetkilendirmesi gerekmez.
+/// In DMs/group DMs the bot is not a channel member and cannot send a normal message; user-install
+/// interactions can only respond through the interaction token. The endpoint is `PATCH
+/// /webhooks/{application_id}/{token}/messages/@original`; the token in the URL authenticates it,
+/// so no bot authorization is needed.
 pub async fn edit_interaction_response(
     client: &reqwest::Client,
     application_id: u64,
@@ -90,16 +90,16 @@ pub async fn edit_interaction_response(
     files: &[CreateAttachment],
 ) -> Result<MessageId, DiscordError> {
     let url = format!("{API_BASE}/webhooks/{application_id}/{token}/messages/@original");
-    // Etkileşim yanıtı webhook kimliği ve mesaj referansı taşımaz.
+    // An interaction response has no webhook identity or message reference.
     let payload = payload_without_fields(payload, &["username", "avatar_url", "message_reference"]);
     let request = message_request_with(reqwest::Method::PATCH, client, &url, &payload, files)?;
     let body = super::transport::send(client, request, interaction_route(token)).await?;
     parse_message_id(&body).map_err(|_| DiscordError::Ambiguous)
 }
 
-/// Var olan bir mesajı yerinde düzenler (`PATCH`). `bot_token` verilirse bot yetkisiyle
-/// (kanal mesajı), verilmezse URL'deki webhook token'ıyla doğrulanır. Gövdedeki `attachments`
-/// listesi yalnızca yeni dosyaları içerdiği için eski ekler mesajdan kalkar.
+/// Edits an existing message in place (`PATCH`). With `bot_token` it is authorized as the bot
+/// (channel message), otherwise by the webhook token in the URL. The body's `attachments` list only
+/// new files, so old attachments disappear from the message.
 pub async fn edit_message(
     client: &reqwest::Client,
     url: &str,
@@ -117,17 +117,17 @@ pub async fn edit_message(
     parse_message_id(&body).map_err(|_| DiscordError::Ambiguous)
 }
 
-/// Etkileşim başına ayrı rota: tek bir büyük yükleme diğer kullanıcıların kartlarını ve
-/// butonlarını bekletmesin. Rota yalnızca bellekteki kilit/bekleme anahtarıdır, loglanmaz.
+/// One route per interaction, so a large upload does not hold up other users' cards and buttons.
+/// The route is only an in-memory lock/wait key and is not logged.
 fn interaction_route(token: &str) -> String {
     format!("interaction:{token}")
 }
 
-/// Etkileşimin bağlı olduğu mesajı **ham JSON** olarak okur.
+/// Reads the message an interaction belongs to as **raw JSON**.
 ///
-/// Bileşen etkileşiminde `@original`, butonun bulunduğu mesajdır. Serenity 0.12 mesaj
-/// modelinde Components V2 bileşenleri (Container / Section / Text Display) korunmadığı için
-/// mesajı yerinde güncelleyen işleyiciler bileşen ağacını buradan alır.
+/// For a component interaction `@original` is the message with the button. The serenity 0.12
+/// message model loses Components V2 components (Container / Section / Text Display), so handlers
+/// that update a message in place take the component tree from here.
 pub async fn get_interaction_original(
     client: &reqwest::Client,
     application_id: u64,
@@ -142,9 +142,9 @@ pub async fn get_interaction_original(
     serde_json::from_str(&body).map_err(|_| DiscordError::Ambiguous)
 }
 
-/// Kanal mesajlarını **ham JSON** olarak okur: `message` verilirse o mesaj, yoksa en yeni
-/// `limit` mesaj (dizi). Serenity 0.12 mesaj modeli Components V2 kartlarındaki metni
-/// korumadığı için kartın içindeki bağlantıyı okumak isteyen komutlar bunu kullanır.
+/// Reads channel messages as **raw JSON**: the given `message`, or else the newest `limit` messages
+/// (an array). The serenity 0.12 message model loses the text of Components V2 cards, so commands
+/// that need the link inside a card use this.
 pub async fn get_channel_messages(
     client: &reqwest::Client,
     token: &str,
@@ -172,13 +172,12 @@ pub async fn get_channel_messages(
     serde_json::from_str(&body).map_err(|_| DiscordError::Ambiguous)
 }
 
-/// Webhook çalıştırma adresi.
+/// Execute address of a webhook.
 ///
-/// `wait=true`: Discord oluşan mesajı yanıt olarak döner (mesaj kimliği silme kaydı için
-/// gerekir). `with_components=true`: Discord webhook mesajındaki bileşenleri ancak bununla dikkate
-/// alır. `thread_id`: mesaj **alt başlığa** (veya forum gönderisine) gönderilir; Discord
-/// alt başlıklarda webhook oluşturmayı desteklemediği için webhook üst kanalda tutulur ve
-/// hedef bu parametreyle belirtilir.
+/// `wait=true`: Discord returns the created message (its id is needed for the delete record).
+/// `with_components=true`: without it Discord ignores the components of a webhook message.
+/// `thread_id`: sends the message to a **thread** (or forum post); webhooks cannot be created in
+/// threads, so the webhook lives in the parent channel and this parameter picks the target.
 pub fn execute_webhook_url(
     webhook_id: WebhookId,
     token: &str,
@@ -199,8 +198,8 @@ pub fn execute_webhook_url(
     }
 }
 
-/// Webhook'u çalıştırır (`wait=true`) ve oluşan mesajın kimliğini döner.
-/// `thread_id` doluysa mesaj o alt başlığa/forum gönderisine gönderilir.
+/// Executes the webhook (`wait=true`) and returns the id of the created message. With `thread_id`
+/// the message goes to that thread/forum post.
 pub async fn execute_webhook(
     client: &reqwest::Client,
     webhook_id: WebhookId,
@@ -210,7 +209,8 @@ pub async fn execute_webhook(
     files: &[CreateAttachment],
 ) -> Result<Option<MessageId>, DiscordError> {
     let url = execute_webhook_url(webhook_id, token, thread_id);
-    // Discord Execute Webhook uç noktası `message_reference` alanını desteklemez (400 Bad Request döner).
+    // Discord's Execute Webhook endpoint does not support `message_reference` (it returns 400 Bad
+    // Request).
     let payload = payload_without_fields(payload, &["message_reference"]);
     let request = message_request(client, &url, &payload, files)?;
     let body = super::transport::send(client, request, format!("hook_exec:{webhook_id}")).await?;
@@ -239,7 +239,7 @@ fn payload_without_fields<'a>(
     Cow::Owned(payload)
 }
 
-/// Kanalın webhook'larını listeler (Manage Webhooks izni gerekir).
+/// Lists a channel's webhooks (needs the Manage Webhooks permission).
 pub async fn list_channel_webhooks(
     client: &reqwest::Client,
     bot_token: &str,
@@ -256,7 +256,7 @@ pub async fn list_channel_webhooks(
     serde_json::from_str(&body).map_err(|_| DiscordError::Unavailable)
 }
 
-/// Kanala yeni bir webhook ekler.
+/// Adds a new webhook to a channel.
 pub async fn create_channel_webhook(
     client: &reqwest::Client,
     bot_token: &str,
@@ -275,14 +275,14 @@ pub async fn create_channel_webhook(
     serde_json::from_str(&body).map_err(|_| DiscordError::Ambiguous)
 }
 
-/// Webhook JSON'undan kimlik ve token'ı çıkarır.
+/// Extracts id and token from webhook JSON.
 pub fn webhook_credentials(value: &serde_json::Value) -> Option<(WebhookId, String)> {
     let id = value.get("id")?.as_str()?.parse::<u64>().ok()?;
     let token = value.get("token")?.as_str()?.to_string();
     Some((WebhookId::new(id), token))
 }
 
-/// `multipart/form-data` gövdesini üretir: `payload_json` + `files[n]` parçaları.
+/// Builds the `multipart/form-data` body: `payload_json` + `files[n]` parts.
 pub fn build_multipart(payload_json: &str, files: &[CreateAttachment]) -> (String, Vec<u8>) {
     let boundary = boundary();
     let mut body: Vec<u8> = Vec::with_capacity(payload_json.len() + 512);
@@ -313,7 +313,7 @@ pub fn build_multipart(payload_json: &str, files: &[CreateAttachment]) -> (Strin
     (boundary, body)
 }
 
-/// Her istek için benzersiz bir multipart sınırı üretir.
+/// Unique multipart boundary for each request.
 fn boundary() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -323,7 +323,7 @@ fn boundary() -> String {
     format!("botgek-{nanos:x}-{counter:x}")
 }
 
-/// Dosya adını `Content-Disposition` başlığına güvenle yazar.
+/// Writes a file name safely into the `Content-Disposition` header.
 fn escape_filename(name: &str) -> String {
     name.chars()
         .map(|c| {
@@ -336,7 +336,7 @@ fn escape_filename(name: &str) -> String {
         .collect()
 }
 
-/// Dosya adına göre medya türü (Discord video/görsel ayrımını uzantıdan yapar).
+/// Media type by file name (Discord tells videos from images by extension).
 pub fn mime_for_filename(name: &str) -> &'static str {
     match name
         .rsplit('.')
@@ -357,16 +357,16 @@ pub fn mime_for_filename(name: &str) -> &'static str {
     }
 }
 
-/// Yanıt gövdesinden mesaj kimliğini çıkarır.
+/// Extracts the message id from a response body.
 pub fn parse_message_id(body: &str) -> Result<MessageId, String> {
     let value: serde_json::Value =
-        serde_json::from_str(body).map_err(|e| format!("Yanıt çözümlenemedi: {e}"))?;
+        serde_json::from_str(body).map_err(|e| format!("Response could not be parsed: {e}"))?;
     value
         .get("id")
         .and_then(|id| id.as_str())
         .and_then(|id| id.parse::<u64>().ok())
         .map(MessageId::new)
-        .ok_or_else(|| "Yanıtta mesaj kimliği yok".to_string())
+        .ok_or_else(|| "No message id in the response".to_string())
 }
 
 #[cfg(test)]
@@ -380,14 +380,15 @@ mod tests {
         let plain = execute_webhook_url(webhook, "tok", None);
         assert!(
             plain.ends_with("/webhooks/42/tok?wait=true&with_components=true"),
-            "adres: {plain}"
+            "address: {plain}"
         );
         assert!(
             !plain.contains("thread_id"),
-            "alt başlık yoksa parametre eklenmemeli: {plain}"
+            "no parameter may be added without a thread: {plain}"
         );
 
-        // Alt başlık/forum gönderisi: webhook üst kanalda, mesaj `thread_id` ile o gönderiye.
+        // Thread/forum post: webhook in the parent channel, message sent to the post with
+        // `thread_id`.
         let threaded = execute_webhook_url(webhook, "tok", Some(ChannelId::new(777)));
         assert!(
             threaded.contains("?wait=true&with_components=true&thread_id=777"),
@@ -410,7 +411,7 @@ mod tests {
         assert!(text.contains("Content-Disposition: form-data; name=\"payload_json\""));
         assert!(
             text.contains("Content-Type: application/json"),
-            "payload türü eksik"
+            "the payload type is missing"
         );
         assert!(text.contains(payload));
         assert!(text.contains("name=\"files[0]\"; filename=\"video.mp4\""));
@@ -418,7 +419,7 @@ mod tests {
         assert!(text.contains("name=\"files[1]\"; filename=\"photo.jpg\""));
         assert!(text.contains("Content-Type: image/jpeg"));
         assert!(text.trim_end().ends_with(&format!("--{boundary}--")));
-        // Dosya baytları gövdeye ham olarak eklenir
+        // File bytes are added to the body raw
         assert!(body.windows(3).any(|window| window == [1, 2, 3]));
     }
 
@@ -471,7 +472,7 @@ mod tests {
             MessageId::new(123_456_789_012_345_678)
         );
         assert!(parse_message_id("{}").is_err());
-        assert!(parse_message_id("gecersiz").is_err());
+        assert!(parse_message_id("invalid").is_err());
     }
 
     #[test]

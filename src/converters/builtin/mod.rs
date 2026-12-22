@@ -1,8 +1,8 @@
-//! Bot içi (native) link dönüştürme motoru: botun tek dönüştürme yolu.
+//! Native link conversion engine: the bot's only conversion path.
 //!
-//! Gönderi verisi doğrudan kaynaktan (X fxtwitter/vxtwitter, Reddit JSON, Bluesky XRPC,
-//! TikTok sayfası, Spotify, Pixiv, YouTube, Facebook ...) çekilir; başlık, metin, metrikler,
-//! alıntı ve medya Components V2 kartı olarak gönderilir.
+//! Post data comes straight from the source (X via fxtwitter/vxtwitter, Reddit JSON, Bluesky XRPC,
+//! TikTok page, Spotify, Pixiv, YouTube, Facebook ...); title, text, metrics, quote and media are
+//! sent as a Components V2 card.
 
 pub mod amazon;
 pub mod animated_webp;
@@ -60,30 +60,30 @@ use crate::config::Config;
 use crate::settings::{EmojiSettings, EngineSettings};
 use crate::utils::mentions::build_selective_allowed_mentions;
 
-/// Dış servis istekleri için zaman aşımı (ışık hızı: askıda kalan istek kartı bekletmez).
+/// Timeout for external requests, so a hanging request does not hold up the card.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
-/// Kartın **kullanıcıya görünmesi** için hedeflenen üst sınır: dönüşüm başlangıcından
-/// (veri çekimi + medya + gönderim) itibaren. Tek bir isteğin ağ gecikmesi bu bütçenin
-/// dışında kalabilir; amaç, veri çekimini kaynağın en yavaş yanıtına **bağlı bırakmamaktır**.
+/// Target for the card to be **visible to the user**, measured from the start of the conversion
+/// (data + media + send). A single request's network latency may exceed it; the point is that data
+/// fetching does **not depend** on the slowest source.
 pub const LATENCY_TARGET: Duration = Duration::from_millis(1_000);
-/// Hiçbir kaynak ilk veriyi vermezse, kart büsbütün düşmesin diye beklenecek üst sınır.
+/// Upper bound to wait when no source delivers the first data, so the card is not lost entirely.
 ///
-/// Bu sınıra ancak **tüm** kaynaklar yavaş/hatalıysa gelinir (X'te yedek vxTwitter da gecikmiş).
-/// Tek istek zaten [`REQUEST_TIMEOUT`] ile sınırlıdır; bu bütçe, seri kalan zincirlerin
-/// 6 saniyeye kadar uzamasını engeller. Süre dolarsa orijinal mesaj korunur.
+/// Reached only when **all** sources are slow or failing (on X the vxTwitter fallback is late too).
+/// Single requests are already limited by [`REQUEST_TIMEOUT`]; this budget keeps sequential chains
+/// from growing to 6 seconds. When it runs out the original message stays.
 pub const FETCH_FIRST_DATA_BUDGET: Duration = Duration::from_millis(3_000);
-/// Taklit webhook'u için tanınan **en fazla** ek süre.
+/// **Maximum** extra time for the impersonation webhook.
 ///
-/// Gerçek bekleme [`webhook_wait`] ile kalan bütçeye göre kısaltılır: veri fazı bütçeyi
-/// yediyse webhook hiç beklenmez (kart bot adına gider), veri hızlı bittiyse en fazla bu kadar.
+/// [`webhook_wait`] shortens the actual wait to the remaining budget: if the data phase used it up,
+/// the webhook is not awaited at all and the card is sent as the bot.
 const WEBHOOK_WARMUP_WAIT: Duration = Duration::from_millis(200);
-/// Discord POST'u için bütçede ayrılan pay (sıcak HTTP/2 bağlantısında ~200-250 ms).
+/// Budget reserved for the Discord POST (~200-250 ms on a warm HTTP/2 connection).
 const SEND_RESERVE: Duration = Duration::from_millis(250);
 
-/// Taklit webhook'u hazır değilse, **kalan bütçe kadar** beklenir.
+/// Waits for a webhook that is not ready, but only for the **remaining budget**.
 ///
-/// Warmup veri çekimiyle paralel başladığı için normalde gönderim anında hazırdır; bu süre
-/// yalnızca yavaş bir kanalda kartın 1 saniyelik hedefi aşmaması için bir üst sınırdır.
+/// Warmup runs in parallel with data fetching, so it is normally ready at send time; the limit only
+/// keeps a slow channel from pushing the card past its 1 second target.
 fn webhook_wait(prepare: Duration) -> Duration {
     LATENCY_TARGET
         .saturating_sub(prepare)
@@ -91,20 +91,22 @@ fn webhook_wait(prepare: Duration) -> Duration {
         .min(WEBHOOK_WARMUP_WAIT)
 }
 
-/// Video/görsel indirme için daha uzun zaman aşımı (tek isteğin üst sınırı).
+/// Longer timeout for video/image downloads (limit of a single request).
 ///
-/// **Etkin** sınır bu değil [`render::VIDEO_BUDGET`] gibi süre bütçeleridir: kart, medya
-/// indirmesini beklemez; bütçe dolan indirme iptal edilir ve medya uzak bağlantıya düşer.
+/// The **effective** limit is a time budget such as [`render::VIDEO_BUDGET`]: the card does not
+/// wait for media, a download past its budget is cancelled and the media falls back to its remote
+/// link.
 pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(12);
-/// Tek bir JSON/metin yanıtı için okunacak maksimum gövde boyutu (2 MB).
+/// Maximum body size read for a single JSON/text response (2 MB).
 pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-/// Tanımlayıcı User-Agent: fxtwitter gibi servisler uygulamanın kendini tanıtmasını ister.
-/// Sürüm bilgisi derleme zamanında gömülür (bkz. [`crate::version`]).
+/// Descriptive User-Agent: services like fxtwitter ask applications to identify themselves. The
+/// version is embedded at build time (see [`crate::version`]).
 pub const USER_AGENT: &str = crate::version::USER_AGENT;
-/// Discord REST API için resmi standartta User-Agent (Discord Developer Docs: `DiscordBot ($url, $versionNumber)`).
+/// User-Agent for the Discord REST API in its official format (`DiscordBot ($url,
+/// $versionNumber)`).
 pub const DISCORD_USER_AGENT: &str = crate::version::DISCORD_USER_AGENT;
 
-/// Platform anahtarı (`twitter`, `reddit` ...) — ayarlarda ve loglarda kullanılır.
+/// Platform key (`twitter`, `reddit` ...) used in settings and logs.
 pub fn platform_key(platform: Platform) -> &'static str {
     match platform {
         Platform::Twitter => "twitter",
@@ -140,27 +142,26 @@ pub use model::{
     Author, BuiltinPost, CustomCard, LinkPreview, Media, MediaKind, Stats, Translation,
 };
 
-// =====================================================================================
-// HTTP YARDIMCILARI
-// =====================================================================================
+// HTTP helpers
 
-/// JSON yanıtını doğrudan `T`'ye çözümler. Gövde boyutu `MAX_BODY_BYTES` ile sınırlıdır.
+/// Parses a JSON response directly into `T`. The body is limited to `MAX_BODY_BYTES`.
 pub async fn get_json<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<T, String> {
     let body = get_text(client, url).await?;
-    serde_json::from_str(&body).map_err(|e| format!("JSON çözümlenemedi ({url}): {e}"))
+    serde_json::from_str(&body).map_err(|e| format!("JSON parsing failed ({url}): {e}"))
 }
 
-/// Botu engelleyen mağaza sayfalarını (Amazon, Trendyol, Hepsiburada) Markdown'a çeviren vekil.
+/// Proxy that turns shop pages that block the bot (Amazon, Trendyol, Hepsiburada) into Markdown.
 const DATACAT: &str = "https://datacat.2g8nbyrb.workers.dev/";
-/// Datacat sayfayı tarayıcıda çizerse ölçülen 6,5–10,6 sn sürer, [`REQUEST_TIMEOUT`]'u aşar.
+/// When Datacat renders the page in a browser it takes a measured 6.5–10.6 s, more than
+/// [`REQUEST_TIMEOUT`].
 const DATACAT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Sayfayı datacat vekilinden Markdown olarak çekip `read` ile okur: `GET {DATACAT}{url}`.
-/// Önce `x-render: off` ister (sunucuda çizilen mağaza sayfası tarayıcısız ~0,5–2 sn gelir);
-/// sayfa öyle okunamazsa tarayıcıda çizilmiş haliyle bir kez daha dener.
+/// Fetches the page as Markdown from the datacat proxy (`GET {DATACAT}{url}`) and parses it with
+/// `read`. Asks for `x-render: off` first (server-rendered shop pages arrive in ~0.5–2 s without a
+/// browser); if the page cannot be parsed that way, retries once with the browser-rendered version.
 pub(super) async fn read_markdown<T>(
     client: &reqwest::Client,
     url: &str,
@@ -174,7 +175,7 @@ pub(super) async fn read_markdown<T>(
     read(&get_text_with_timeout(client, &proxied, DATACAT_TIMEOUT, &[]).await?)
 }
 
-/// Metin yanıtını çeker. `Content-Length` veya akış `MAX_BODY_BYTES`'ı aşarsa hata verir.
+/// Fetches a text response. Fails if `Content-Length` or the stream exceeds `MAX_BODY_BYTES`.
 pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
     get_text_with_timeout(client, url, REQUEST_TIMEOUT, &[]).await
 }
@@ -200,7 +201,7 @@ async fn get_text_with_timeout(
         Ok(response) => response,
         Err(error) => {
             request.error();
-            return Err(format!("İstek başarısız ({url}): {error}"));
+            return Err(format!("Request failed ({url}): {error}"));
         }
     };
 
@@ -212,7 +213,7 @@ async fn get_text_with_timeout(
             "Upstream HTTP error"
         );
         return Err(format!(
-            "Beklenmeyen durum kodu ({url}): {}",
+            "Unexpected status code ({url}): {}",
             response.status()
         ));
     }
@@ -227,23 +228,22 @@ async fn get_text_with_timeout(
     Ok(body)
 }
 
-/// Yanıt gövdesini [`MAX_BODY_BYTES`] sınırıyla okuyup UTF-8 metne çevirir.
+/// Reads the response body up to [`MAX_BODY_BYTES`] and decodes it as UTF-8.
 pub(super) async fn read_limited_text(
     response: reqwest::Response,
     url: &str,
 ) -> Result<String, String> {
     let bytes = crate::utils::read_limited_bytes(response, MAX_BODY_BYTES)
         .await
-        .map_err(|e| format!("Yanıt gövdesi okunamadı ({url}): {e}"))?;
-    String::from_utf8(bytes).map_err(|_| format!("Yanıt UTF-8 değil ({url})"))
+        .map_err(|e| format!("Response body could not be read ({url}): {e}"))?;
+    String::from_utf8(bytes).map_err(|_| format!("Response is not UTF-8 ({url})"))
 }
 
-// =====================================================================================
-// VERİ ÇEKME
-// =====================================================================================
+// Data fetching
 
 fn post_cache_key(parsed: &ParsedPost, engine: &EngineSettings) -> String {
-    // Elle seçilen yedek X kaynağı (vx) ana kaynaktan farklı veri döndürür: ayrı tutulur.
+    // A manually chosen X fallback source (vx) returns different data than the main source: cached
+    // separately.
     format!(
         "post:{}|{}|{}|{}|{}|{}|{}|{}|{}",
         parsed.original_url,
@@ -262,9 +262,8 @@ fn post_cache_key(parsed: &ParsedPost, engine: &EngineSettings) -> String {
     )
 }
 
-/// Paylaşılan gönderinin verisini, platforma uygun kaynaktan çeker.
-/// Platforma göre gönderi verisini çeker. **Önbellek önce** denenir: aynı link kısa süre
-/// içinde tekrar paylaşıldığında ağ isteği yapılmaz (dönüşüm anında tamamlanır).
+/// Fetches the post data from the source for its platform. The **cache comes first**: a link shared
+/// again within a short time needs no network request.
 pub async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
@@ -277,14 +276,14 @@ pub async fn fetch(
 
     if let Some(cached) = cache::get(&key) {
         crate::telemetry::CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        debug!("Gönderi önbellekten alındı: {}", parsed.original_url);
+        debug!("Post served from the cache: {}", parsed.original_url);
         return Ok(cached);
     }
     if let Some(reason) = cache::recent_failure(&key) {
         return Err(reason);
     }
 
-    // X, eksik sonucu (çeviri gelmedi / yedek veri) önbelleğe yazdırmaz.
+    // X keeps incomplete results (missing translation / fallback data) out of the cache.
     let mut cacheable = true;
     let label = format!("{} {}", platform_key(parsed.platform), parsed.original_url);
     let post = crate::telemetry::trace(&label, async {
@@ -332,9 +331,9 @@ pub async fn fetch(
     Ok(post)
 }
 
-/// Kart gönderildikten sonra çözülen ek veri: iplik konumu (`🧵 2/4`), yanıtlanan X gönderisinin
-/// metni, ilk bütçeye yetişmeyen X çevirisi ve Reddit dış bağlantısının başlığı. Bu istekler (~1 sn)
-/// kartın kritik yolunda değildir; eklenecek bir şey yoksa `None`.
+/// Extra data resolved after the card is sent: thread position (`🧵 2/4`), text of the replied-to X
+/// post, an X translation that missed the first budget, and the title of a Reddit external link.
+/// These requests (~1 s) are not on the card's critical path; `None` when there is nothing to add.
 pub async fn enrich(
     client: &reqwest::Client,
     post: &BuiltinPost,
@@ -349,7 +348,7 @@ pub async fn enrich(
     }
 }
 
-/// Gönderinin kart gönderildikten sonra tamamlanacak verisi var mı?
+/// Does the post have data to complete after the card is sent?
 fn wants_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     match post.platform {
         Platform::Twitter => twitter::needs_enrichment(post, engine),
@@ -360,12 +359,10 @@ fn wants_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     }
 }
 
-// =====================================================================================
-// ORTAK METİN / ZAMAN YARDIMCILARI
-// =====================================================================================
+// Shared text / time helpers
 
-/// Gönderi metninin sonundaki medya kısa linklerini (`t.co` / `pic.x.com`) temizler.
-/// Twitter, metnin sonuna görsel/video için kısa link ekler; bunlar embed'de gereksizdir.
+/// Removes the media short links (`t.co` / `pic.x.com`) that Twitter appends to the post text; the
+/// embed does not need them.
 pub fn strip_trailing_media_links(text: &str) -> String {
     let mut slice = text.trim();
     while let Some(last) = slice.split_whitespace().next_back() {
@@ -382,15 +379,15 @@ pub fn strip_trailing_media_links(text: &str) -> String {
     slice.to_string()
 }
 
-/// ISO 8601 (`2024-05-06T12:34:56Z`) veya Twitter biçimini
-/// (`Wed Oct 10 20:19:24 +0000 2018`) unix zaman damgasına çevirir.
+/// Converts ISO 8601 (`2024-05-06T12:34:56Z`) or the Twitter format (`Wed Oct 10 20:19:24 +0000
+/// 2018`) to a unix timestamp.
 pub fn parse_timestamp(raw: &str) -> Option<i64> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
 
-    // ISO 8601 (UTC, ofsetli, kesirli saniyeli veya ofsetsiz UTC varsayılanlı)
+    // ISO 8601 (UTC, with offset, fractional seconds, or no offset, which means UTC)
     if let Ok(dt) =
         time::OffsetDateTime::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT)
     {
@@ -402,7 +399,7 @@ pub fn parse_timestamp(raw: &str) -> Option<i64> {
         return Some(dt.assume_utc().unix_timestamp());
     }
 
-    // Twitter biçimi: "Wed Oct 10 20:19:24 +0000 2018"
+    // Twitter format: "Wed Oct 10 20:19:24 +0000 2018"
     let mut parts = raw.split_whitespace();
     let _weekday = parts.next()?;
     let month_str = parts.next()?;
@@ -426,7 +423,7 @@ pub fn parse_timestamp(raw: &str) -> Option<i64> {
     Some(date.with_time(clock).assume_offset(offset).unix_timestamp())
 }
 
-/// `+0300` veya `+03:00` biçimindeki saat farkını `UtcOffset`'e çevirir.
+/// Converts an offset such as `+0300` or `+03:00` to a `UtcOffset`.
 fn parse_utc_offset(raw: &str) -> Option<time::UtcOffset> {
     let b = raw.as_bytes();
     let sign: i8 = match *b.first()? {
@@ -453,7 +450,7 @@ fn parse_utc_offset(raw: &str) -> Option<time::UtcOffset> {
     time::UtcOffset::from_hms(sign * hours, sign * minutes, 0).ok()
 }
 
-/// İngilizce ay adını (kısaltma veya tam ad) numaraya çevirir.
+/// Converts an English month name (short or full) to its number.
 pub(super) fn month_number(name: &str) -> Option<i64> {
     let prefix = name.get(0..3)?.as_bytes();
     const MONTHS: [&[u8; 3]; 12] = [
@@ -466,7 +463,7 @@ pub(super) fn month_number(name: &str) -> Option<i64> {
         .map(|i| (i + 1) as i64)
 }
 
-/// Sivil tarihi (1970-01-01 = 0) gün sayısına çevirir (`time::Date`).
+/// Converts a civil date to a day count (1970-01-01 = 0, `time::Date`).
 pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let Ok(year) = i32::try_from(year) else {
         return 0;
@@ -485,12 +482,12 @@ pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
         .map_or(0, |d| d.midnight().assume_utc().unix_timestamp() / 86_400)
 }
 
-/// `raw` kimlik bilgisi taşımayan bir `https` adresiyse ve alan adı `domains` köklerinden biri ya
-/// da onun alt alanıysa ayrıştırılmış adresi döndürür.
+/// Returns the parsed address if `raw` is an `https` address without credentials whose host is one
+/// of the `domains` roots or a subdomain of one.
 ///
-/// Host, adresi gerçekten isteyecek URL ayrıştırıcısıyla okunur. Elle `://` ve `/` ile bölmek
-/// `https://169.254.169.254\.cdn.example/a.mp4` gibi adreslerde `.cdn.example` görür, oysa istek
-/// `169.254.169.254`'e gider (ayrıştırıcı `\` karakterini yol ayırıcısı sayar).
+/// The host is read with the same URL parser that makes the request. Splitting by hand on `://` and
+/// `/` would see `.cdn.example` in `https://169.254.169.254\.cdn.example/a.mp4`, while the request
+/// goes to `169.254.169.254` (the parser treats `\` as a path separator).
 pub(super) fn https_url_on(raw: &str, domains: &[&str]) -> Option<url::Url> {
     let url = url::Url::parse(raw).ok()?;
     if url.scheme() != "https"
@@ -512,10 +509,11 @@ pub(super) fn https_url_on(raw: &str, domains: &[&str]) -> Option<url::Url> {
         .then_some(url)
 }
 
-/// `975K`, `1.5M`, `60,279,326`, `16.7k` gibi kısaltmalı sayaçları tam sayıya çevirir.
+/// Converts abbreviated counters such as `975K`, `1.5M`, `60,279,326`, `16.7k` to integers.
 ///
-/// Binlik ayırıcı olarak virgül ve her tür boşluk (normal/bölünmez) atılır; sonuç yuvarlanır
-/// (`1.15K` kayan noktada 1149.999… olur, kesilseydi 1149 çıkardı).
+/// Commas and any whitespace (regular/no-break) are dropped as thousands separators. The result is
+/// rounded:
+/// `1.15K` is 1149.999… in floating point and would truncate to 1149.
 pub(super) fn parse_compact_count(raw: &str) -> Option<u64> {
     let cleaned: String = raw
         .chars()
@@ -531,7 +529,8 @@ pub(super) fn parse_compact_count(raw: &str) -> Option<u64> {
     (value.is_finite() && value >= 0.0).then(|| (value * multiplier).round() as u64)
 }
 
-/// HTML varlıklarını (`&amp;`, `&#39;`, `&quot;` ...) tek geçişte düz metne çevirir (`html-escape`).
+/// Decodes HTML entities (`&amp;`, `&#39;`, `&quot;` ...) to plain text in one pass
+/// (`html-escape`).
 pub fn unescape_html(text: &str) -> String {
     if !text.contains('&') {
         return text.to_string();
@@ -553,8 +552,8 @@ mod encoding_tests {
         assert_eq!(unescape_html("a &amp; b"), "a & b");
         assert_eq!(unescape_html("O&#39;Brien"), "O'Brien");
         assert_eq!(unescape_html("B&#x27;lue"), "B'lue");
-        assert_eq!(unescape_html("fiyat &#8378; 10"), "fiyat ₺ 10");
-        assert_eq!(unescape_html("kapanmamış &#"), "kapanmamış &#");
+        assert_eq!(unescape_html("price &#8378; 10"), "price ₺ 10");
+        assert_eq!(unescape_html("unclosed &#"), "unclosed &#");
     }
 
     #[test]
@@ -582,17 +581,17 @@ mod tests {
     #[test]
     fn trailing_media_links_are_removed() {
         assert_eq!(
-            strip_trailing_media_links("Selam dünya https://t.co/abc123"),
-            "Selam dünya"
+            strip_trailing_media_links("Hello world https://t.co/abc123"),
+            "Hello world"
         );
         assert_eq!(
-            strip_trailing_media_links("Bir bak https://pic.x.com/abc123  "),
-            "Bir bak"
+            strip_trailing_media_links("Have a look https://pic.x.com/abc123  "),
+            "Have a look"
         );
-        // Aynı satırda gerçek bir link varsa korunur
+        // A real link on the same line is kept
         assert_eq!(
-            strip_trailing_media_links("Şu habere bak https://example.com/haber"),
-            "Şu habere bak https://example.com/haber"
+            strip_trailing_media_links("See this news https://example.com/news"),
+            "See this news https://example.com/news"
         );
         assert_eq!(strip_trailing_media_links("   "), "");
     }
@@ -630,16 +629,16 @@ mod tests {
     #[test]
     fn invalid_timestamps_are_rejected() {
         assert_eq!(parse_timestamp(""), None);
-        assert_eq!(parse_timestamp("bugün"), None);
+        assert_eq!(parse_timestamp("today"), None);
         assert_eq!(
             parse_timestamp("2024-13-99T99:99:99Z"),
             None,
-            "geçersiz takvim tarihi panik yapmadan reddedilmeli"
+            "an invalid calendar date must be rejected without panicking"
         );
     }
 
-    /// Verilen UNIX-milisaniye anına denk gelen bir snowflake `MessageId` üretir
-    /// (testte "taze"/"eski" mesaj kurmak için).
+    /// Builds a snowflake `MessageId` for the given UNIX-millisecond instant ("fresh"/"old" test
+    /// messages).
     fn snowflake_at(ms: i64) -> MessageId {
         MessageId::new(((ms - crate::utils::DISCORD_EPOCH_MS as i64) as u64) << 22)
     }
@@ -648,27 +647,25 @@ mod tests {
     fn delete_wait_only_delays_fresh_messages() {
         let now_ms = crate::utils::unix_millis() as i64;
 
-        // Yeni gönderilmiş mesaj: hayalet penceresini doldurmak için pozitif, ama
-        // DELETE_MIN_AGE'i aşmayan bir bekleme olmalı.
-        let wait = delete_wait(snowflake_at(now_ms)).expect("taze mesaj ertelenmeli");
+        // Just-sent message: a positive wait to cover the ghost window, but no more than
+        // DELETE_MIN_AGE.
+        let wait = delete_wait(snowflake_at(now_ms)).expect("a fresh message must be delayed");
         assert!(
             wait > Duration::ZERO && wait <= DELETE_MIN_AGE,
-            "bekleme {wait:?} beklenen aralık dışında"
+            "wait {wait:?} is out of the expected range"
         );
 
-        // Yaşlı mesaj: ek gecikme olmamalı.
+        // Old message: no extra delay.
         assert!(delete_wait(snowflake_at(now_ms - 60_000)).is_none());
     }
 }
 
-// =====================================================================================
-// MESAJ AKIŞI
-// =====================================================================================
+// Message flow
 
-/// Kanal türü bir alt başlık mı?
+/// Is the channel type a thread?
 ///
-/// Forum gönderileri Discord'da `PublicThread` olarak gelir; duyuru alt başlıkları ve kapalı
-/// alt başlıklar da aynı kuralla üst kanallarında webhook kullanır.
+/// Forum posts arrive as `PublicThread`; announcement and private threads follow the same rule and
+/// use the webhook of their parent channel.
 pub(crate) fn is_thread_kind(kind: ChannelType) -> bool {
     matches!(
         kind,
@@ -720,7 +717,7 @@ async fn resolve_channel_nsfw(ctx: &Context, msg: &Message) -> Option<bool> {
     }
 }
 
-/// Mesajı paylaşan kullanıcının görünen adı ve avatarı (webhook taklidi).
+/// Display name and avatar of the user who shared the message (webhook impersonation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Impersonation {
     pub username: String,
@@ -728,8 +725,8 @@ pub struct Impersonation {
 }
 
 impl Impersonation {
-    /// Sunucu takma adı → global görünen ad → kullanıcı adı sırasıyla adı,
-    /// sunucu avatarı → global avatar sırasıyla avatarı seçer.
+    /// Picks the name (server nickname → global display name → username) and the avatar (server
+    /// avatar → global avatar).
     pub fn from_message(msg: &Message) -> Self {
         let author = &msg.author;
         let raw_name = msg
@@ -756,7 +753,7 @@ impl Impersonation {
                 )
             })
             .or_else(|| author.avatar_url())
-            // Discord webhook avatarlarında png/webp güvenilir: webp bağlantısını png'ye çevir.
+            // Webhook avatars accept png/webp reliably: turn a webp link into png.
             .map(|url| url.replace(".webp", ".png"));
 
         Self {
@@ -766,8 +763,8 @@ impl Impersonation {
     }
 }
 
-/// Webhook adını Discord kurallarına uygun hâle getirir: `@` temizlenir, yasaklı
-/// kelimeler nötrlenir, 80 karaktere kısaltılır.
+/// Makes a webhook name valid for Discord: strips `@`, neutralizes forbidden words, shortens to 80
+/// characters.
 pub fn sanitize_webhook_name(name: &str) -> String {
     let mut cleaned: String = name
         .chars()
@@ -817,12 +814,10 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     result
 }
 
-/// Taklit edilen mesajın orijinal yazarını **kalıcı** olarak kaydeder (SQLite).
+/// **Persists** the original author of an impersonated message (SQLite).
 ///
-/// Bu kayıt Apps → Sil izni, "kartlara verilen yanıt AI'yı tetiklemesin" kuralı ve bayrak
-/// emojisiyle çeviri ayrımı için kullanılır. Bot yeniden başlasa, çökse veya güncellense
-/// de kayıt kaybolmaz (eskiden bellekteki bir `HashMap` içindeydi ve yeniden başlatmada
-/// siliniyordu).
+/// Used for the Apps → Sil permission, the "replies to cards do not trigger the AI" rule and the
+/// flag emoji translation. It survives restarts, crashes and updates.
 pub async fn remember_author(
     message_id: MessageId,
     channel_id: ChannelId,
@@ -835,8 +830,8 @@ pub async fn remember_author(
     .await;
 }
 
-/// Kartı, üretildiği kaynak mesajla birlikte kaydeder: kaynak düzenlenir ya da silinirse kart
-/// buradan bulunur (bkz. `converters::tracking`).
+/// Stores the card with its source message, so it can be found when the source is edited or deleted
+/// (see `converters::tracking`).
 pub async fn remember_card_for_source(
     message_id: MessageId,
     channel_id: ChannelId,
@@ -856,29 +851,30 @@ pub async fn remember_card_for_source(
     .await;
 }
 
-/// Kart kaydını siler (kart Discord'dan silindiğinde).
+/// Deletes the card record (when the card is deleted from Discord).
 pub async fn forget_author(message_id: MessageId) {
     crate::store::blocking(move || crate::store::forget_card(message_id)).await;
 }
 
-/// Taklit edilen mesajın orijinal yazarı (Apps → Sil izni bu bilgiyle verilir).
+/// Original author of an impersonated message (decides the Apps → Sil permission).
 pub async fn original_author(message_id: MessageId) -> Option<UserId> {
     crate::store::blocking(move || crate::store::card_author(message_id)).await
 }
 
-/// Bu mesaj Botgek'in dönüştürdüğü bir kart mı? (native embed → AI tetiklenmez)
+/// Is this message a card made by Botgek? (native embed → does not trigger the AI)
 pub async fn is_native_message(message_id: MessageId) -> bool {
     crate::store::blocking(move || crate::store::is_card(message_id)).await
 }
 
-/// Bu mesaj Botgek'in ürettiği bir çıktı mı (kart, embed, feed kaydı, komut yanıtı)?
+/// Is this message Botgek output (card, embed, feed entry, command response)?
 ///
-/// Bot çıktısına verilen yanıtlar AI sohbetini **tetiklemez**; kuralın tek yeri burasıdır. Botun
-/// sohbet mesajı yalnızca düz metin AI yanıtıdır: metinsiz her bot mesajı (Components V2 kartı,
-/// klasik embed, ek), komut yanıtı ve bileşen taşıyan mesaj çıktıdır. Bot adına giden yeni bir
-/// mesaj türü böylece ayrıca kayıt istemeden kapsanır. Taklit webhook'uyla giden kartların
-/// yazarı bot değildir; onlar kalıcı kart kaydından (SQLite) tanınır. Kaydı olmayan rastgele
-/// webhook mesajı çıktı sayılmaz: başka entegrasyonların mesajları AI'yı susturmamalı.
+/// Replies to bot output do **not** trigger the AI chat; this is the only place for that rule. The
+/// only chat message of the bot is a plain-text AI reply, so any bot message without text
+/// (Components V2 card, classic embed, attachment), any command response and any message with
+/// components is output. New message types sent as the bot are thus covered without registration.
+/// Cards sent through the impersonation webhook are not authored by the bot; the persistent card
+/// record (SQLite) identifies them. An unregistered webhook message is not output: other
+/// integrations must not silence the AI.
 pub async fn is_bot_output(msg: &Message, bot_id: UserId) -> bool {
     if msg.webhook_id.is_none() && msg.author.id != bot_id {
         return false;
@@ -886,29 +882,26 @@ pub async fn is_bot_output(msg: &Message, bot_id: UserId) -> bool {
     (msg.webhook_id.is_none() && bot_output_shape(msg)) || is_native_message(msg.id).await
 }
 
-/// Botun kendi mesajında sohbet olmadığını gösteren yapı (kayıt gerektirmez). Components V2
-/// kartında metin alanı Discord'ca yasaktır; boş metin onu da kapsar.
+/// Structure showing that a message of the bot is not chat (needs no record). Discord forbids the
+/// text field on a Components V2 card, so the empty-text check covers it too.
 fn bot_output_shape(msg: &Message) -> bool {
     msg.content.trim().is_empty()
         || msg.interaction_metadata.is_some()
         || !msg.components.is_empty()
 }
 
-// -------------------------------------------------------------------------------------
-// GÖNDERİM
-// -------------------------------------------------------------------------------------
+// Sending
 
-/// Taklit (webhook) kullanılmalı mı?
+/// Should impersonation (webhook) be used?
 ///
-/// Discord webhook mesajları **yanıt olamaz**; kullanıcı linki yanıt olarak attıysa ve
-/// `impersonate_skip_replies` açıksa mesaj bot adına gönderilir ki yanıt bağlantısı korunsun.
+/// Webhook messages **cannot be replies**. If the user posted the link as a reply and
+/// `impersonate_skip_replies` is on, the message is sent as the bot to keep the reply reference.
 fn should_impersonate(engine: &EngineSettings, is_reply: bool) -> bool {
     engine.impersonate_user && !(is_reply && engine.impersonate_skip_replies)
 }
 
-/// Yanıt bağlantısı: bot, kullanıcının yanıt verdiği **aynı mesaja** yanıt verir.
-/// `fail_if_not_exists: false` sayesinde referans mesaj
-/// silinmişse de mesaj gönderilir.
+/// Reply reference: the bot replies to the **same message** the user replied to. With
+/// `fail_if_not_exists: false` the message is sent even if the referenced one was deleted.
 fn reply_reference(msg: &Message) -> Option<serde_json::Value> {
     let reference = msg.message_reference.as_ref()?;
     let message_id = reference.message_id?;
@@ -925,19 +918,18 @@ fn reply_reference(msg: &Message) -> Option<serde_json::Value> {
     Some(value)
 }
 
-/// Gönderenin istemcisi bir mesajı gönderirken onu yerelde (`nonce` ile) hemen çizer ve
-/// sunucudaki kopyayla eşleştirince "onaylar". Mesaj bu eşleştirme penceresi içinde
-/// silinirse, silme olayı istemcide bir kopyayla eşleşmez ve mesaj yalnızca gönderenin
-/// ekranında "hayalet" (ghost) olarak kalır (bilinen Discord istemci davranışı —
-/// discord-api-docs #850). Silme bu yüzden mesaj en az bu yaşa gelene kadar ertelenir.
+/// The sender's client draws a message locally right away (with a `nonce`) and confirms it when the
+/// server copy arrives. If the message is deleted within that window, the delete event matches
+/// nothing and the message stays on the sender's screen as a "ghost" (known client behavior,
+/// discord-api-docs
+/// #850).
+/// Deletion is therefore delayed until the message reaches this age.
 const DELETE_MIN_AGE: Duration = Duration::from_millis(1200);
 
-/// Orijinal mesajı siler; silinemezse (ör. Mesajları Yönet izni yok) `false` döner.
+/// Deletes the original message; returns `false` if it cannot (e.g. no Manage Messages permission).
 ///
-/// Silmeden **önce** mesajın en az [`DELETE_MIN_AGE`] yaşında olması beklenir; bu,
-/// gönderenin istemcisinin optimistic (nonce'lu) mesajını sunucu kopyasıyla
-/// eşleştirmesine zaman tanır ve "hayalet mesaj" oluşumunu engeller. Dönüşüm bu süreyi
-/// zaten aştıysa ek gecikme olmaz.
+/// Waits until the message is at least [`DELETE_MIN_AGE`] old, which prevents "ghost messages" on
+/// the sender's client. No extra delay if the conversion already took longer.
 async fn delete_user_message(ctx: &Context, msg: &Message) -> bool {
     if let Some(wait) = delete_wait(msg.id) {
         tokio::time::sleep(wait).await;
@@ -954,20 +946,19 @@ async fn delete_user_message(ctx: &Context, msg: &Message) -> bool {
     match msg.delete(&ctx.http).await {
         Ok(()) => true,
         Err(err) => {
-            debug!("Orijinal mesaj silinemedi (zaten silinmiş olabilir): {err:?}");
+            debug!("Original message could not be deleted (it may already be gone): {err:?}");
             false
         }
     }
 }
 
-/// "Hayalet penceresi"ni güvenle aşmak için beklenecek kalan süre; mesaj zaten
-/// yeterince yaşlıysa `None` (ek gecikme yok). Yaş, mesaj kimliğinin (snowflake)
-/// içerdiği oluşturulma anından ölçülür; böylece `Timestamp`'in chrono/time arka
-/// ucundan bağımsız ve milisaniye hassasiyetinde kalır.
+/// Remaining wait to clear the "ghost window"; `None` if the message is old enough. The age comes
+/// from the creation time in the message id (snowflake), which has millisecond precision and does
+/// not depend on `Timestamp`'s chrono/time backend.
 fn delete_wait(id: MessageId) -> Option<Duration> {
     let now_ms = crate::utils::unix_millis() as i64;
     let created_ms = (id.get() >> 22) as i64 + crate::utils::DISCORD_EPOCH_MS as i64;
-    // Saat kayması nedeniyle `age_ms < 0` olsa bile bekleme asla `DELETE_MIN_AGE`'i aşmaz.
+    // Even if clock skew makes `age_ms < 0`, the wait never exceeds `DELETE_MIN_AGE`.
     let age_ms = (now_ms - created_ms).max(0);
     let min_ms = DELETE_MIN_AGE.as_millis() as i64;
     if age_ms < min_ms {
@@ -977,24 +968,24 @@ fn delete_wait(id: MessageId) -> Option<Duration> {
     }
 }
 
-/// Etkileşim yanıtı üzerinden kart teslimi.
+/// Card delivery through the interaction response.
 ///
-/// DM/grup DM'de bot kanal üyesi olmadığı için normal kanal mesajı gönderemez; user-install
-/// etkileşimleri yalnızca interaction token'ı üzerinden yanıtlayabilir.
+/// In DMs/group DMs the bot is not a channel member and cannot send a normal message; user-install
+/// interactions can only respond through the interaction token.
 #[derive(Debug, Clone)]
 pub struct InteractionDelivery {
     pub application_id: u64,
     pub token: String,
-    /// Discord'un bu etkileşim için bildirdiği dosya sınırı (`attachment_size_limit`).
+    /// File limit Discord reported for this interaction (`attachment_size_limit`).
     pub file_limit: u64,
-    /// Kart önce kanala gönderilir; yanıt yalnız kanal 403 dönerse kullanılır (bot kanalı
-    /// göremiyor, ör. çıkarıldığı özel alt başlık). Yanıt ertelenirken ephemeral seçildiği için
-    /// bu yoldan giden kartı yalnız komutu kullanan görür.
+    /// The card goes to the channel first; the response is used only if the channel returns 403
+    /// (the bot cannot see it, e.g. a private thread it was removed from). The response was
+    /// deferred as ephemeral, so only the user of the command sees a card delivered this way.
     pub fallback_only: bool,
 }
 
-/// Kartın dosya başına sınırı. Sunucu önbellekte yoksa varsayılan kullanılır: fazla iyimser
-/// tahmin Discord'un eki, dolayısıyla kartın tamamını reddetmesine yol açardı.
+/// Per-file limit of the card. Falls back to the default if the server is not cached: an optimistic
+/// guess would make Discord reject the attachment and with it the whole card.
 fn upload_limit(ctx: &Context, msg: &Message, delivery: Option<&InteractionDelivery>) -> u64 {
     if let Some(delivery) = delivery {
         return delivery.file_limit;
@@ -1006,34 +997,36 @@ fn upload_limit(ctx: &Context, msg: &Message, delivery: Option<&InteractionDeliv
         })
 }
 
-/// Native dönüşümün sonucu.
+/// Result of a native conversion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandleResult {
-    /// Kart gönderildi; `in_interaction`: kart etkileşim yanıtının kendisi.
+    /// The card was sent; `in_interaction`: the card is the interaction response itself.
     Sent { in_interaction: bool },
-    /// Kaynak çözümlenemedi veya Discord isteği kesin olarak reddedildi; özgün mesaj kalır.
+    /// The source could not be resolved or Discord definitely rejected the request; the original
+    /// message stays.
     Failed,
-    /// Native iş kapasitesi dolu; bu istek için kart üretilmedi.
+    /// No native capacity left; no card was made for this request.
     Busy,
-    /// Gönderim sonucu belirsiz (ağ hatası / yanıtsız POST). Yeniden denemek mükerrer mesaj
-    /// oluşturabileceği için tekrar denenmez.
+    /// Send outcome unknown (network error / POST without a response). Not retried: it could create
+    /// a duplicate message.
     Ambiguous,
 }
 
-/// Veri ve medya fazlarının süresini log'lar; gönderim payını yiyen faz uyarı olarak görünür.
+/// Logs the duration of the data and media phases; a phase that eats into the send budget shows as
+/// a warning.
 fn log_prepare_timing(fetched: Duration, media_done: Duration, url: &str) {
     debug!(
-        "Hazırlık: veri {} ms, medya {} ms ({})",
+        "Preparation: data {} ms, media {} ms ({})",
         fetched.as_millis(),
         media_done.checked_sub(fetched).unwrap().as_millis(),
         url
     );
 
-    // Hedefe uymak için veri fazı, gönderime ayrılan payı yememeli. Yiyorsa nedeni
-    // log'da görünsün: kaynak yavaş mı, yoksa medya mı bekledi?
+    // The data phase must not use the budget reserved for sending. If it does, the log should show
+    // why: a slow source or a wait for media?
     if media_done > LATENCY_TARGET.checked_sub(SEND_RESERVE).unwrap() {
         warn!(
-            "Veri fazı {} ms sürdü (veri {} ms, medya {} ms; gönderime kalan pay {} ms): {}",
+            "Data phase took {} ms (data {} ms, media {} ms; {} ms left for sending): {}",
             media_done.as_millis(),
             fetched.as_millis(),
             media_done.checked_sub(fetched).unwrap().as_millis(),
@@ -1043,7 +1036,8 @@ fn log_prepare_timing(fetched: Duration, media_done: Duration, url: &str) {
     }
 }
 
-/// Medyayı çözer; eksik X avatar emojisi bu sırada arka planda yüklenmeye başlar (görevi döner).
+/// Resolves the media; a missing X avatar emoji starts uploading in the background (returns its
+/// task).
 async fn resolve_card_media(
     ctx: &Context,
     client: &reqwest::Client,
@@ -1058,13 +1052,13 @@ async fn resolve_card_media(
     )
 }
 
-/// Eksik avatar emojisi en fazla kart başlangıcından bu süreye kadar beklenir. Ölçüm (ev sunucusu,
-/// 2026-12): emoji yükleme ~470 ms (indirme ~50 + Discord ~420), veri p50 ~330 ms; bu sınırla ilk
-/// paylaşımların ~%83'ü avatarla gider, toplam p50 ~1,45 sn.
+/// Maximum time after the start of the card to wait for a missing avatar emoji. Measured (home
+/// server, 2026-12): emoji upload ~470 ms (download ~50 + Discord ~420), data p50 ~330 ms; with
+/// this limit ~83% of first shares get the avatar, total p50 ~1.45 s.
 const AVATAR_DEADLINE: Duration = Duration::from_millis(1_000);
 
-/// Yetişen avatar karta girer; yetişmeyen için kart düzenlenmez, yükleme arka planda sürer ve
-/// emoji sonraki paylaşımda hazırdır.
+/// An avatar that makes it in time goes into the card. Otherwise the card is not edited; the upload
+/// continues in the background and the emoji is ready for the next share.
 async fn wait_avatar(upload: Option<tokio::task::JoinHandle<()>>, started: std::time::Instant) {
     let Some(upload) = upload else {
         return;
@@ -1075,7 +1069,7 @@ async fn wait_avatar(upload: Option<tokio::task::JoinHandle<()>>, started: std::
     crate::telemetry::record_phase(crate::telemetry::Phase::AvatarWait, waited.elapsed());
 }
 
-/// Native kart akışı. `Failed` dönerse özgün mesaj olduğu gibi bırakılır.
+/// Native card flow. On `Failed` the original message is left as is.
 pub async fn handle(
     ctx: &Context,
     msg: &Message,
@@ -1085,7 +1079,7 @@ pub async fn handle(
     engine: &EngineSettings,
     delivery: Option<&InteractionDelivery>,
 ) -> HandleResult {
-    // Süre ölçümü: dönüşüm gecikmesi veri / medya / gönderim olarak log'lanır.
+    // Timing: conversion latency is logged as data / media / send.
     static SLOTS: LazyLock<tokio::sync::Semaphore> =
         LazyLock::new(|| tokio::sync::Semaphore::new(16));
     let Ok(_slot) = SLOTS.try_acquire() else {
@@ -1094,24 +1088,23 @@ pub async fn handle(
         return HandleResult::Busy;
     };
     let started = std::time::Instant::now();
-    // Erken dönüşlerde de toplam süreyi kaydeder (guard, kapsam sonunda düşer).
+    // Records the total duration on early returns too (the guard drops at the end of the scope).
     let _total = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::Total);
 
-    // Taklit (webhook) kimliğinin çözümlenmesi **veri çekmeyle paralel** yürür: ikisi de REST
-    // çağrısıdır ve eskiden dönüşümün kritik yolunda sırayla bekleniyordu.
+    // The impersonation (webhook) identity is resolved **in parallel with fetching**: both are
+    // network calls.
     let identity = (!msg.author.bot && should_impersonate(engine, msg.message_reference.is_some()))
         .then(|| Impersonation::from_message(msg));
     let webhook_warmup = identity
         .as_ref()
         .map(|_| spawn_webhook_warmup(ctx, client, config, msg));
 
-    // Orijinal mesaj burada **silinmez**: silme, kart gönderildikten sonra `finish()` içinde
-    // yapılır. Erken silmek, gönderenin istemcisi
-    // optimistic (nonce'lu) mesajını sunucu kopyasıyla eşleştirmeden "hayalet mesaj"
-    // bıraktığı için artık kullanılmaz (bkz. [`delete_user_message`]).
+    // The original message is **not deleted** here but in `finish()`, after the card is sent.
+    // Deleting earlier leaves a "ghost message" on the sender's client (see
+    // [`delete_user_message`]).
     let fetch_started = std::time::Instant::now();
-    // Kanalın NSFW durumu (soğuk önbellekte 1-2 REST çağrısı) veri çekimiyle paralel çözülür;
-    // eskiden veri geldikten sonra sırayla bekleniyordu.
+    // The channel's NSFW state (1-2 REST calls on a cold cache) is resolved in parallel with
+    // fetching.
     let (post, channel_nsfw) = tokio::join!(
         fetch(client, parsed, engine, config),
         resolve_channel_nsfw(ctx, msg)
@@ -1121,7 +1114,7 @@ pub async fn handle(
         Err(err) => {
             crate::telemetry::record_phase(crate::telemetry::Phase::Fetch, fetch_started.elapsed());
             warn!(
-                "Native embed verisi alınamadı ({}): {}",
+                "Native embed data could not be fetched ({}): {}",
                 parsed.original_url, err
             );
             crate::telemetry::record(platform_key(parsed.platform), false, started.elapsed());
@@ -1145,7 +1138,7 @@ pub async fn handle(
     let mut options = render::RenderOptions::from_engine(engine, platform);
     options.file_limit = upload_limit(ctx, msg, delivery);
     debug!(
-        "Kart: V2 (tek mod: doğrudan; video indirme: {}) — {}",
+        "Card: V2 (single mode: direct; video download: {}) — {}",
         options.video_requires_download, parsed.original_url
     );
     let plan = render::plan_media(&post, &options);
@@ -1157,13 +1150,14 @@ pub async fn handle(
 
     log_prepare_timing(fetched, media_done, &parsed.original_url);
 
-    // Webhook çözümlemesi veri çekimiyle paralel başladı; hâlâ sürüyorsa **kalan bütçe**
-    // kadar beklenir, gerisi kartı geciktirmemek için bot adına gönderilir.
+    // Webhook resolution started in parallel with fetching. If it is still running, wait only for
+    // the **remaining budget**; after that the card is sent as the bot.
     let webhook_wait = webhook_wait(media_done);
-    // Webhook bütçesi hesaplandıktan sonra beklenir: taklit kimliği de bu sürede hazırlanır.
+    // Awaited after the webhook budget is computed: the impersonation identity is prepared in the
+    // meantime.
     wait_avatar(avatar, started).await;
 
-    // Kart **yalnızca** Components V2 olarak gönderilir (klasik embed yedeği yoktur).
+    // The card is sent **only** as Components V2 (no classic embed fallback).
     if delivery.is_none() && super::change(msg.id) != super::Change::None {
         return HandleResult::Busy;
     }
@@ -1191,7 +1185,8 @@ pub async fn handle(
         Ok((message_id, via)) => {
             let in_interaction = matches!(via, SentVia::Interaction { .. });
             let impersonated = matches!(via, SentVia::Webhook);
-            // Ek veri sonradan eklenir; dosya ekli kart düzenlenmez (ekler yeniden yüklenirdi).
+            // Extra data is added later; a card with files is not edited (the attachments would be
+            // uploaded again).
             if render::keeps_video(parsed.platform)
                 || (wants_enrichment(&source, engine) && resolved.attachments.is_empty())
             {
@@ -1213,8 +1208,9 @@ pub async fn handle(
             }
             record_sent(parsed, impersonated, fetched, media_done, started.elapsed());
             if in_interaction {
-                // Etkileşim yanıtı kartın kendisidir: kanal üyeliği olmadığı için reaksiyon
-                // eklenemez, ama kart sonraki mesajlarda tanınabilsin diye kaydedilir.
+                // The interaction response is the card itself: without channel membership no
+                // reaction can be added, but the card is recorded so later messages can recognize
+                // it.
                 remember_author(
                     message_id,
                     msg.channel_id,
@@ -1228,7 +1224,7 @@ pub async fn handle(
             HandleResult::Sent { in_interaction }
         }
         Err(err) => {
-            error!("Components V2 kartı gönderilemedi: {err}");
+            error!("Components V2 card could not be sent: {err}");
             crate::telemetry::record(platform_key(parsed.platform), false, started.elapsed());
             // A lost POST response may already have created a message. Do not resend.
             if err.safe_fallback() {
@@ -1240,14 +1236,14 @@ pub async fn handle(
     }
 }
 
-/// Var olan kartın JSON'undan yeniden üretim girdisi: gönderi bağlantısı, kartın üstündeki
-/// kullanıcı notu ve kartın gizli (spoiler) olup olmadığı.
+/// Regeneration input read from an existing card's JSON: the post link, the user note above the
+/// card and whether the card is hidden (spoiler).
 ///
-/// Bağlantı önce kayıttan (`stored`) alınır: özel kartlar (Spotify, Twitch, Letterboxd,
-/// Miniflux) `[Link](...)` satırı taşımaz. Bağlantısı kaydedilmemiş eski kartlarda alt
-/// bilgideki `[Link](...)` okunur.
+/// The link comes from the record (`stored`) first: custom cards (Spotify, Twitch, Letterboxd,
+/// Miniflux) have no `[Link](...)` line. Old cards without a recorded link fall back to the
+/// footer's `[Link](...)`.
 fn card_source(card: &serde_json::Value, stored: Option<&str>) -> Option<ParsedPost> {
-    // Klasik embed'li kart (mağaza): bileşenlerde yalnız buton satırı var, kart embed'de.
+    // Classic embed card (shop): the components hold only the button row, the card is in the embed.
     if let Some(embeds) = card
         .get("embeds")
         .and_then(serde_json::Value::as_array)
@@ -1282,7 +1278,7 @@ fn card_source(card: &serde_json::Value, stored: Option<&str>) -> Option<ParsedP
     let mut contents = Vec::new();
     let mut hidden = false;
     texts(container, &mut contents, &mut hidden);
-    // `spoiler_wrap` metnin tamamını `||` içine alır; alt bilgi (`-# `) hiç gizlenmez.
+    // `spoiler_wrap` puts the whole text into `||`; the footer (`-# `) is never hidden.
     hidden |= contents.iter().any(|text| text.starts_with("||"));
     let url = stored.filter(|url| !url.is_empty()).or_else(|| {
         contents.iter().rev().find_map(|text| {
@@ -1301,9 +1297,9 @@ fn card_source(card: &serde_json::Value, stored: Option<&str>) -> Option<ParsedP
     Some(parsed)
 }
 
-/// Embed kartının kaynağı: kart son embed'dir (spoiler'da açıklaması `||` ile başlar). Not mesaj
-/// metnidir; 2000 karakteri aşan not kartın üstündeki ilk embed'in açıklamasıdır. Kayıt yoksa
-/// link butonun adresidir.
+/// Source of an embed card: the card is the last embed (its description starts with `||` in a
+/// spoiler). The note is the message text; over 2000 characters it is the description of the first
+/// embed, above the card. Without a record the link is the button's address.
 fn embed_card_source(
     card: &serde_json::Value,
     embeds: &[serde_json::Value],
@@ -1340,13 +1336,13 @@ fn embed_card_source(
     Some(parsed)
 }
 
-/// Gönderilen kartın düzenleneceği yol.
+/// How a sent card is edited.
 enum SentVia {
-    /// `/dönüştür` ya da mesaj komutu: etkileşim yanıtı (`@original`).
+    /// `/dönüştür` or the message command: the interaction response (`@original`).
     Interaction { application_id: u64, token: String },
-    /// Taklit webhook'u ile gönderildi.
+    /// Sent through the impersonation webhook.
     Webhook,
-    /// Bot adına kanal mesajı.
+    /// Channel message sent as the bot.
     Channel,
 }
 
@@ -1359,9 +1355,9 @@ impl SentVia {
     }
 }
 
-/// Yenilenmiş (Apps → Yenile) kartlar: güncel veriyle çizildiler, geç gelen zenginleştirme
-/// düzenlemesi onları ilk gönderimdeki eski veriyle ezmemeli. En uzun
-/// bekleyen düzenleme, sıradaki videodur ([`KEEP_VIDEO_QUEUE`]).
+/// Refreshed cards (Apps → Yenile) were drawn with current data; a late enrichment edit must not
+/// overwrite them with the data of the first send. The longest-waiting edit is the queued video
+/// ([`KEEP_VIDEO_QUEUE`]).
 static REFRESHED: LazyLock<moka::sync::Cache<MessageId, ()>> = LazyLock::new(|| {
     moka::sync::Cache::builder()
         .max_capacity(1024)
@@ -1369,7 +1365,7 @@ static REFRESHED: LazyLock<moka::sync::Cache<MessageId, ()>> = LazyLock::new(|| 
         .build()
 });
 
-/// Kart gönderildikten sonra çalışan zenginleştirmenin girdileri (gönderimdeki kararların aynısı).
+/// Input of the enrichment that runs after the card is sent (same decisions as when sending).
 struct Enrichment {
     ctx: Context,
     client: reqwest::Client,
@@ -1386,13 +1382,13 @@ struct Enrichment {
     via: SentVia,
 }
 
-/// Ek veriyi arka planda çözer, önbelleği günceller ve kartı yerinde düzenler. Başarısızlık kartı
-/// bozmaz: kart ilk gönderildiği hâliyle kalır.
+/// Resolves the extra data in the background, updates the cache and edits the card in place. On
+/// failure the card stays as first sent.
 fn spawn_enrichment(job: Enrichment) {
     tokio::spawn(async move {
-        // Avatar o ana kadar hazırsa bu düzenlemeye kendiliğinden girer; onun için ayrı düzenleme yok.
+        // An avatar that is ready by now is picked up by this edit; it gets no edit of its own.
         if let Some(enriched) = enrich_and_cache(&job).await {
-            // Hata `edit_enriched` içinde loglanır; kart ilk hâliyle kalır.
+            // `edit_enriched` logs the error; the card stays as first sent.
             let _ = edit_enriched(&job, &enriched).await;
         } else if render::keeps_video(job.parsed.platform) {
             keep_video(job).await;
@@ -1400,14 +1396,14 @@ fn spawn_enrichment(job: Enrichment) {
     });
 }
 
-/// Sıra bekleyen video en fazla bu kadar bekler (etkileşim token'ı 15 dakika geçerlidir).
+/// Maximum wait of a queued video (the interaction token is valid for 15 minutes).
 const KEEP_VIDEO_QUEUE: Duration = Duration::from_secs(10 * 60);
 const KEEP_VIDEO_ATTEMPTS: u32 = 2;
 const KEEP_VIDEO_RETRY: Duration = Duration::from_secs(20);
 
-/// Uzak video adresini kalıcı dosyaya çevirir: video indirilir ve kart yerinde düzenlenir. Düşük
-/// önceliklidir: aynı anda tek video işlenir. İndirme yan etkisizdir, düzenleme de aynı kartı aynı
-/// içerikle yazar; bu yüzden ikisi de yinelenebilir.
+/// Turns a remote video address into a permanent file: downloads the video and edits the card in
+/// place. Low priority: one video at a time. The download has no side effects and the edit writes
+/// the same content to the same card, so both are safe to repeat.
 async fn keep_video(mut job: Enrichment) {
     static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let post = render::apply_visibility(
@@ -1425,7 +1421,8 @@ async fn keep_video(mut job: Enrichment) {
         if attempt > 0 {
             tokio::time::sleep(KEEP_VIDEO_RETRY).await;
         }
-        // Yuva denemeler arasında bırakılır: sığmayan video sıradakileri bekletmez.
+        // The slot is released between attempts: a video that does not fit does not hold up the
+        // queue.
         let Ok(Ok(_slot)) = tokio::time::timeout(KEEP_VIDEO_QUEUE, SLOT.acquire()).await else {
             break;
         };
@@ -1436,15 +1433,16 @@ async fn keep_video(mut job: Enrichment) {
             match edit_enriched(&job, &source).await {
                 Ok(()) => return,
                 Err(err) if !edit_may_succeed_later(&err) => break,
-                // Beklerken video bellekte ve bellek payında durmasın.
+                // Do not keep the video in memory (or in the memory budget) while waiting.
                 Err(_) => job.resolved = render::ResolvedMedia::default(),
             }
         }
     }
-    warn!(message = %job.message_id, "Video eklenemedi (büyük, indirilemedi ya da yüklenemedi); kart uzak adresle kalıyor");
+    warn!(message = %job.message_id, "Video could not be attached (too large, download or upload failed); the card keeps the remote address");
 }
 
-/// Discord isteği açıkça reddettiyse (kart silinmiş, dosya büyük) yinelemek sonucu değiştirmez.
+/// If Discord explicitly rejected the request (card deleted, file too large), a retry changes
+/// nothing.
 fn edit_may_succeed_later(err: &raw::DiscordError) -> bool {
     !matches!(
         err,
@@ -1452,8 +1450,8 @@ fn edit_may_succeed_later(err: &raw::DiscordError) -> bool {
     )
 }
 
-/// Platformun ek verisini çözer ve önbelleği günceller. Kartta görünen bir şey değiştiyse
-/// tamamlanmış gönderiyi döndürür (değişmediyse kart düzenlenmez).
+/// Resolves the platform's extra data and updates the cache. Returns the completed post if
+/// something visible on the card changed (otherwise the card is not edited).
 async fn enrich_and_cache(job: &Enrichment) -> Option<std::sync::Arc<BuiltinPost>> {
     if !wants_enrichment(&job.source, &job.engine) {
         return None;
@@ -1461,8 +1459,8 @@ async fn enrich_and_cache(job: &Enrichment) -> Option<std::sync::Arc<BuiltinPost
     let enriched = enrich(&job.client, &job.source, &job.engine).await?;
     let changed = card_changed(&job.source, &enriched);
     let enriched = std::sync::Arc::new(enriched);
-    // Önbellekte hâlâ aynı gönderi duruyorsa tamamlanmış hâliyle değiştirilir: sonraki paylaşım
-    // kartı ilk seferde eksiksiz gönderir. Eksik (önbelleğe alınmamış) sonuç önbelleğe girmez.
+    // If the cache still holds the same post, replace it with the completed one, so the next share
+    // is complete right away. An incomplete (uncached) result does not enter the cache.
     if cache::get(&job.cache_key).is_some_and(|cached| std::sync::Arc::ptr_eq(&cached, &job.source))
     {
         cache::put(job.cache_key.clone(), enriched.clone());
@@ -1470,7 +1468,7 @@ async fn enrich_and_cache(job: &Enrichment) -> Option<std::sync::Arc<BuiltinPost
     changed.then_some(enriched)
 }
 
-/// Kartı verilen gönderiyle yeniden çizip yerinde düzenler. Başarısızlık kartı bozmaz.
+/// Redraws the card with the given post and edits it in place. A failure leaves the card intact.
 async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), raw::DiscordError> {
     let post = render::apply_visibility(
         enriched,
@@ -1482,8 +1480,7 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), r
         SentVia::Webhook => None,
         _ => Some(job.msg.author.id),
     };
-    // Zenginleşen kart harici bağlantı önizlemesi (görseli dahil) getirebilir; düzenleme bunu
-    // yeni karta yansıtır.
+    // An enriched card may bring an external link preview (with its image); the edit reflects it.
     let resolved =
         if post.link_preview != job.source.link_preview && job.resolved.attached_video.is_none() {
             render::direct_media(&render::plan_media(&post, &job.options))
@@ -1502,7 +1499,7 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), r
         None,
         sender,
     );
-    // Düzenleme kimseyi yeniden etiketlemez; yine de ping olasılığı tamamen kapatılır.
+    // An edit mentions nobody again; the possibility of a ping is still ruled out completely.
     payload["allowed_mentions"] = serde_json::json!({ "parse": [] });
     let _card = coordination::lock(format!("refresh:{}", job.message_id)).await;
     if REFRESHED.contains_key(&job.message_id) {
@@ -1510,14 +1507,16 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), r
     }
     let edited = edit_sent_card(job, &payload, &resolved.attachments).await;
     match &edited {
-        Ok(()) => debug!(message = %job.message_id, "Kart ek veriyle güncellendi"),
-        Err(err) => debug!(message = %job.message_id, "Kart ek veriyle güncellenemedi: {err}"),
+        Ok(()) => debug!(message = %job.message_id, "Card updated with extra data"),
+        Err(err) => {
+            debug!(message = %job.message_id, "Card could not be updated with extra data: {err}");
+        }
     }
     edited
 }
 
-/// Zenginleştirme kartta görünen bir şeyi değiştirdi mi? Değiştirmediyse kart düzenlenmez (mesajda
-/// boş yere "(düzenlendi)" izi kalmasın). Yalnızca `enrich`'in doldurduğu alanlar karşılaştırılır.
+/// Did enrichment change anything visible? If not, the card is not edited, which avoids a pointless
+/// "(edited)" mark. Only the fields filled by `enrich` are compared.
 fn card_changed(before: &BuiltinPost, after: &BuiltinPost) -> bool {
     after.reply_to != before.reply_to
         || after.thread_position != before.thread_position
@@ -1529,13 +1528,14 @@ fn card_changed(before: &BuiltinPost, after: &BuiltinPost) -> bool {
         || after.community_note != before.community_note
 }
 
-/// Gönderilmiş kartı geldiği yoldan yerinde düzenler.
+/// Edits a sent card in place, the way it was sent.
 async fn edit_sent_card(
     job: &Enrichment,
     payload: &serde_json::Value,
     files: &[serenity::all::CreateAttachment],
 ) -> Result<(), raw::DiscordError> {
-    // Dosyalı düzenleme kendi sırasında yürür: büyük yükleme kanalın sonraki kartlarını bekletmesin.
+    // Edits with files run in their own queue: a large upload must not hold up the channel's next
+    // cards.
     let route = |shared: String| {
         if files.is_empty() {
             shared
@@ -1580,7 +1580,7 @@ async fn edit_sent_card(
     }
 }
 
-/// Bot adına gönderilmiş kanal mesajının düzenleme adresi.
+/// Edit address of a channel message sent as the bot.
 fn channel_message_url(channel_id: ChannelId, message_id: MessageId) -> String {
     format!(
         "{}/channels/{}/messages/{}",
@@ -1590,7 +1590,7 @@ fn channel_message_url(channel_id: ChannelId, message_id: MessageId) -> String {
     )
 }
 
-/// Webhook mesajının düzenleme adresi (alt başlıkta `thread_id` ile).
+/// Edit address of a webhook message (with `thread_id` in a thread).
 fn webhook_message_url(
     hook: &NamedWebhook,
     message_id: MessageId,
@@ -1609,15 +1609,16 @@ fn webhook_message_url(
     url
 }
 
-/// Apps → Yenile'de ek verinin beklendiği en uzun süre.
+/// Maximum wait for the extra data in Apps → Yenile.
 const REFRESH_ENRICH_BUDGET: Duration = Duration::from_secs(12);
 
-/// Var olan bir kartı güncel veriyle **yerinde** yeniden üretir (Apps → Yenile).
+/// Regenerates an existing card **in place** with current data (Apps → Yenile).
 ///
-/// Mesaj kimliği değişmez: gönderen (taklit adı/avatarı ya da `Gönderen:` etiketi) ve
-/// silme yetkisi kaydı olduğu gibi kalır. Önbellek atlanır ki veri tazelensin.
-/// Taklit kartının webhook'u artık yoksa kart aynı kimlikle yeniden gönderilir ve eskisi silinir
-/// (dönüşteki `bool`). `card` mesajın ham JSON'udur; hata metni yalnızca bot sahibine gösterilir.
+/// The message id stays, and so do the sender (impersonated name/avatar or the `Gönderen:` mention)
+/// and the delete permission record. The cache is skipped to get fresh data. If the webhook of an
+/// impersonated card is gone, the card is sent again under the same identity and the old one is
+/// deleted (the returned `bool`). `card` is the raw message JSON; the error text is shown only to
+/// the bot owner.
 pub async fn regenerate(
     ctx: &Context,
     client: &reqwest::Client,
@@ -1638,8 +1639,9 @@ pub async fn regenerate(
     let webhook_id = id_of(card.get("webhook_id")).map(WebhookId::new);
     let author_id = id_of(card.get("author").and_then(|author| author.get("id")));
 
-    // Aynı kartın iki yenilemesi sırayla yürür: ikisi birden yeniden gönderirse iki kart kalırdı.
-    // Sonraki tıklama, kart yeni mesaja taşındıysa aşağıdaki kayıt denetiminde durur.
+    // Two refreshes of the same card run one after the other: if both sent it again, two cards
+    // would remain. If the card moved to a new message, the later click stops at the record check
+    // below.
     let _card = coordination::lock(format!("refresh:{message_id}")).await;
     let bot_id = ctx.cache.current_user().id;
     if !is_native_message(message_id).await
@@ -1662,8 +1664,9 @@ pub async fn regenerate(
         resolve_channel_nsfw(ctx, &msg)
     );
     let post = post.map_err(|err| format!("Gönderi verisi alınamadı: {err}"))?;
-    // Yenileme beklenerek yapılır: ek veri (iplik konumu, yanıtlanan gönderi, eksik çeviri) doğrudan karta girer.
-    // Süre sınırlıdır: Steam fiyat geçmişi 80 sn sürebilir ve komut yuvasını tutardı.
+    // A refresh waits: extra data (thread position, replied-to post, missing translation) goes
+    // straight into the card. The wait is limited because Steam price history can take 80 s and
+    // would hold the command slot.
     let post =
         match tokio::time::timeout(REFRESH_ENRICH_BUDGET, enrich(client, &post, engine)).await {
             Ok(Some(enriched)) => std::sync::Arc::new(enriched),
@@ -1689,7 +1692,8 @@ pub async fn regenerate(
     }
     wait_avatar(avatar, std::time::Instant::now()).await;
 
-    // Taklit kartında ad/avatar mesajda kalır (düzenlemeyle değişmez); bot kartında etiket yeniden yazılır.
+    // An impersonated card keeps its name/avatar (an edit does not change them); a bot card gets
+    // its mention rewritten.
     let sender = match webhook_id {
         Some(_) => None,
         None => original_author(message_id).await,
@@ -1703,7 +1707,7 @@ pub async fn regenerate(
         sender,
         user_comment: parsed.user_comment.as_deref(),
         impersonation: None,
-        // Düzenleme kimseyi yeniden etiketlemez; yine de ping olasılığı tamamen kapatılır.
+        // An edit mentions nobody again; the possibility of a ping is still ruled out completely.
         allowed_mentions: Some(serde_json::json!({ "parse": [] })),
     });
 
@@ -1725,7 +1729,8 @@ pub async fn regenerate(
                 )
                 .await
             }
-            // Kartı gönderen webhook silinmiş ya da yenilenmiş: o mesajı artık kimse düzenleyemez.
+            // The webhook that sent the card was deleted or replaced: nobody can edit that message
+            // anymore.
             None => Err(raw::DiscordError::Rejected(404)),
         };
         match edited {
@@ -1751,12 +1756,12 @@ pub async fn regenerate(
         .map_err(|err| format!("Kart düzenlenemedi: {err}"))?;
         false
     };
-    info!(message = %message_id, resent, "Kart yeniden üretildi: {}", parsed.original_url);
+    info!(message = %message_id, resent, "Card regenerated: {}", parsed.original_url);
     REFRESHED.insert(message_id, ());
     Ok((parsed.platform, resent))
 }
 
-/// Yenileme karttaki video dosyasını kaldırıp yerine geçici adres mi koyardı?
+/// Would the refresh replace the card's video file with a temporary address?
 fn loses_video(
     card: &serde_json::Value,
     plan: &render::MediaPlan,
@@ -1768,8 +1773,8 @@ fn loses_video(
     has_file && plan.video.is_some() && resolved.attached_video.is_none()
 }
 
-/// Eski webhook kartının görünen adını ve avatarını yeni gönderime taşır. Webhook mesajında
-/// `author` taklit edilen kimliktir; avatar CDN'de webhook kimliği altında durur.
+/// Carries the display name and avatar of an old webhook card over to the new message. In a webhook
+/// message `author` is the impersonated identity; the avatar is on the CDN under the webhook id.
 fn impersonate_like(
     payload: &mut serde_json::Value,
     card: &serde_json::Value,
@@ -1787,8 +1792,9 @@ fn impersonate_like(
     }
 }
 
-/// Düzenlenemeyen webhook kartını kanalın güncel webhook'uyla aynı kimlikte yeniden gönderir:
-/// kayıt (paylaşan, kaynak) yeni mesaja taşınır ve eski kart silinir.
+/// Sends a webhook card that cannot be edited again under the same identity, through the channel's
+/// current webhook: the record (sharer, source) moves to the new message and the old card is
+/// deleted.
 async fn resend_card(
     ctx: &Context,
     client: &reqwest::Client,
@@ -1822,11 +1828,10 @@ async fn resend_card(
         .map_err(|err| format!("Yeni kart gönderildi ama eskisi silinemedi: {err}"))
 }
 
-/// V2 kartı için `allowed_mentions` gövdesi.
+/// `allowed_mentions` body for a V2 card.
 ///
-/// Kart bot adına gönderildiğinde (`tag_sender`) paylaşanın etiketi kartın üstünde `<@id>`
-/// olarak durur; **ping atmaması** için izinli kullanıcı listesinden çıkarılır (Discord
-/// böylece etiketi düz `@kullanıcı` metni olarak gösterir).
+/// On a card sent as the bot (`tag_sender`) the sharer's `<@id>` is left out of the allowed users,
+/// so it renders as plain `@user` text and does **not ping**.
 fn card_allowed_mentions(msg: &Message, tag_sender: bool) -> Option<serde_json::Value> {
     let mut value = serde_json::to_value(build_selective_allowed_mentions(msg)).ok()?;
     if !tag_sender {
@@ -1853,7 +1858,7 @@ fn record_sent(
 ) {
     crate::telemetry::record(platform_key(parsed.platform), true, total);
     info!(
-        "Mesaj Components V2 kart olarak dönüştürüldü ({:?}, taklit: {}, veri {} ms, medya {} ms, gönderim {} ms, toplam {} ms{}): {}",
+        "Message converted to a Components V2 card ({:?}, impersonated: {}, data {} ms, media {} ms, send {} ms, total {} ms{}): {}",
         parsed.platform,
         impersonated,
         fetched.as_millis(),
@@ -1861,7 +1866,7 @@ fn record_sent(
         total.checked_sub(media_done).unwrap().as_millis(),
         total.as_millis(),
         if total > LATENCY_TARGET {
-            " — hedef 1 sn aşıldı"
+            " — missed the 1 s target"
         } else {
             ""
         },
@@ -1878,10 +1883,10 @@ struct CardContent<'a> {
     emojis: &'a EmojiSettings,
 }
 
-/// V2 kart gövdesini üretir (yanıt bağlantısı dahil).
+/// Builds the V2 card body (including the reply reference).
 ///
-/// `sender` verilirse kartın üstünde paylaşanın etiketi durur ve [`card_allowed_mentions`]
-/// sayesinde ping atmaz; `impersonation` verilirse mesaj kullanıcının adıyla gider (taklit).
+/// With `sender` the card carries the sharer's mention, which does not ping thanks to
+/// [`card_allowed_mentions`]; with `impersonation` the message is sent under the user's name.
 fn v2_payload(
     card: &CardContent<'_>,
     impersonation: Option<&Impersonation>,
@@ -1907,7 +1912,7 @@ fn v2_payload(
         allowed_mentions: card_allowed_mentions(msg, sender.is_some()),
     });
 
-    // Yanıt bağlantısı: kullanıcı bir mesaja yanıt verdiyse bot da aynı mesaja yanıt verir.
+    // Reply reference: if the user replied to a message, the bot replies to the same one.
     if let Some(reference) = reply_reference(msg) {
         payload["message_reference"] = reference;
     }
@@ -1915,8 +1920,8 @@ fn v2_payload(
     payload
 }
 
-/// Components V2 kartını gönderir. Taklit istenmişse önce webhook denenir, olmazsa
-/// mesaj bot adına gönderilir (kart yine tek parça kalır).
+/// Sends the Components V2 card. If impersonation is requested the webhook is tried first, then the
+/// message is sent as the bot (the card stays in one piece either way).
 async fn send_components_v2(
     ctx: &Context,
     client: &reqwest::Client,
@@ -1928,8 +1933,8 @@ async fn send_components_v2(
     let msg = card.msg;
     let resolved = card.resolved;
     let _send = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::Send);
-    // DM/grup DM: bot kanal üyesi olmadığı için kart yalnızca etkileşim yanıtı olarak
-    // düzenlenebilir; taklit/webhook yolu kullanılmaz.
+    // DM/group DM: the bot is not a channel member, so the card can only be delivered by editing
+    // the interaction response; the webhook path is not used.
     if let Some(delivery) = delivery.filter(|delivery| !delivery.fallback_only) {
         let payload = v2_payload(card, None, Some(msg.author.id));
         let message_id = raw::edit_interaction_response(
@@ -1946,8 +1951,8 @@ async fn send_components_v2(
     if let Some(identity) = webhook.identity
         && !matches!(webhook.warmup, Some(WebhookResolution::Unavailable))
     {
-        // Webhook mesajları Discord'da yanıt olamaz (dokümante edilmemiş alan yok sayılır):
-        // bu yüzden webhook denenir; başarısız olursa mesaj bot adına (yanıtla) gönderilir.
+        // Webhook messages cannot be replies in Discord (an undocumented field is ignored). The
+        // webhook is tried first; if it fails the message is sent as the bot (with the reply).
         let payload = v2_payload(card, Some(identity), None);
         match send_via_webhook(
             ctx,
@@ -1962,15 +1967,15 @@ async fn send_components_v2(
         {
             Ok(message_id) => return Ok((message_id, SentVia::Webhook)),
             Err(err) if err.safe_fallback() => warn!(
-                "Components V2 taklit gönderimi başarısız ({}): {}",
+                "Components V2 impersonated send failed ({}): {}",
                 msg.id, err
             ),
             Err(err) => return Err(err),
         }
     }
 
-    // Kart bot adına gider (taklit kapalı ya da webhook yok): paylaşanın etiketi kartın üstüne
-    // konur, böylece linki kimin attığı görünür.
+    // The card is sent as the bot (impersonation off or no webhook): the sharer's mention goes on
+    // the card to show who posted the link.
     let payload = v2_payload(card, None, Some(msg.author.id));
     let sent = raw::send_channel_message(
         client,
@@ -1982,11 +1987,11 @@ async fn send_components_v2(
     .await;
     match (sent, delivery) {
         (Ok(message_id), _) => Ok((message_id, SentVia::Channel)),
-        // Bot kanalı göremiyor (önbellekteki bayat alt başlık üyeliği vb.): kart etkileşim
-        // yanıtı olarak teslim edilir.
+        // The bot cannot see the channel (stale thread membership in the cache etc.): deliver the
+        // card as the interaction response.
         (Err(raw::DiscordError::Rejected(403)), Some(delivery)) => {
             warn!(
-                "Kanal kartı reddetti (403), etkileşim yanıtına geçiliyor: {}",
+                "Channel rejected the card (403), falling back to the interaction response: {}",
                 msg.channel_id
             );
             let message_id = raw::edit_interaction_response(
@@ -2002,7 +2007,8 @@ async fn send_components_v2(
         (Err(err), _) => Err(err),
     }
 }
-/// `DELETE_ORIGINAL` bot genelinde üst anahtardır; sunucu/kanal ayarı yalnızca silmeyi kapatabilir.
+/// `DELETE_ORIGINAL` is the bot-wide master switch; the server/channel setting can only turn
+/// deletion off.
 fn should_delete_original(config: &Config, engine: &EngineSettings, msg: &Message) -> bool {
     config.delete_original
         && engine.delete_original
@@ -2010,7 +2016,7 @@ fn should_delete_original(config: &Config, engine: &EngineSettings, msg: &Messag
         && !carries_files(msg)
 }
 
-/// Kullanıcının notu kartta eksiksiz duruyor mu? Durmuyorsa özgün mesaj silinmez.
+/// Is the user's note complete on the card? If not, the original message is not deleted.
 fn note_fits(parsed: &ParsedPost) -> bool {
     parsed
         .user_comment
@@ -2018,7 +2024,8 @@ fn note_fits(parsed: &ParsedPost) -> bool {
         .is_none_or(|note| note.trim().chars().count() <= v2::NOTE_SAFE_LIMIT)
 }
 
-/// Mesajda kartın taşımadığı dosya (ek, çıkartma) var mı? Varsa silmek onları geri dönüşsüz yok eder.
+/// Does the message have a file (attachment, sticker) the card does not carry? Deleting would
+/// destroy it.
 fn carries_files(msg: &Message) -> bool {
     !msg.attachments.is_empty() || !msg.sticker_items.is_empty()
 }
@@ -2029,9 +2036,10 @@ fn unchanged_source(original: &Message, current: &Message) -> bool {
         && !carries_files(current)
 }
 
-/// Apps → Sil izni ve "AI tetiklenmesin" kuralı mesaj metninden bağımsız çalışır.
+/// The Apps → Sil permission and the "do not trigger the AI" rule work independently of the message
+/// text.
 ///
-/// Silme tamamlanana kadar iş kaydı tutulur.
+/// The job record is held until the deletion completes.
 async fn finish(
     ctx: &Context,
     msg: &Message,
@@ -2043,7 +2051,8 @@ async fn finish(
     let source_url = parsed.original_url.as_str();
     let delete_original = should_delete_original(config, engine, msg) && note_fits(parsed);
     if delete_original {
-        // Kaynak bilerek silinecek: eşleme tutulsaydı silme olayı kartı da götürürdü.
+        // The source is deleted on purpose: if the mapping were kept, the delete event would take
+        // the card with it.
         remember_author(
             message_id,
             msg.channel_id,
@@ -2099,7 +2108,8 @@ mod message_tests {
         assert!(!note_fits(&parsed));
     }
 
-    /// Yetişen avatar beklemeyi erken bitirir; yetişmeyen sınırda bırakılır ama yüklemesi sürer.
+    /// An avatar that is ready in time ends the wait early; a late one is left at the limit but
+    /// keeps uploading.
     #[tokio::test(start_paused = true)]
     async fn avatar_wait_ends_at_the_upload_or_the_deadline() {
         let upload = |ms| tokio::spawn(tokio::time::sleep(Duration::from_millis(ms)));
@@ -2114,7 +2124,7 @@ mod message_tests {
             let _ = done_tx.send(());
         });
         wait_avatar(Some(slow), started).await;
-        // Sınır gerçek saatteki `started`'a bağlı; testin kendi çalışma süresi kadar kayabilir.
+        // The limit is tied to the wall-clock `started`; it may drift by the test's own run time.
         let waited = at.elapsed();
         assert!(
             waited >= AVATAR_DEADLINE && waited < AVATAR_DEADLINE + Duration::from_millis(100),
@@ -2122,7 +2132,7 @@ mod message_tests {
         );
         done_rx
             .await
-            .expect("bırakılan yükleme arka planda bitmeli");
+            .expect("the abandoned upload must finish in the background");
     }
 
     #[test]
@@ -2141,7 +2151,7 @@ mod message_tests {
         assert!(loses_video(&with_file, &video, &link));
         assert!(!loses_video(&with_file, &video, &file));
         assert!(!loses_video(&without, &video, &link));
-        // Ek video değilse yenileme engellenmez.
+        // An attachment that is not a video does not block the refresh.
         assert!(!loses_video(
             &with_file,
             &render::MediaPlan::default(),
@@ -2193,14 +2203,14 @@ mod message_tests {
         ] {
             msg.member = Some(
                 serde_json::from_value(serde_json::json!({
-                    "nick": "Sunucu adı",
+                    "nick": "Server name",
                     "roles": [],
                     "avatar": hash
                 }))
                 .unwrap(),
             );
             let identity = Impersonation::from_message(&msg);
-            assert_eq!(identity.username, "Sunucu adı");
+            assert_eq!(identity.username, "Server name");
             assert_eq!(
                 identity.avatar_url,
                 Some(format!(
@@ -2243,7 +2253,7 @@ mod message_tests {
             Author::new("A", "a"),
         );
         let mut after = post.clone();
-        // Yalnızca işaret kapandı (ör. iplik tek gönderi): kart düzenlenmez.
+        // Only the marker was cleared (e.g. a thread of one post): the card is not edited.
         after.thread_lookup = true;
         assert!(!card_changed(&post, &after));
 
@@ -2261,14 +2271,14 @@ mod message_tests {
             before.reply_to = Some(Box::new(parent.clone()));
             before
         };
-        parent.text = "üst gönderinin metni".into();
+        parent.text = "text of the parent post".into();
         after.reply_to = Some(Box::new(parent));
         assert!(card_changed(&before, &after));
         assert!(!card_changed(&before, &before));
 
-        // Geç gelen çeviri kartı güncelleme nedeni sayılır.
+        // A late translation counts as a reason to update the card.
         let mut translated = post.clone();
-        translated.text = "çevrilmiş metin".into();
+        translated.text = "translated text".into();
         translated.translation = Some(Translation {
             source: Some("ja".into()),
         });
@@ -2280,20 +2290,21 @@ mod message_tests {
         let button = serde_json::json!([{"type": 1, "components": [
             {"type": 2, "style": 5, "label": "Amazon'da aç", "url": "https://www.amazon.com.tr/dp/B0HHDWB1JY"}
         ]}]);
-        // Uzun not ilk embed'de, gizli kart son embed'de; kayıtlı link yok: buton adresi kullanılır.
+        // Long note in the first embed, hidden card in the last one, no recorded link: the button
+        // address is used.
         let long = "n".repeat(2500);
         let hidden = serde_json::json!({
             "content": "",
             "embeds": [{"description": long}, {"description": "||**Koltuk**\n3.599,00 TL||"}],
             "components": button,
         });
-        let parsed = card_source(&hidden, None).expect("kart çözülmeli");
+        let parsed = card_source(&hidden, None).expect("the card must be parsed");
         assert_eq!(parsed.platform, Platform::Amazon);
         assert!(parsed.original_url.contains("B0HHDWB1JY"));
         assert!(parsed.is_spoiler);
         assert_eq!(parsed.user_comment.as_deref(), Some(long.as_str()));
 
-        // Kısa not mesaj metninde; açık kart.
+        // Short note in the message text; open card.
         let open = serde_json::json!({
             "content": "bak buna",
             "embeds": [{"title": "Koltuk", "description": "# 3.599,00 TL"}],
@@ -2303,7 +2314,7 @@ mod message_tests {
         assert_eq!(
             parsed.platform,
             Platform::Trendyol,
-            "kayıtlı link önce gelir"
+            "the recorded link comes first"
         );
         assert!(!parsed.is_spoiler);
         assert_eq!(parsed.user_comment.as_deref(), Some("bak buna"));
@@ -2312,52 +2323,52 @@ mod message_tests {
     #[test]
     fn card_source_recovers_link_comment_and_spoiler() {
         let card = serde_json::json!({"components": [
-            {"type": 10, "content": "şuna bak"},
+            {"type": 10, "content": "look at this"},
             {"type": 17, "components": [
-                {"type": 10, "content": "||gizli metin||"},
+                {"type": 10, "content": "||hidden text||"},
                 {"type": 12, "items": [{"media": {"url": "https://a/b.png"}, "spoiler": true}]},
                 {"type": 10, "content": "-# X • [Link](https://x.com/u/status/123) • Gönderen: <@5>"}
             ]}
         ]});
-        let parsed = card_source(&card, None).expect("kart çözülmeli");
+        let parsed = card_source(&card, None).expect("the card must be parsed");
         assert_eq!(parsed.platform, Platform::Twitter);
         assert!(parsed.original_url.contains("/status/123"));
-        assert_eq!(parsed.user_comment.as_deref(), Some("şuna bak"));
+        assert_eq!(parsed.user_comment.as_deref(), Some("look at this"));
         assert!(parsed.is_spoiler);
 
         let plain = serde_json::json!({"components": [{"type": 17, "components": [
             {"type": 10, "content": "metin"},
             {"type": 10, "content": "-# X • [Link](https://x.com/u/status/123)"}
         ]}]});
-        let parsed = card_source(&plain, None).expect("kart çözülmeli");
+        let parsed = card_source(&plain, None).expect("the card must be parsed");
         assert_eq!(parsed.user_comment, None);
         assert!(!parsed.is_spoiler);
     }
 
-    /// Özel kartlarda `[Link](...)` yok: bağlantı kayıttan gelir. Miniflux başlığı makalenin
-    /// kendisine (burada bir Reddit gönderisi) gider; kart yine Miniflux kartı olarak yenilenir.
+    /// Custom cards have no `[Link](...)`: the link comes from the record. A Miniflux title points
+    /// at the article itself (here a Reddit post); the card is still refreshed as a Miniflux card.
     #[test]
     fn card_source_prefers_the_stored_link_for_custom_cards() {
         let share = format!("https://miniflux.example.com/share/{}", "a".repeat(40));
         let card = serde_json::json!({"components": [{"type": 17, "components": [
-            {"type": 10, "content": "### [Başlık](https://www.reddit.com/r/rust/comments/abc/x/)\n-# Akış"},
+            {"type": 10, "content": "### [Title](https://www.reddit.com/r/rust/comments/abc/x/)\n-# Feed"},
             {"type": 1, "components": [{"type": 2, "style": 5, "label": "Makaleyi aç", "url": share}]}
         ]}]});
         assert!(
             card_source(&card, None).is_none(),
-            "özel kartta [Link] satırı yok"
+            "a custom card has no [Link] line"
         );
-        let parsed = card_source(&card, Some(&share)).expect("kayıtlı bağlantı kullanılmalı");
+        let parsed = card_source(&card, Some(&share)).expect("the recorded link must be used");
         assert_eq!(parsed.platform, Platform::Miniflux);
 
         let spotify = serde_json::json!({"components": [{"type": 17, "components": [
-            {"type": 10, "content": "### [Şarkı](https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC)"}
+            {"type": 10, "content": "### [Song](https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC)"}
         ]}]});
         let parsed = card_source(
             &spotify,
             Some("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"),
         )
-        .expect("kayıtlı bağlantı kullanılmalı");
+        .expect("the recorded link must be used");
         assert_eq!(parsed.platform, Platform::Spotify);
     }
 
@@ -2366,11 +2377,12 @@ mod message_tests {
         let original = Message::default();
         let mut current = original.clone();
         assert!(unchanged_source(&original, &current));
-        current.content.push_str("yeni açıklama");
+        current.content.push_str("new description");
         assert!(!unchanged_source(&original, &current));
     }
 
-    /// DELETE_ORIGINAL açıkken bile dosyalı mesaj silinmemeli: kart dosyayı taşımaz.
+    /// A message with a file must not be deleted even with DELETE_ORIGINAL on: the card does not
+    /// carry the file.
     #[test]
     fn messages_with_files_are_never_deleted() {
         let mut msg = Message::default();
@@ -2392,8 +2404,8 @@ mod message_tests {
         assert!(carries_files(&msg));
     }
 
-    /// Webhook beklemesi 1 saniyelik hedefi **kendi içinde** tutmalı: veri fazı hedefin
-    /// içinde bittiyse webhook beklemesi + Discord POST payı kalan bütçeyi aşamaz.
+    /// The webhook wait must keep the 1 second target **by itself**: if the data phase ended within
+    /// the target, webhook wait + the Discord POST budget cannot exceed the remaining budget.
     #[test]
     fn latency_budgets_fit_inside_the_one_second_target() {
         assert!(SEND_RESERVE < LATENCY_TARGET);
@@ -2404,14 +2416,14 @@ mod message_tests {
                 let full = data + webhook_wait(data) + SEND_RESERVE;
                 assert!(
                     full <= LATENCY_TARGET,
-                    "veri {ms} ms + webhook + gönderim hedefi aşıyor: {} ms",
+                    "data {ms} ms + webhook + send exceeds the target: {} ms",
                     full.as_millis()
                 );
             }
         }
     }
 
-    /// Webhook beklemesi kalan bütçeye göre kısalır; geç kalan veri fazı hiç beklemez.
+    /// The webhook wait shrinks with the remaining budget; a late data phase does not wait at all.
     #[test]
     fn webhook_wait_shrinks_with_the_remaining_budget() {
         let data = Duration::from_millis(650);
@@ -2419,7 +2431,7 @@ mod message_tests {
         assert!(webhook_wait(data) <= WEBHOOK_WARMUP_WAIT);
         assert!(
             webhook_wait(data) < webhook_wait(data / 2),
-            "veri fazı uzadıkça bekleme kısalmalı"
+            "the wait must shrink as the data phase grows"
         );
         assert_eq!(webhook_wait(LATENCY_TARGET), Duration::ZERO);
         assert_eq!(webhook_wait(LATENCY_TARGET * 2), Duration::ZERO);
@@ -2448,7 +2460,7 @@ mod message_tests {
         minimal.show_metrics = true;
         assert_ne!(minimal_key, post_cache_key(&parsed, &minimal));
 
-        // Elle seçilen yedek kaynak (vx) ana kaynağın önbelleğini paylaşmaz.
+        // A manually chosen fallback source (vx) does not share the main source's cache.
         let alternative = EngineSettings {
             x_alternative_source: true,
             ..EngineSettings::default()
@@ -2459,7 +2471,8 @@ mod message_tests {
         );
     }
 
-    /// Bot çıktısı kayıt olmadan, yalnızca yapısından tanınır; AI yanıtı ve yabancı webhook tanınmaz.
+    /// Bot output is recognized by structure alone, without a record; an AI reply or foreign
+    /// webhook is not.
     #[tokio::test]
     async fn bot_output_is_recognised_without_any_registry_entry() {
         let bot_id = UserId::new(1);
@@ -2467,46 +2480,45 @@ mod message_tests {
         let webhook_id = WebhookId::new(77);
 
         let card = components_v2_message_fixture(MessageId::new(9_001), bot_id, "", None);
-        assert!(
-            !is_native_message(card.id).await,
-            "bu kimlik için kayıt yok"
-        );
-        assert!(is_bot_output(&card, bot_id).await, "Components V2 kartı");
+        assert!(!is_native_message(card.id).await, "no record for this id");
+        assert!(is_bot_output(&card, bot_id).await, "Components V2 card");
 
-        // Letterboxd takip akışının klasik embed'i: içerik boş, kayıt yok.
+        // Classic embed of the Letterboxd follow feed: empty content, no record.
         let mut feed = message_fixture(MessageId::new(9_007), bot_id, "", None);
         feed.embeds = vec![serenity::all::Embed::default()];
         assert!(is_bot_output(&feed, bot_id).await, "bot embed'i");
 
-        // Eğlence komutu gibi metinli etkileşim yanıtı.
+        // An interaction response with text, such as a fun command.
         let mut command = message_fixture(MessageId::new(9_008), bot_id, "🎱 Evet.", None);
         command.interaction_metadata = Some(serde_json::from_value(serde_json::json!({
             "id": "1", "type": 2, "user": {"id": "2", "username": "u", "discriminator": "0", "avatar": null},
             "authorizing_integration_owners": {}
-        })).expect("etkileşim künyesi"));
-        assert!(is_bot_output(&command, bot_id).await, "komut yanıtı");
+        })).expect("interaction metadata"));
+        assert!(is_bot_output(&command, bot_id).await, "command response");
 
-        // Kayıtsız webhook mesajı (başka entegrasyon) çıktı sayılmaz; kayıtlı taklit kartı sayılır.
+        // An unregistered webhook message (another integration) is not output; a recorded
+        // impersonated card is.
         let foreign =
             components_v2_message_fixture(MessageId::new(9_002), user_id, "", Some(webhook_id));
         assert!(!is_bot_output(&foreign, bot_id).await);
         let recorded_id = MessageId::new(9_004);
-        let recorded = message_fixture(recorded_id, user_id, "eski biçim", Some(webhook_id));
+        let recorded = message_fixture(recorded_id, user_id, "old format", Some(webhook_id));
         assert!(!is_bot_output(&recorded, bot_id).await);
         remember_author(recorded_id, ChannelId::new(5), user_id, String::new()).await;
         assert!(is_bot_output(&recorded, bot_id).await);
 
-        // Botun düz metin AI yanıtı ve kullanıcı mesajı çıktı değildir (AI tetiklenebilmeli).
-        let ai_reply = message_fixture(MessageId::new(9_005), bot_id, "Evet, haklısın.", None);
+        // The bot's plain-text AI reply and a user message are not output (they must be able to
+        // trigger the AI).
+        let ai_reply = message_fixture(MessageId::new(9_005), bot_id, "Yes, you are right.", None);
         assert!(!is_bot_output(&ai_reply, bot_id).await);
         let user_message = message_fixture(MessageId::new(9_006), user_id, "", None);
         assert!(!is_bot_output(&user_message, bot_id).await);
     }
 
-    /// Alt başlıklarda (thread) ve forum gönderilerinde taklit webhook'u **üst kanalda**
-    /// tutulur; mesaj `thread_id` ile alt başlığa gönderilir. Discord alt başlıklarda webhook
-    /// oluşturmayı desteklemediği için (forum gönderileri de birer alt başlıktır) hedefin üst
-    /// kanal olması gerekir; aksi hâlde taklit gönderimi reddedilip kart bot adına gidiyordu.
+    /// In threads and forum posts the impersonation webhook lives in the **parent channel** and the
+    /// message is sent with `thread_id`. Discord does not support creating webhooks in threads
+    /// (forum posts are threads too), so the target must be the parent; otherwise the impersonated
+    /// send is rejected.
     #[test]
     fn webhook_target_moves_threads_to_the_parent_channel() {
         let parent = ChannelId::new(100);
@@ -2523,11 +2535,11 @@ mod message_tests {
                     channel_id: parent,
                     thread_id: Some(thread)
                 },
-                "alt başlıkta webhook üst kanalda olmalı ({kind:?})"
+                "in a thread the webhook must be in the parent channel ({kind:?})"
             );
         }
 
-        // Forum gönderileri `PublicThread` olarak gelir: webhook forum kanalında, mesaj gönderide.
+        // Forum posts arrive as `PublicThread`: webhook in the forum channel, message in the post.
         let forum = ChannelId::new(300);
         assert_eq!(
             WebhookTarget::new(thread, ChannelType::PublicThread, Some(forum)),
@@ -2537,7 +2549,7 @@ mod message_tests {
             }
         );
 
-        // Normal kanallar (metin, duyuru, kategori, forum, ses): hedef kanalın kendisi.
+        // Normal channels (text, announcement, category, forum, voice): the target channel itself.
         for kind in [
             ChannelType::Text,
             ChannelType::News,
@@ -2551,11 +2563,11 @@ mod message_tests {
                     channel_id: parent,
                     thread_id: None
                 },
-                "normal kanalda hedef kanalın kendisi olmalı ({kind:?})"
+                "a normal channel must be its own target ({kind:?})"
             );
         }
 
-        // Üst kanalı bilinmeyen alt başlıkta eski davranış korunur (kanalın kendisi denenir).
+        // A thread with an unknown parent falls back to the channel itself.
         assert_eq!(
             WebhookTarget::new(thread, ChannelType::PublicThread, None),
             WebhookTarget {
@@ -2565,7 +2577,7 @@ mod message_tests {
         );
     }
 
-    /// Discord gateway gövdesini taklit eden test mesajı.
+    /// Test message imitating a Discord gateway body.
     fn message_fixture(
         id: MessageId,
         author_id: UserId,
@@ -2595,10 +2607,10 @@ mod message_tests {
             "pinned": false,
             "type": 0
         }))
-        .expect("mesaj çözümlenmeli")
+        .expect("the message must parse")
     }
 
-    /// Components V2 bayrağı taşıyan test mesajı.
+    /// Test message with the Components V2 flag.
     fn components_v2_message_fixture(
         id: MessageId,
         author_id: UserId,
@@ -2629,7 +2641,7 @@ mod message_tests {
     #[test]
     fn bot_cards_do_not_ping_the_sender() {
         let mut message = message_fixture(MessageId::new(1), UserId::new(42), "link", None);
-        // Discord kullanıcının kendini etiketlediği mesajlarda yazar `mentions` içinde gelir.
+        // When users mention themselves, Discord lists the author in `mentions`.
         message.mentions = vec![
             serde_json::from_value(serde_json::json!({
                 "id": "42",
@@ -2637,18 +2649,18 @@ mod message_tests {
                 "discriminator": "0001",
                 "avatar": null
             }))
-            .expect("kullanıcı çözümlenmeli"),
+            .expect("the user must parse"),
         ];
 
-        // Kart bot adına gidiyorsa etiket ping atmaz (yalnızca düz `@kullanıcı` görünür).
+        // If the card is sent as the bot, the mention does not ping (it shows as plain `@user`).
         let tagged = card_allowed_mentions(&message, true).unwrap();
         assert_eq!(
             tagged["users"],
             serde_json::json!([]),
-            "paylaşan pinglenmemeli"
+            "the sharer must not be pinged"
         );
 
-        // Taklit (webhook) akışında kartın üstünde etiket yok → liste değişmez.
+        // With impersonation (webhook) there is no mention on the card → the list stays unchanged.
         let plain = card_allowed_mentions(&message, false).unwrap();
         assert_eq!(plain["users"], serde_json::json!(["42"]));
     }
@@ -2667,7 +2679,7 @@ mod message_tests {
         assert_eq!(original_author(message_id).await, Some(UserId::new(42)));
         assert!(is_native_message(message_id).await);
 
-        // Kayıt silinince kart tanıma da düşer (Apps → Sil ile kart silindiğinde kullanılır).
+        // Deleting the record also stops card recognition (used when Apps → Sil deletes a card).
         forget_author(message_id).await;
         assert_eq!(original_author(message_id).await, None);
         assert!(!is_native_message(message_id).await);
@@ -2679,18 +2691,18 @@ mod message_tests {
 
         assert!(
             should_impersonate(&engine, false),
-            "yanıt değilse taklit kullanılır"
+            "impersonation is used when it is not a reply"
         );
         assert!(
             !should_impersonate(&engine, true),
-            "yanıt olarak atılan link bot adına gönderilir (webhook yanıt veremez)"
+            "a link posted as a reply is sent as the bot (a webhook cannot reply)"
         );
 
-        // Ayar kapatılırsa yanıtlarda da taklit kullanılır (yanıt bağlantısı kaybolur).
+        // With the setting off, replies are impersonated too (the reply reference is lost).
         engine.impersonate_skip_replies = false;
         assert!(should_impersonate(&engine, true));
 
-        // Taklit tamamen kapalıysa her durumda bot mesajı gider.
+        // With impersonation off entirely, the message is always sent as the bot.
         engine.impersonate_user = false;
         assert!(!should_impersonate(&engine, false));
         assert!(!should_impersonate(&engine, true));

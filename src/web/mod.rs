@@ -21,32 +21,30 @@ type RolesCache = Arc<tokio::sync::Mutex<Option<(std::time::Instant, Vec<Discord
 type ChannelsCache =
     Arc<tokio::sync::Mutex<Option<(std::time::Instant, Vec<DiscordGuildChannelsDto>)>>>;
 
-/// WebUI'ın kendini tanıtması için gereken bilgiler: sürüm, port ve `.env` kaynaklı
-/// yedek alan adları (WebUI'daki alan boş bırakıldığında geçerli olan değerler).
-///
-/// Panel bu bilgileri `/api/info`'dan alır: başlıkta sabit "PORT: 3000" yazmak yerine
-/// gerçek port/sürüm gösterilir, alan adı kutularının ipucu da gerçek `.env` değerini yazar.
+/// What the WebUI needs to describe itself: version, port and the fallback domains from `.env`
+/// (used when a WebUI field is empty). The panel reads this from `/api/info` instead of hard-coding
+/// port and version.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WebInfo {
-    /// Semver taban sürüm (ör. `0.2.0`) — **geriye dönük uyumlu** alan.
+    /// Semver base version (e.g. `0.2.0`), kept for backward compatibility.
     pub version: String,
-    /// `v` önekli tam sürüm (ör. `v0.2.0+5.g8fc2692`) — panel bunu gösterir.
+    /// Full version with a `v` prefix (e.g. `v0.2.0+5.g8fc2692`), shown by the panel.
     pub full_version: String,
-    /// `v` öneksiz tam sürüm (ör. `0.2.0+5.g8fc2692`) — araçlar karşılaştırabilsin.
+    /// Full version without the `v` prefix (e.g. `0.2.0+5.g8fc2692`), comparable by tools.
     pub display_version: String,
-    /// Tam etiket isabeti + temiz ağaç (yayın sürümü) mı?
+    /// Exact tag match + clean tree (a release)?
     pub is_release: bool,
-    /// Derleme sırasında çalışma ağacı kirli miydi?
+    /// Was the working tree dirty at build time?
     pub is_dirty: bool,
-    /// Kısaltılmış commit kimliği (`unknown` olabilir).
+    /// Short commit id (may be `unknown`).
     pub git_sha: String,
-    /// En yakın etiket (etiket yoksa `null`).
+    /// Nearest tag (`null` without one).
     pub git_tag: Option<String>,
-    /// Etiketten bu yana commit sayısı (etiket yoksa `null`).
+    /// Commits since the tag (`null` without one).
     pub commits_since_tag: Option<u32>,
-    /// Derleme zamanı (UTC, ISO-8601; `SOURCE_DATE_EPOCH` ile tekrarlanabilir).
+    /// Build time (UTC, ISO-8601; reproducible with `SOURCE_DATE_EPOCH`).
     pub build_date: String,
-    /// Derlenen hedef üçlü (ör. `aarch64-unknown-linux-gnu`).
+    /// Build target triple (e.g. `aarch64-unknown-linux-gnu`).
     pub target: String,
     pub port: u16,
 }
@@ -82,13 +80,13 @@ pub struct WebState {
     pub settings_path: Arc<std::path::PathBuf>,
     pub roles_cache: RolesCache,
     pub channels_cache: ChannelsCache,
-    /// Çözümlenmiş `.env` yapılandırması (MCP `convert_preview` ve durum özeti için).
+    /// Resolved `.env` configuration (for MCP `convert_preview` and the status summary).
     pub config: Arc<Config>,
-    /// Dönüştürme önizlemesinde kullanılan paylaşılan HTTP istemcisi.
+    /// Shared HTTP client used for conversion previews.
     pub client: reqwest::Client,
-    /// MCP Bearer kimlik doğrulaması; `MCP_TOKEN` yoksa endpoint kapalıdır.
+    /// MCP Bearer authentication; without `MCP_TOKEN` the endpoint is closed.
     pub mcp: Option<Arc<crate::mcp::Auth>>,
-    /// Süreç/WebUI başlangıcı (MCP `bot_status` uptime).
+    /// Start of the process/WebUI (MCP `bot_status` uptime).
     pub started: std::time::Instant,
 }
 
@@ -123,8 +121,8 @@ pub struct DiscordGuildChannelsDto {
     pub channels: Vec<DiscordChannelDto>,
 }
 
-/// `WEB_TRUSTED_PROXIES=172.17.0.1, ::1` → adres listesi. Geçersiz girdi uyarıyla atlanır; liste
-/// boş kalırsa hiçbir proxy'ye güvenilmez (başlık yok sayılır).
+/// `WEB_TRUSTED_PROXIES=172.17.0.1, ::1` → address list. Invalid entries are skipped with a
+/// warning; with an empty list no proxy is trusted (the header is ignored).
 fn parse_trusted_proxies(raw: &str) -> Vec<std::net::IpAddr> {
     raw.split(',')
         .map(str::trim)
@@ -133,7 +131,7 @@ fn parse_trusted_proxies(raw: &str) -> Vec<std::net::IpAddr> {
             entry
                 .parse()
                 .inspect_err(|_| {
-                    warn!("WEB_TRUSTED_PROXIES içinde geçersiz adres atlandı: {entry:?}");
+                    warn!("Invalid address skipped in WEB_TRUSTED_PROXIES: {entry:?}");
                 })
                 .ok()
         })
@@ -165,9 +163,9 @@ pub async fn start_web_server(
     };
     let mcp = crate::mcp::auth_from_env();
     if mcp.is_some() {
-        info!("MCP endpoint etkin: http://localhost:{port}/mcp (Bearer MCP_TOKEN)");
+        info!("MCP endpoint open: http://localhost:{port}/mcp (Bearer MCP_TOKEN)");
     } else {
-        info!("MCP endpoint kapalı: MCP_TOKEN tanımlı değil");
+        info!("MCP endpoint closed: MCP_TOKEN is not set");
     }
     let Ok(bind) = std::env::var("WEB_BIND")
         .unwrap_or_else(|_| "127.0.0.1".into())
@@ -195,34 +193,34 @@ pub async fn start_web_server(
     let app = build_router(state);
 
     let addr = SocketAddr::from((bind, port));
-    info!("WebUI başlatılıyor: http://localhost:{}", port);
+    info!("Starting WebUI: http://localhost:{}", port);
 
     match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => {
             // Peer addresses key the login failure limiter (`auth::login`).
             let service = app.into_make_service_with_connect_info::<SocketAddr>();
             if let Err(e) = axum::serve(listener, service).await {
-                error!("WebUI sunucusunda hata oluştu: {:?}", e);
+                error!("WebUI server error: {:?}", e);
             }
         }
         Err(e) => {
-            error!("WebUI {} portuna bağlanamadı: {:?}", port, e);
+            error!("WebUI could not bind to port {}: {:?}", port, e);
         }
     }
 }
 
 const SETTINGS_BODY_LIMIT: usize = 1024 * 1024;
 
-/// Panelin rotalarını kurar (sunucu ve testler aynı yapıyı kullanır).
+/// Builds the panel's routes (server and tests use the same structure).
 ///
-/// `/mcp` panel router'ının **dışında** tutulur: oturum çerezine değil Bearer tokena
-/// dayanır ve CSRF başlığı istemez. Ortak güvenlik başlıkları ve gövde sınırı iki
-/// router'a da uygulanır.
+/// `/mcp` stays **outside** the panel router: it relies on a Bearer token instead of the session
+/// cookie and needs no CSRF header. The shared security headers and body limit apply to both
+/// routers.
 fn build_router(state: WebState) -> Router {
     let panel = Router::new()
         .route("/", get(index_handler))
         .route("/app.js", get(app_js_handler))
-        // Panel ayarların tamamını gönderir: çok sunuculu kurulum genel 64 KB sınırını aşabilir.
+        // The panel sends all settings: a multi-server setup can exceed the general 64 KB limit.
         .route(
             "/api/settings",
             get(get_settings)
@@ -241,7 +239,8 @@ fn build_router(state: WebState) -> Router {
         .route("/app.css", get(app_css_handler))
         .route("/api/auth/login", post(auth::login))
         .route("/api/health", get(health_check))
-        // Yalnızca iki boolean döner; container HEALTHCHECK'i (`botgek --healthcheck`) girişsiz okur.
+        // Returns only two booleans; the container HEALTHCHECK (`botgek --healthcheck`) reads it
+        // without a login.
         .route("/api/ready", get(readiness))
         .layer(from_fn(auth::csrf))
         .with_state(state.clone());
@@ -259,7 +258,7 @@ fn build_router(state: WebState) -> Router {
         .with_state(state)
 }
 
-/// Gömülü statik varlığın içerik özetinden türetilen ETag'i (yalnızca bu yollar için).
+/// ETag derived from the content digest of an embedded static asset (only for these paths).
 fn asset_etag(path: &str) -> Option<&'static str> {
     use std::hash::{Hash, Hasher};
     use std::sync::LazyLock;
@@ -288,7 +287,7 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
             .is_some_and(|value| value.split(',').any(|candidate| candidate.trim() == etag))
     });
     let mut response = next.run(req).await;
-    // Kimlik doğrulama (ör. `/app.js`) önce çalışır; yalnızca başarılı yanıt 304'e çevrilir.
+    // Authentication (e.g. for `/app.js`) runs first; only a successful response becomes a 304.
     if revalidated && response.status() == StatusCode::OK {
         response = StatusCode::NOT_MODIFIED.into_response();
     }
@@ -306,8 +305,9 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
         "Permissions-Policy",
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
-    // Yönetim paneli (rol ID'leri, sistem istemi) önbelleğe alınmamalı
-    // Statik varlıklar (gizli veri taşımaz) ETag ile yeniden doğrulanır: her açılışta ~170 KB tekrar indirilmez, sürüm değişince ETag de değişir.
+    // The admin panel (role ids, system prompt) must not be cached. Static assets carry no secrets
+    // and are revalidated with an ETag: ~170 KB are not downloaded on every visit, and a new
+    // version changes the ETag.
     match etag {
         Some(etag) => {
             headers.insert("Cache-Control", HeaderValue::from_static("no-cache"));
@@ -319,10 +319,9 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
             headers.insert("Cache-Control", HeaderValue::from_static("no-store"));
         }
     }
-    // Panel kendi varlıklarını (/app.css, /app.js) servis eder ve **satır içi olay
-    // yöneticisi kullanmaz**: bu yüzden script-src yalnızca 'self' olabilir, enjekte
-    // edilen bir metin çalıştırılamaz. style-src'teki 'unsafe-inline' yalnızca
-    // CSSOM ile yapılan dinamik stil atamaları ve Google Fonts için bırakıldı.
+    // The panel serves its own assets (/app.css, /app.js) and uses **no inline event handlers**, so
+    // script-src can be 'self' alone and injected text cannot run. 'unsafe-inline' in style-src
+    // remains only for dynamic styles set through the CSSOM and for Google Fonts.
     headers.insert(
         "Content-Security-Policy",
         HeaderValue::from_static(
@@ -334,10 +333,11 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
     response
 }
 
-/// `botgek --healthcheck` için readiness adresi; WebUI bu ortamla açılmıyorsa `None`.
+/// Readiness address for `botgek --healthcheck`; `None` if this environment does not start the
+/// WebUI.
 ///
-/// `run` ile aynı kuralları uygular: token `Auth::new`'den geçmeli, `WEB_BIND` IP olmalı.
-/// Tüm arayüzlerde dinleniyorsa (`0.0.0.0`) aynı aile geri döngü adresi yoklanır.
+/// Same rules as `run`: the token must pass `Auth::new` and `WEB_BIND` must be an IP. When
+/// listening on all interfaces (`0.0.0.0`) the loopback address of the same family is polled.
 pub fn ready_url(token: &str, bind: Option<&str>, port: Option<&str>) -> Option<String> {
     auth::Auth::new(token.to_string(), false, None).ok()?;
     let bind: std::net::IpAddr = bind.unwrap_or("127.0.0.1").parse().ok()?;
@@ -346,7 +346,7 @@ pub fn ready_url(token: &str, bind: Option<&str>, port: Option<&str>) -> Option<
         std::net::IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
         ip => ip,
     };
-    // `Config::from_env` ile aynı: geçersiz ya da eksik port 3000'e düşer.
+    // Same as `Config::from_env`: an invalid or missing port falls back to 3000.
     let port = port.and_then(|raw| raw.trim().parse().ok()).unwrap_or(3000);
     Some(format!(
         "http://{}/api/ready",
@@ -380,16 +380,17 @@ async fn metrics() -> impl IntoResponse {
     Json(crate::telemetry::snapshot())
 }
 
-/// Paneldeki "son olaylar" listesi: bellek içi halkanın en yeni `info` ve üstü girdileri.
-/// Loglar gönderi URL'leri içerebilir; uç yalnızca giriş yapmış yöneticiye açıktır.
+/// The panel's "recent events" list: the newest entries of the in-memory ring at `info` and above.
+/// Logs can contain post URLs; the endpoint is only for a logged-in admin.
 async fn recent_logs() -> impl IntoResponse {
     Json(crate::logs::recent(200, "info"))
 }
 
-/// Ayarların içerik revizyonu (`ETag` biçiminde, tırnaklı).
+/// Content revision of the settings (a quoted `ETag`).
 ///
-/// Panel kaydederken bunu `If-Match` ile geri gönderir; arada başka bir sekme kaydettiyse revizyon değişmiştir ve eski görünümden yapılan kayıt reddedilir.
-/// İçerikten türetildiği için bot yeniden başlasa da aynı ayarlar aynı revizyonu verir.
+/// The panel sends it back as `If-Match` when saving; if another tab saved meanwhile the revision
+/// has changed and a save from the stale view is rejected. It is derived from the content, so the
+/// same settings give the same revision after a restart.
 pub(crate) fn settings_revision(settings: &AppSettings) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -411,7 +412,7 @@ async fn get_settings(State(state): State<WebState>) -> impl IntoResponse {
     (revision_header(&settings_revision(&s)), Json((*s).clone()))
 }
 
-/// Panelin başlık bilgileri: sürüm, gerçek WebUI portu ve `.env` kaynaklı alan adları.
+/// Header information of the panel: version, actual WebUI port and domains from `.env`.
 async fn get_info(State(state): State<WebState>) -> impl IntoResponse {
     Json(state.info)
 }
@@ -427,7 +428,8 @@ async fn get_discord_roles(State(state): State<WebState>) -> impl IntoResponse {
     let mut result: Vec<DiscordGuildRolesDto> = Vec::new();
     let mut uncached_guild_ids = Vec::new();
 
-    // 1. Önce cache'deki sunucuları ve rollerini topla (CacheRef senkron blokta düşürülür)
+    // 1. Collect the cached servers and their roles (the CacheRef is dropped in the synchronous
+    //    block)
     {
         let guild_ids = state.cache.guilds();
         for guild_id in guild_ids {
@@ -476,7 +478,7 @@ async fn get_discord_roles(State(state): State<WebState>) -> impl IntoResponse {
                 roles.sort_by_key(|r| std::cmp::Reverse(r.position));
                 Some(DiscordGuildRolesDto {
                     guild_id: guild_id.to_string(),
-                    guild_name: format!("Sunucu {guild_id}"),
+                    guild_name: format!("Server {guild_id}"),
                     roles,
                 })
             });
@@ -493,14 +495,15 @@ async fn get_discord_roles(State(state): State<WebState>) -> impl IntoResponse {
 }
 
 fn channel_dto(channel: &serenity::all::GuildChannel) -> Option<DiscordChannelDto> {
-    // Mesaj alan her kanal türü: ses/sahne kanallarının metin sohbeti ve medya kanalı dahil.
+    // Every channel type that takes messages, including the text chat of voice/stage channels and
+    // media channels.
     let kind = match channel.kind {
         serenity::all::ChannelType::Text => "text",
         serenity::all::ChannelType::News => "news",
         serenity::all::ChannelType::Forum => "forum",
         serenity::all::ChannelType::Voice => "voice",
         serenity::all::ChannelType::Stage => "stage",
-        // serenity 0.12 medya kanalını (16) tanımıyor.
+        // serenity 0.12 does not know media channels (16).
         serenity::all::ChannelType::Unknown(16) => "media",
         serenity::all::ChannelType::NewsThread => "news_thread",
         serenity::all::ChannelType::PublicThread => "public_thread",
@@ -555,24 +558,25 @@ fn role_dto(role: &serenity::all::Role) -> DiscordRoleDto {
     }
 }
 
-/// Kayıt işleminin başarısızlık nedeni.
+/// Why saving failed.
 #[derive(Debug)]
 pub(crate) enum SaveFailure {
-    /// Beklenen revizyon güncel revizyonla uyuşmuyor: ayarlar bu görünüm yüklendikten sonra değişti.
+    /// The expected revision differs from the current one: the settings changed after this view was
+    /// loaded.
     Conflict,
-    /// Yeni ayar gövdesi kurulamadı (ör. MCP yaması şemaya uymuyor).
+    /// The new settings could not be built (e.g. an MCP patch that does not fit the schema).
     Invalid(String),
     Write(String),
 }
 
-/// Panelin ve MCP'nin tek ayar kayıt yolu. Kilit altında revizyonu karşılaştırır (iki sekme aynı
-/// anda kaydetse de yalnızca ilki geçer), `build` ile güncel ayardan yenisini kurar, normalize
-/// eder, diske yazar ve bellekte yayınlar.
+/// The single path for saving settings from the panel and MCP. Under the lock it compares the
+/// revision (if two tabs save at once only the first passes), builds the new settings from the
+/// current ones with `build`, normalizes them, writes them to disk and publishes them in memory.
 ///
-/// Şema sürümü dışarıdan gelmez; sunucudaki değer **korunur**. Aksi hâlde sürüm 0'a düşer ve
-/// sunucu ayarları göçü her açılışta yeniden çalışarak bilerek sabitlenen bölümleri sessizce
-/// mirasa döndürebilirdi. İş sahiplenilmiş görevde yürür: çağıran bağlantıyı kesse de disk ve
-/// bellek ayrışmaz.
+/// The schema version never comes from outside; the server's value is **kept**. Otherwise it would
+/// drop to 0 and the server settings migration would run on every start, silently turning pinned
+/// sections back into inherited ones. The work runs in an owned task: disk and memory stay in sync
+/// even if the caller disconnects.
 pub(crate) async fn commit_settings(
     state: WebState,
     expected_revision: Option<String>,
@@ -591,7 +595,7 @@ pub(crate) async fn commit_settings(
             next.schema_version = current.schema_version;
             next
         };
-        // Filtreler, motor aralıkları, kanal/sunucu kimlikleri ve AI metin sınırları tek yerde.
+        // Filters, engine ranges, channel/server ids and AI text limits, all in one place.
         next.sanitize();
         let persisted = next.clone();
         let settings_path = state.settings_path.clone();
@@ -611,7 +615,8 @@ async fn save_settings(
     headers: axum::http::HeaderMap,
     Json(new_settings): Json<AppSettings>,
 ) -> Response {
-    // Gövde ayarların tamamını değiştirir: hangi sürümden üretildiğini söylemeyen kayıt reddedilir.
+    // The body replaces all settings: a save that does not say which version it is based on is
+    // rejected.
     let Some(expected_revision) = headers
         .get(header::IF_MATCH)
         .and_then(|value| value.to_str().ok())
@@ -619,7 +624,7 @@ async fn save_settings(
     else {
         return (
             StatusCode::PRECONDITION_REQUIRED,
-            Json(serde_json::json!({"success": false, "error": "If-Match başlığı gerekli"})),
+            Json(serde_json::json!({"success": false, "error": "If-Match header required"})),
         )
             .into_response();
     };
@@ -636,7 +641,7 @@ async fn save_settings(
             Json(serde_json::json!({
                 "success": false,
                 "conflict": true,
-                "error": "Ayarlar başka bir sekmede değiştirildi"
+                "error": "The settings were changed in another tab"
             })),
         )
             .into_response(),
@@ -645,7 +650,7 @@ async fn save_settings(
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(
-                    serde_json::json!({"success": false, "error": "Ayarlar kaydedilemedi; sunucu logunu kontrol edin"}),
+                    serde_json::json!({"success": false, "error": "The settings could not be saved; check the server log"}),
                 ),
             )
                 .into_response()
@@ -657,20 +662,19 @@ async fn index_handler() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
-/// Panelin gömülü varlıkları. Derleme sırasında ikiliye gömülür: çalışma anında
-/// `src/web/ui` dizinine ihtiyaç yoktur (systemd/Docker dağıtımı değişmez), görünüm
-/// katmanı ise Rust metni yerine gerçek HTML/CSS/JS dosyalarında yaşar.
+/// Embedded assets of the panel, compiled into the binary: `src/web/ui` is not needed at runtime,
+/// while the view layer lives in real HTML/CSS/JS files.
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const APP_CSS: &str = include_str!("ui/app.css");
 const APP_JS: &str = include_str!("ui/app.js");
 
-/// Panelin stil dosyası (gömülü). Önbellek başlığı ve ETag ara katmandan gelir.
+/// The panel's stylesheet (embedded). Cache headers and the ETag come from the middleware.
 async fn app_css_handler() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
 }
 
-/// Panelin istemci mantığı (gömülü). Panelde satır içi olay yöneticisi
-/// kullanılmadığı için CSP `script-src 'self'` ile sıkı tutulabilir.
+/// The panel's client logic (embedded). Without inline event handlers the CSP can stay at
+/// `script-src 'self'`.
 async fn app_js_handler() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
@@ -693,17 +697,17 @@ mod tests {
             Some("http://127.0.0.1:8080/api/ready")
         );
         assert_eq!(
-            ready_url(&token, Some("::"), Some("yanlış")).as_deref(),
+            ready_url(&token, Some("::"), Some("wrong")).as_deref(),
             Some("http://[::1]:3000/api/ready")
         );
         assert_eq!(
             ready_url(&token, Some("192.168.1.5"), None).as_deref(),
             Some("http://192.168.1.5:3000/api/ready")
         );
-        // WebUI açılmayacaksa yoklanacak uç yok.
+        // Without a WebUI there is no endpoint to poll.
         assert_eq!(ready_url("", None, None), None);
-        assert_eq!(ready_url("kısa", None, None), None);
-        assert_eq!(ready_url(&token, Some("bozuk"), None), None);
+        assert_eq!(ready_url("short", None, None), None);
+        assert_eq!(ready_url(&token, Some("broken"), None), None);
     }
     use super::*;
 
@@ -721,15 +725,15 @@ mod tests {
         }
     }
 
-    /// Panelin başlık bilgileri gerçek yapılandırmadan üretilir: sabit "PORT: 3000" yok.
+    /// The panel's header information comes from the real configuration: no fixed "PORT: 3000".
     #[test]
     fn info_payload_carries_version_and_port() {
         let info = WebInfo::from_config(&config());
 
         assert_eq!(info.port, 8123);
         assert_eq!(info.version, crate::version::SEMVER);
-        // Sürüm alanları derleme zamanında gömülen değerlerle tutarlı olmalı: panel ve
-        // `/api/info` hangi ikilinin çalıştığını kesin olarak gösterebilsin.
+        // The version fields must match the values embedded at build time, so the panel and
+        // `/api/info` show exactly which binary is running.
         assert_eq!(info.full_version, crate::version::FULL);
         assert_eq!(info.display_version, crate::version::DISPLAY);
         assert_eq!(info.is_release, crate::version::IS_RELEASE);
@@ -740,53 +744,58 @@ mod tests {
         assert_eq!(info.target, crate::version::TARGET);
         assert!(
             info.full_version.starts_with('v'),
-            "panel biçimi: {}",
+            "panel format: {}",
             info.full_version
         );
     }
 
-    /// **Varlık sözleşmesi:** görünüm katmanı ayrı dosyalara taşındığı için
-    /// (`ui/index.html` / `ui/app.css` / `ui/app.js`) panel ile ayar modeli arasındaki bağ
-    /// artık derleyicinin göremediği bir sözleşmedir. Bu test kopuk bağları yakalar:
-    /// HTML'de bulunmayan bir kimliğe erişen istemci, stilini kaybetmiş bir sınıf, panelde
-    /// anahtarı olmayan bir ayar alanı ya da sunucuda rotası olmayan bir API isteği.
+    /// **Asset contract:** the view layer lives in separate files (`ui/index.html` / `ui/app.css` /
+    /// `ui/app.js`), so the link between panel and settings model is a contract the compiler cannot
+    /// see. This test catches broken links: a client using an id missing from the HTML, a class
+    /// without a style, a settings field without a panel control, or an API request without a
+    /// server route.
     #[test]
     fn panel_assets_agree_on_ids_classes_controls_and_routes() {
         use std::collections::BTreeSet;
 
-        /// Desenin birinci grubunu küme olarak toplar (yinelenenler tekilleşir).
+        /// Collects the pattern's first group as a set.
         fn capture(haystack: &str, pattern: &str) -> BTreeSet<String> {
             regex::Regex::new(pattern)
-                .expect("desen geçerli olmalı")
+                .expect("the pattern must be valid")
                 .captures_iter(haystack)
                 .map(|captures| captures[1].to_string())
                 .collect()
         }
 
         let page_ids = capture(INDEX_HTML, r#"id="([^"]+)""#);
-        assert!(page_ids.len() > 50, "panel alanları eksik görünüyor");
+        assert!(page_ids.len() > 50, "panel fields seem to be missing");
 
-        // 1) İstemci yalnızca sayfada var olan kimliklere erişir.
+        // 1) The client uses only ids that exist on the page.
         let looked_up = capture(APP_JS, r"\$\('([^']+)'\)");
-        assert!(!looked_up.is_empty(), "istemci mantığı alanları bulmalı");
+        assert!(
+            !looked_up.is_empty(),
+            "the client logic must look up fields"
+        );
         let missing_ids: Vec<&String> = looked_up.difference(&page_ids).collect();
         assert!(
             missing_ids.is_empty(),
-            "panelde bulunmayan kimlikler: {missing_ids:?}"
+            "ids missing from the panel: {missing_ids:?}"
         );
 
-        // 2) İstemcinin değiştirdiği her sınıfın stili vardır (bölme sırasında stil kaybı
-        //    sessizce bozuk görünüme yol açıyordu).
+        // 2) Every class the client toggles has a style.
         let toggled = capture(APP_JS, r"classList\.(?:add|remove|toggle)\(\s*'([\w-]+)'");
         let styled = capture(APP_CSS, r"\.([A-Za-z][\w-]*)");
         let unstyled: Vec<&String> = toggled.difference(&styled).collect();
-        assert!(unstyled.is_empty(), "stili olmayan sınıflar: {unstyled:?}");
+        assert!(unstyled.is_empty(), "classes without a style: {unstyled:?}");
 
-        // 3) Panel anahtarları gerçek ayar şemasıyla **iki yönlü** örtüşür: eksik anahtar
-        //    düzenlenemeyen bir ayar, fazla anahtar sessizce kaybolan bir değer demektir.
+        // 3) Panel keys match the real settings schema **both ways**: a missing key is a setting
+        // that cannot be edited,
+        //    an extra one a value that silently disappears.
         let engine = serde_json::to_value(crate::settings::EngineSettings::default())
-            .expect("motor ayarları serileştirilmeli");
-        let engine = engine.as_object().expect("motor ayarları nesne olmalı");
+            .expect("the engine settings must serialize");
+        let engine = engine
+            .as_object()
+            .expect("the engine settings must be an object");
 
         let booleans = |value: &serde_json::Value| value.is_boolean();
         let expected_switches: BTreeSet<String> = engine
@@ -797,7 +806,7 @@ mod tests {
         assert_eq!(
             capture(INDEX_HTML, r#"data-engine-switch="([a-z_]+)""#),
             expected_switches,
-            "her mantıksal motor ayarının panelde bir anahtarı olmalı"
+            "every boolean engine setting must have a panel switch"
         );
 
         let expected_ranges: BTreeSet<String> = engine
@@ -808,36 +817,36 @@ mod tests {
         assert_eq!(
             capture(INDEX_HTML, r#"data-engine-range="([a-z_]+)""#),
             expected_ranges,
-            "sayısal motor ayarlarının panelde kaydırıcısı olmalı"
+            "numeric engine settings must have a slider in the panel"
         );
 
         let expected_emojis: BTreeSet<String> = engine["emojis"]
             .as_object()
-            .expect("emoji seti nesne olmalı")
+            .expect("the emoji set must be an object")
             .keys()
             .cloned()
             .collect();
         assert_eq!(
             capture(INDEX_HTML, r#"data-emoji-key="([a-z_]+)""#),
             expected_emojis,
-            "emoji setindeki her alanın kutusu olmalı"
+            "every field of the emoji set must have a box"
         );
 
         let modules = serde_json::to_value(crate::settings::AppSettings::default().modules)
-            .expect("modüller serileştirilmeli");
+            .expect("the modules must serialize");
         let module_keys: BTreeSet<String> = modules
             .as_object()
-            .expect("modüller nesne olmalı")
+            .expect("the modules must be an object")
             .keys()
             .cloned()
             .collect();
         assert_eq!(
             capture(INDEX_HTML, r#"data-module-key="([a-z_]+)""#),
             module_keys,
-            "her modülün panelde bir anahtarı olmalı"
+            "every module must have a panel switch"
         );
 
-        // 4) İstemci yalnızca sunucuda tanımlı API yollarını çağırır (bkz. `build_router`).
+        // 4) The client calls only API paths defined on the server (see `build_router`).
         let routed: BTreeSet<String> = [
             "/api/settings",
             "/api/info",
@@ -853,12 +862,14 @@ mod tests {
         .map(|path| (*path).to_string())
         .collect();
         let called = capture(APP_JS, r"'(/api/[a-z/]*[a-z])'");
-        assert!(!called.is_empty(), "panel API uçlarını çağırmalı");
+        assert!(!called.is_empty(), "the panel must call API endpoints");
         let unrouted: Vec<&String> = called.difference(&routed).collect();
 
-        // 5) **Tek çözümleme kaynağı:** panel, sunucu ayarını bölüm bazlı sparse çözümlemeli
-        //    (Rust `AppSettings::layered` ile aynı semantik) ve sunucuya yalnızca sabitlenen
-        //    bölümleri göndermelidir. Aksi hâlde sunucu kaydı yeniden tam kopyaya dönerdi.
+        // 5) **Single resolution logic:** the panel must resolve server settings per section,
+        // sparsely (same semantics
+        //    as `AppSettings::layered` in Rust), and send only pinned sections. Otherwise a server
+        //    record would become
+        //    a full copy again.
         for marker in [
             "function resolveSettings",
             "function buildGuildsPayload",
@@ -866,25 +877,24 @@ mod tests {
         ] {
             assert!(
                 APP_JS.contains(marker),
-                "panelde bölüm bazlı sparse çözümleme izi bulunamadı: {marker}"
+                "no trace of sparse per-section resolution in the panel: {marker}"
             );
         }
         assert!(
             unrouted.is_empty(),
-            "rotası olmayan API yolları: {unrouted:?}"
+            "API paths without a route: {unrouted:?}"
         );
     }
 
-    /// Panel HTML'i **dengeli** ve **beklenen şekilde iç içe** olmalıdır.
+    /// The panel HTML must be **balanced** and **nested as expected**.
     ///
-    /// Kapanmayan tek bir `<div>`, tarayıcının hata düzeltmesiyle izleyen TÜM bölümü yanlış bir
-    /// kapsayıcıya hapseder: "medya" bölümündeki dağılma tam buydu — kaldırılan "medya yöntemi"
-    /// seçiminden artakalan `<div class="tile tile--static">` + `<div class="tile-body">`
-    /// sarmalayıcıları kapanmadan kalmış, ızgaranın geri kalanı ve emoji alanları
-    /// `tile--static`in (satır yönlü) çocuğu olarak dar sütunlara sıkışmıştı.
+    /// With a single unclosed `<div>`, the browser's error correction puts ALL following sections
+    /// into the wrong container. That once broke the "media" section: leftover `<div class="tile
+    /// tile--static">` + `<div class="tile-body">` wrappers squeezed the rest of the grid into
+    /// narrow columns.
     #[test]
     fn panel_markup_is_balanced_and_nested_as_expected() {
-        // Yorumlar ayıklanır: içlerindeki `<...>` dizileri etiket sanılmasın.
+        // Comments are stripped so that `<...>` sequences inside them are not taken for tags.
         let mut html = INDEX_HTML.to_string();
         while let (Some(start), Some(end)) = (html.find("<!--"), html.find("-->")) {
             if end < start {
@@ -897,12 +907,13 @@ mod tests {
             "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
             "source", "track", "wbr",
         ];
-        let tag =
-            regex::Regex::new(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>").expect("desen geçerli");
+        let tag = regex::Regex::new(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>")
+            .expect("the pattern is valid");
 
-        // (etiket adı, ham açılış etiketi) yığını: ham etiket, sınıf denetimi için tutulur.
+        // Stack of (tag name, raw opening tag); the raw tag is kept for the class check.
         let mut stack: Vec<(String, String)> = Vec::new();
-        // Izgaraların ataları: bir `tile` içine hapsolurlarsa alanlar dar sütunlara sıkışır.
+        // Ancestors of the grids: trapped inside a `tile`, their fields get squeezed into narrow
+        // columns.
         let mut gridd_ancestors: Vec<(String, Vec<String>)> = Vec::new();
         const GRIDS: [&str; 3] = ["tile-grid", "range-grid", "emoji-grid"];
 
@@ -921,7 +932,7 @@ mod tests {
                 }
             }
 
-            // Boşluk (void) elemanlar ve kendini kapatan etiketler yığına girmez.
+            // Void elements and self-closing tags do not go on the stack.
             if VOID.contains(&name.as_str()) || rest.ends_with('/') {
                 continue;
             }
@@ -929,50 +940,50 @@ mod tests {
             if closing {
                 let (opened, _) = stack
                     .pop()
-                    .unwrap_or_else(|| panic!("fazladan kapanış etiketi: </{name}>"));
+                    .unwrap_or_else(|| panic!("extra closing tag: </{name}>"));
                 assert_eq!(
                     opened, name,
-                    "yanlış kapanış: <{opened}> beklenirken </{name}>"
+                    "wrong closing tag: expected <{opened}>, got </{name}>"
                 );
             } else {
                 stack.push((name, raw));
             }
         }
 
-        assert!(stack.is_empty(), "kapanmayan etiketler: {stack:?}");
+        assert!(stack.is_empty(), "unclosed tags: {stack:?}");
         assert!(
             !html.contains("tile--static"),
-            "kaldırılan sarmalayıcı sınıfı geri gelmemeli: dengesizlik kaynağıydı"
+            "the removed wrapper class must not return: it caused the imbalance"
         );
 
-        // Izgaralar başka bir `tile`ın çocuğu olmamalı: ekran görüntüsündeki sıkışma tam
-        // olarak buydu (ızgara içeriği bir `tile--static`in satır yönlü flex'ine düşmüştü).
+        // A grid must not be a child of another `tile` (its content would land in the row flex of a
+        // `tile--static`).
         for grid in GRIDS {
             assert!(
                 gridd_ancestors.iter().any(|(name, _)| name == grid),
-                "panelde `{grid}` bulunamadı"
+                "`{grid}` not found in the panel"
             );
         }
         for (grid, ancestors) in &gridd_ancestors {
             assert!(
                 !ancestors.iter().any(|tag| tag.contains("tile")),
-                "`{grid}` bir `tile` içine hapsolmuş: {ancestors:?}"
+                "`{grid}` is trapped inside a `tile`: {ancestors:?}"
             );
         }
     }
 
-    /// CSP `script-src 'self'` ile sıkı tutulduğu için panelde **satır içi** kod ve olay
-    /// yöneticisi bulunmamalıdır; aksi hâlde sertleştirme paneli sessizce kırardı.
+    /// The CSP allows only `script-src 'self'`, so the panel must have no **inline** code or event
+    /// handlers; otherwise the hardening would silently break it.
     #[test]
     fn panel_has_no_inline_scripts_or_handlers() {
         assert_eq!(
             INDEX_HTML.matches("<script").count(),
             1,
-            "istemci mantığı yalnızca bir dış dosyadan yüklenmeli"
+            "the client logic must be loaded from a single external file"
         );
         assert!(
             INDEX_HTML.contains(r#"<script src="/app.js""#),
-            "script etiketi dış dosyayı göstermeli"
+            "the script tag must point at the external file"
         );
 
         for attribute in [
@@ -991,20 +1002,20 @@ mod tests {
         ] {
             assert!(
                 !INDEX_HTML.contains(attribute),
-                "satır içi olay yöneticisi CSP ile uyumlu değil: {attribute}"
+                "an inline event handler is incompatible with the CSP: {attribute}"
             );
         }
         assert!(
             !INDEX_HTML.contains("style=\""),
-            "satır içi stil kullanılmamalı (CSSOM ile atama serbest)"
+            "no inline styles (assignment through the CSSOM is fine)"
         );
         assert!(
             !APP_JS.contains("new Function(") && !APP_JS.contains("eval("),
-            "CSP eval/Function kullanımını engeller"
+            "the CSP blocks eval/Function"
         );
     }
 
-    /// Panel, gömülü varlıkları ve API uçları gerçek HTTP isteğiyle doğrulanır.
+    /// Checks the panel, its embedded assets and the API endpoints with real HTTP requests.
     #[tokio::test]
     async fn web_api_serves_the_panel_and_info_payload() {
         let settings_path = std::env::temp_dir().join(format!(
@@ -1034,7 +1045,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
-            .expect("test dinleyicisi");
+            .expect("test listener");
         let addr = listener.local_addr().expect("adres");
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, build_router(state)).await;
@@ -1102,89 +1113,101 @@ mod tests {
     }
 
     async fn check_panel_assets_and_info(client: &reqwest::Client, base: &str) {
-        // 1) Panel (HTML) servis edilir: dinamik alanlar ve gömülü varlık bağlantıları.
+        // 1) The panel (HTML) is served: dynamic fields and embedded asset links.
         let page = client
             .get(format!("{base}/"))
             .send()
             .await
-            .expect("panel isteği")
+            .expect("panel request")
             .text()
             .await
-            .expect("panel gövdesi");
+            .expect("panel body");
         assert!(
             page.contains("id=\"app-version\""),
-            "sürüm alanı panelde olmalı"
+            "the version field must be in the panel"
         );
         assert!(
             page.contains("id=\"system-status\""),
-            "durum alanı panelde olmalı"
+            "the status field must be in the panel"
         );
-        assert!(page.contains("/app.css"), "panel stil dosyasını istemeli");
-        assert!(page.contains("/app.js"), "panel istemci mantığını istemeli");
+        assert!(
+            page.contains("/app.css"),
+            "the panel must request its stylesheet"
+        );
+        assert!(
+            page.contains("/app.js"),
+            "the panel must request its client logic"
+        );
         assert!(
             !page.contains("server-inheritance-notice"),
-            "kaldırılan ölü öğe panelde olmamalı"
+            "the removed dead element must not be in the panel"
         );
-        // Panelde satır içi olay yöneticisi ve satır içi stil yoktur: yanıt sonrası
-        // sertleştirilen CSP (script-src 'self') bu yüzden yeterlidir.
+        // The panel has no inline event handlers or styles, which is why the hardened CSP
+        // (script-src 'self') is enough.
         assert!(
             !page.contains("onclick="),
-            "satır içi olay yöneticisi CSP ile uyumlu değil"
+            "an inline event handler is incompatible with the CSP"
         );
-        assert!(!page.contains("style=\""), "satır içi stil kullanılmamalı");
+        assert!(!page.contains("style=\""), "no inline styles");
 
-        // 2) Stil dosyası: doğru içerik türü + katman sırası sözleşmesi.
+        // 2) Stylesheet: correct content type + layer order contract.
         let css_response = client
             .get(format!("{base}/app.css"))
             .send()
             .await
-            .expect("css isteği");
+            .expect("css request");
         assert_eq!(css_response.status(), reqwest::StatusCode::OK);
         assert!(
             css_response.headers()[reqwest::header::CONTENT_TYPE]
                 .to_str()
-                .expect("css içerik türü")
+                .expect("css content type")
                 .starts_with("text/css"),
-            "css doğru içerik türüyle servis edilmeli"
+            "css must be served with the correct content type"
         );
-        let css = css_response.text().await.expect("css gövdesi");
-        // Katman hatası (menünün sonraki panelin arkasında kalması) tekrar etmesin:
-        // panellerde stacking context yaratan backdrop-filter bulunmamalı ve açılır menü
-        // katmanı komut çubuğundan yüksek olmalı.
+        let css = css_response.text().await.expect("css body");
+        // Regression: the dropdown ended up behind the next panel. Panels must have no
+        // backdrop-filter (it creates a stacking context) and the dropdown layer must be above the
+        // command bar.
         assert!(
             !css.contains("backdrop-filter:"),
-            "backdrop-filter açılır menüyü sonraki panelin arkasında bırakıyordu"
+            "backdrop-filter put the dropdown behind the next panel"
         );
         assert!(
             css.contains("--z-dropdown: 200"),
-            "açılır menü katmanı tanımlı olmalı"
+            "the dropdown layer must be defined"
         );
         assert!(
             css.contains("z-index: var(--z-dropdown)"),
-            "açılır menü komut çubuğunun üzerinde olmalı"
+            "the dropdown must be above the command bar"
         );
 
-        // 3) İstemci mantığı servis edilir: /api/info çağrısı ve dinamik alan yazımı.
+        // 3) The client logic is served: calls /api/info and writes the dynamic fields.
         let js_response = client
             .get(format!("{base}/app.js"))
             .send()
             .await
-            .expect("js isteği");
+            .expect("js request");
         assert_eq!(js_response.status(), reqwest::StatusCode::OK);
-        let js = js_response.text().await.expect("js gövdesi");
-        assert!(js.contains("fetchInfo()"), "panel /api/info'yu çağırmalı");
-        assert!(js.contains("'app-version'"), "sürüm alanı doldurulmalı");
-        assert!(js.contains("'system-status'"), "durum alanı doldurulmalı");
+        let js = js_response.text().await.expect("js body");
+        assert!(js.contains("fetchInfo()"), "the panel must call /api/info");
+        assert!(
+            js.contains("'app-version'"),
+            "the version field must be filled"
+        );
+        assert!(
+            js.contains("'system-status'"),
+            "the status field must be filled"
+        );
 
-        // 4) /api/info gerçek sürüm ve portu döner.
+        // 4) /api/info returns the real version and port.
         let info: serde_json::Value = client
             .get(format!("{base}/api/info"))
             .send()
             .await
-            .expect("info isteği")
+            .expect("info request")
             .json()
             .await
-            .expect("info gövdesi");
+            .expect("info body");
         assert_eq!(info["port"], 8123);
         assert_eq!(info["version"], crate::version::SEMVER);
         assert_eq!(info["full_version"], crate::version::FULL);
@@ -1193,38 +1216,41 @@ mod tests {
         assert_eq!(info["build_date"], crate::version::BUILD_DATE);
         assert_eq!(info["target"], crate::version::TARGET);
 
-        // 5) /api/settings eski `role_filter` alanını döndürmez (tek gerçek: role_filters).
+        // 5) /api/settings does not return the old `role_filter` field (role_filters is the only
+        // truth).
         let settings: serde_json::Value = client
             .get(format!("{base}/api/settings"))
             .send()
             .await
-            .expect("ayar isteği")
+            .expect("settings request")
             .json()
             .await
-            .expect("ayar gövdesi");
+            .expect("settings body");
         assert!(
             settings.get("role_filter").is_none(),
-            "eski çift alan API'de görünmemeli"
+            "the old duplicate field must not appear in the API"
         );
         assert_eq!(settings["modules"]["ai_chat"], true);
     }
 
     async fn check_health_and_security_headers(client: &reqwest::Client, base: &str) {
-        // 6) Güvenlik başlıkları varlıklarda da geçerli; sertleştirilmiş CSP satır içi
-        //    script'e izin vermez (panel bu yüzden /app.js'ten yüklenir).
+        // 6) The security headers apply to assets too; the hardened CSP allows no inline scripts
+        // (the panel loads
+        //    /app.js for that reason).
         let health = client
             .get(format!("{base}/api/health"))
             .send()
             .await
-            .expect("sağlık isteği");
+            .expect("health request");
         assert_eq!(health.status(), reqwest::StatusCode::OK);
-        assert_eq!(health.text().await.expect("sağlık gövdesi"), "OK");
-        // Readiness girişsiz okunur (HEALTHCHECK); test ortamında Discord bağlı değildir.
+        assert_eq!(health.text().await.expect("health body"), "OK");
+        // Readiness is readable without a login (HEALTHCHECK); Discord is not connected in the test
+        // environment.
         let ready = reqwest::Client::new()
             .get(format!("{base}/api/ready"))
             .send()
             .await
-            .expect("readiness isteği");
+            .expect("readiness request");
         assert_eq!(ready.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
 
         for (path, content_type) in [
@@ -1236,32 +1262,32 @@ mod tests {
                 .get(format!("{base}{path}"))
                 .send()
                 .await
-                .expect("varlık isteği");
+                .expect("asset request");
             assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
             let headers = response.headers().clone();
 
             let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
             assert!(
                 header("content-type").is_some_and(|value| value.starts_with(content_type)),
-                "{path} içerik türü: {:?}",
+                "{path} content type: {:?}",
                 header("content-type")
             );
             if path == "/" {
                 assert_eq!(
                     header("cache-control"),
                     Some("no-store"),
-                    "{path} önbelleğe alınmamalı"
+                    "{path} must not be cached"
                 );
             } else {
-                // Statik varlık: yeniden doğrulanır, aynı ETag ile 304 döner.
+                // Static asset: revalidated, returns 304 for the same ETag.
                 assert_eq!(header("cache-control"), Some("no-cache"), "{path}");
-                let etag = header("etag").expect("ETag olmalı").to_string();
+                let etag = header("etag").expect("there must be an ETag").to_string();
                 let again = client
                     .get(format!("{base}{path}"))
                     .header("if-none-match", &etag)
                     .send()
                     .await
-                    .expect("yeniden doğrulama");
+                    .expect("revalidation");
                 assert_eq!(again.status(), reqwest::StatusCode::NOT_MODIFIED, "{path}");
             }
             assert_eq!(header("x-content-type-options"), Some("nosniff"), "{path}");
@@ -1272,16 +1298,16 @@ mod tests {
                 "{path}"
             );
 
-            let csp = header("content-security-policy").expect("CSP başlığı olmalı");
+            let csp = header("content-security-policy").expect("there must be a CSP header");
             assert!(csp.contains("script-src 'self'"), "{path} CSP: {csp}");
             assert!(
                 !csp.contains("script-src 'unsafe-inline'"),
-                "{path} satır içi script izni verilmemeli: {csp}"
+                "{path} must not allow inline scripts: {csp}"
             );
         }
     }
 
-    /// Ayarların güncel revizyonu (`If-Match` için).
+    /// Current revision of the settings (for `If-Match`).
     async fn revision(client: &reqwest::Client, base: &str) -> String {
         let loaded = client
             .get(format!("{base}/api/settings"))
@@ -1306,7 +1332,8 @@ mod tests {
                 .status(),
             StatusCode::FORBIDDEN
         );
-        // Revizyonsuz kayıt (ayarları yüklememiş panel) her şeyi varsayılana döndürürdü.
+        // A save without a revision (a panel that never loaded the settings) would reset everything
+        // to defaults.
         let blind = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
@@ -1315,7 +1342,8 @@ mod tests {
             blind.send().await.unwrap().status(),
             StatusCode::PRECONDITION_REQUIRED
         );
-        // Genel 64 KB sınırını aşan ayar gövdesi kabul edilir; ayar sınırını aşan reddedilir.
+        // A settings body over the general 64 KB limit is accepted; one over the settings limit is
+        // rejected.
         for (padding, status) in [
             (100 * 1024, StatusCode::OK),
             (SETTINGS_BODY_LIMIT, StatusCode::PAYLOAD_TOO_LARGE),
@@ -1378,7 +1406,7 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        // Son olaylar: girişli istemciye dizi döner, girişsiz istemci reddedilir.
+        // Recent events: an array for a logged-in client; rejected without a login.
         let logs = client.get(format!("{base}/api/logs")).send().await.unwrap();
         assert_eq!(logs.status(), StatusCode::OK);
         assert!(logs.json::<serde_json::Value>().await.unwrap().is_array());
@@ -1415,7 +1443,7 @@ mod tests {
         assert_eq!(
             statuses,
             [StatusCode::OK, StatusCode::PRECONDITION_FAILED],
-            "aynı revizyondan yalnızca bir kayıt geçer"
+            "only one save may pass for the same revision"
         );
         let published: serde_json::Value = client
             .get(format!("{base}/api/settings"))
@@ -1432,7 +1460,8 @@ mod tests {
             "concurrent writes publish the same state to memory and disk"
         );
 
-        // İki sekme aynı revizyonu yükler; ilk kayıt geçer, eski görünümden yapılan ikinci kayıt 412 ile reddedilir ve ilkini ezmez.
+        // Two tabs load the same revision; the first save passes, the second one from the stale
+        // view gets 412 and does not overwrite the first.
         let loaded = revision(client, base).await;
         let tab_a = client
             .post(format!("{base}/api/settings"))
@@ -1450,7 +1479,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_string();
-        assert_ne!(new_revision, loaded, "kayıt revizyonu değiştirmeli");
+        assert_ne!(new_revision, loaded, "a save must change the revision");
         let tab_b = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
@@ -1470,11 +1499,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             current["modules"]["reddit"], false,
-            "ilk sekmenin kaydı korunmalı"
+            "the first tab's save must be kept"
         );
         assert_eq!(
             current["modules"]["tiktok"], true,
-            "eski sekmenin kaydı uygulanmamalı"
+            "the stale tab's save must not be applied"
         );
         let published = current;
         std::fs::remove_file(settings_path).unwrap();
@@ -1521,8 +1550,8 @@ mod tests {
         );
     }
 
-    /// `/mcp`, panel oturumundan bağımsızdır: Bearer token ister ve hem 2026-07-28
-    /// (`server/discover`/`tools/*`) hem eski `initialize` akışını yanıtlar.
+    /// `/mcp` is independent of the panel session: it needs a Bearer token and answers both the
+    /// 2026-07-28 (`server/discover`/`tools/*`) and the old `initialize` flow.
     #[tokio::test]
     async fn mcp_endpoint_authenticates_and_serves_tools() {
         const TOKEN: &str = "test-mcp-token-32-characters-long";
@@ -1554,7 +1583,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
-            .expect("test dinleyicisi");
+            .expect("test listener");
         let addr = listener.local_addr().expect("adres");
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, build_router(state)).await;
@@ -1567,7 +1596,7 @@ mod tests {
             .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
             .send()
             .await
-            .expect("yetkisiz istek");
+            .expect("unauthorized request");
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
         let listed = http
@@ -1582,13 +1611,13 @@ mod tests {
             }))
             .send()
             .await
-            .expect("araç listesi");
+            .expect("tool list");
         assert_eq!(listed.status(), StatusCode::OK);
-        let listed: serde_json::Value = listed.json().await.expect("JSON gövde");
+        let listed: serde_json::Value = listed.json().await.expect("JSON body");
         assert_eq!(listed["result"]["resultType"], "complete");
         let names: Vec<&str> = listed["result"]["tools"]
             .as_array()
-            .expect("tools dizisi")
+            .expect("tools array")
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
@@ -1606,20 +1635,21 @@ mod tests {
             }))
             .send()
             .await
-            .expect("araç çağrısı");
+            .expect("tool call");
         assert_eq!(status.status(), StatusCode::OK);
-        let status: serde_json::Value = status.json().await.expect("JSON gövde");
+        let status: serde_json::Value = status.json().await.expect("JSON body");
         assert_eq!(status["result"]["isError"], false);
         let text = status["result"]["content"][0]["text"]
             .as_str()
-            .expect("metin içeriği");
+            .expect("text content");
         assert!(text.contains("\"semver\""), "{text}");
         assert!(text.contains(crate::version::SEMVER), "{text}");
-        // Veritabanı özeti `store::blocking` içinde toplanır; işçi düşerse alan `null` olurdu.
+        // The database summary is collected in `store::blocking`; if the worker failed the field
+        // would be `null`.
         assert!(text.contains("\"max_records\""), "{text}");
 
         check_mcp_protocol(&http, &base, TOKEN).await;
-        // Ayarlar MCP üzerinden değiştirilebilir: aynı normalizasyon ve diske yazma.
+        // Settings can be changed through MCP: same normalization and disk write.
         let patched = http
             .post(format!("{base}/mcp"))
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
@@ -1634,11 +1664,12 @@ mod tests {
             }))
             .send()
             .await
-            .expect("ayar yaması");
-        let patched: serde_json::Value = patched.json().await.expect("JSON gövde");
+            .expect("settings patch");
+        let patched: serde_json::Value = patched.json().await.expect("JSON body");
         assert_eq!(patched["result"]["isError"], false, "{patched}");
-        let disk = std::fs::read_to_string(&path_for_disk).expect("ayar dosyası yazılmalı");
-        let disk: serde_json::Value = serde_json::from_str(&disk).expect("geçerli JSON");
+        let disk =
+            std::fs::read_to_string(&path_for_disk).expect("the settings file must be written");
+        let disk: serde_json::Value = serde_json::from_str(&disk).expect("valid JSON");
         assert_eq!(disk["modules"]["tiktok"], false);
         let _ = std::fs::remove_file(&path_for_disk);
 
@@ -1653,15 +1684,15 @@ mod tests {
             }))
             .send()
             .await
-            .expect("eski el sıkışma");
-        let legacy: serde_json::Value = legacy.json().await.expect("JSON gövde");
+            .expect("old handshake");
+        let legacy: serde_json::Value = legacy.json().await.expect("JSON body");
         assert_eq!(legacy["result"]["protocolVersion"], "2024-11-05");
 
         server.abort();
     }
 
     async fn check_mcp_protocol(http: &reqwest::Client, base: &str, token: &str) {
-        // `logging/setLevel` bir istektir: boş gövdeli 202 değil, JSON-RPC sonucu alır.
+        // `logging/setLevel` is a request: it gets a JSON-RPC result, not an empty 202.
         let set_level = http
             .post(format!("{base}/mcp"))
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
@@ -1673,13 +1704,13 @@ mod tests {
             }))
             .send()
             .await
-            .expect("log seviyesi");
+            .expect("log level");
         assert_eq!(set_level.status(), StatusCode::OK);
-        let set_level: serde_json::Value = set_level.json().await.expect("JSON gövde");
+        let set_level: serde_json::Value = set_level.json().await.expect("JSON body");
         assert_eq!(set_level["id"], 5);
         assert!(set_level["result"].is_object(), "{set_level}");
 
-        // Bilinmeyen araç, araç sonucu değil protokol hatasıdır (-32602).
+        // An unknown tool is a protocol error (-32602), not a tool result.
         let unknown = http
             .post(format!("{base}/mcp"))
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
@@ -1691,8 +1722,8 @@ mod tests {
             }))
             .send()
             .await
-            .expect("bilinmeyen araç");
-        let unknown: serde_json::Value = unknown.json().await.expect("JSON gövde");
+            .expect("unknown tool");
+        let unknown: serde_json::Value = unknown.json().await.expect("JSON body");
         assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     }
 }

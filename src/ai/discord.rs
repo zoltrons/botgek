@@ -1,14 +1,13 @@
-//! Discord'dan AI bağlamı toplama: yanıt zinciri, yanıtlanan mesaj, görseller ve sunucu
-//! emojileri.
+//! Collects AI context from Discord: reply chain, replied-to message, images and server emojis.
 //!
-//! En az veri ilkesi:
-//! - Kullanıcı kimliği, kullanıcı adı veya takma ad sağlayıcıya gitmez. Konuşanlar ve metindeki
-//!   etiketler istek içinde tutarlı takma adlara çevrilir ("Kullanıcı", "Kişi A", …); rol ve
-//!   kanal etiketleri genel yer tutuculara dönüşür.
-//! - Dosya adları gönderilmez; yalnızca kaç ek olduğu söylenir.
-//! - Görseller Discord medya vekilinden küçültülmüş ve WebP'ye yeniden kodlanmış kopya olarak
-//!   indirilir ve `data:` adresi olarak gömülür; sağlayıcı Discord CDN bağlantısını görmez.
-//!   Yalnızca Discord'un kendi alan adlarından indirme yapılır.
+//! Least data:
+//! - User ids, usernames and nicknames never reach the provider. Speakers and mentions become
+//!   consistent pseudonyms within a request ("Kullanıcı", "Kişi A", …); role and channel mentions
+//!   become generic placeholders.
+//! - File names are not sent, only the number of attachments.
+//! - Images are downloaded from Discord's media proxy as downscaled WebP copies and embedded as
+//!   `data:` addresses, so the provider never sees a Discord CDN link. Downloads use only Discord's
+//!   own domains.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -22,27 +21,27 @@ use tracing::debug;
 use super::{ContextMessage, Conversation, ImageInput};
 use crate::utils::truncate_chars;
 
-/// Yanıtlanan mesajdan geriye doğru izlenen en fazla mesaj.
+/// Maximum messages followed backwards from the replied-to message.
 const MAX_HISTORY: usize = 4;
-/// İsteğe eklenen en fazla görsel.
+/// Maximum images added to a request.
 const MAX_IMAGES: usize = 3;
-/// İndirilen tek görselin üst sınırı (yeniden kodlanmış kopya genelde çok daha küçüktür).
+/// Limit of a single downloaded image (the re-encoded copy is usually much smaller).
 const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024;
-/// Medya vekilinden istenen en uzun kenar.
+/// Longest edge requested from the media proxy.
 const MAX_IMAGE_SIDE: u32 = 1024;
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(8);
-/// Mesaj başına bağlama alınan en fazla embed.
+/// Maximum embeds per message taken into the context.
 const MAX_EMBEDS: usize = 3;
 const MAX_EMBED_CHARS: usize = 800;
-/// Sistem istemine yazılan en fazla sunucu emojisi.
+/// Maximum server emojis written into the system prompt.
 const MAX_EMOJIS: usize = 60;
-/// Tek yanıtta gösterilen en fazla özel emoji; model abartırsa fazlası atılır.
+/// Maximum custom emojis shown in one reply; the excess is dropped.
 const MAX_EMOJIS_PER_REPLY: usize = 2;
 
-/// Kullanıcı yalnızca botu etiketleyip bir mesaja/görsele yanıt verdiğinde gönderilen istem.
+/// Prompt sent when the user replies to a message/image with nothing but a mention of the bot.
 const BARE_MENTION_PROMPT: &str = "(Kullanıcı yalnızca seni etiketledi; yanıtladığı mesaja veya görsele bağlama uygun kısa bir yorum yap.)";
 
-/// İstek içinde tutarlı takma adlar: aynı kişi her yerde aynı adla görünür.
+/// Consistent pseudonyms within a request: the same person has the same name everywhere.
 struct Pseudonyms {
     bot: UserId,
     asker: UserId,
@@ -58,7 +57,7 @@ impl Pseudonyms {
         }
     }
 
-    /// Konuşan kişinin etiketi.
+    /// Label of the speaker.
     fn speaker(&mut self, user: UserId) -> String {
         if user == self.bot {
             "Sen".to_string()
@@ -67,7 +66,7 @@ impl Pseudonyms {
         }
     }
 
-    /// Metindeki etiketin yerine geçen ad.
+    /// Name that replaces a mention in the text.
     fn alias(&mut self, user: UserId) -> String {
         if user == self.bot {
             return "bot".to_string();
@@ -88,7 +87,7 @@ impl Pseudonyms {
     }
 }
 
-/// Discord biçimli etiketleri takma ada/yer tutucuya çevirir; özel emoji kodları `:ad:` olur.
+/// Turns Discord mentions into pseudonyms/placeholders; custom emoji codes become `:name:`.
 fn scrub(text: &str, names: &mut Pseudonyms) -> String {
     static TOKENS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"<@!?(\d+)>|<@&\d+>|<#\d+>|<a?:(\w{2,32}):\d+>").unwrap());
@@ -116,7 +115,7 @@ fn scrub(text: &str, names: &mut Pseudonyms) -> String {
     out
 }
 
-/// Mesajın modele gidecek metni: içerik, embed metinleri ve ek sayısı (dosya adları yok).
+/// Message text for the model: content, embed texts and attachment count (no file names).
 fn message_text(msg: &Message, names: &mut Pseudonyms) -> String {
     let mut parts = Vec::new();
     let content = scrub(msg.content.trim(), names);
@@ -170,13 +169,13 @@ fn is_image(attachment: &serenity::all::Attachment) -> bool {
     }
 }
 
-/// Mesaj görsel içeriyor mu? (ek veya embed görseli) — boş etiketin yanıtlanıp
-/// yanıtlanmayacağına karar vermek için ucuz kontrol.
+/// Does the message contain an image (attachment or embed)? A cheap check to decide whether an
+/// empty mention gets a reply.
 pub fn has_images(msg: &Message) -> bool {
     !image_urls(msg).is_empty()
 }
 
-/// Medya vekili adresine küçültme ve WebP yeniden kodlama parametreleri ekler.
+/// Adds downscaling and WebP re-encoding parameters to a media proxy address.
 fn proxied(url: &str, width: Option<u32>, height: Option<u32>) -> String {
     let mut params = vec!["format=webp".to_string()];
     if let (Some(w), Some(h)) = (width, height)
@@ -198,7 +197,7 @@ fn proxied(url: &str, width: Option<u32>, height: Option<u32>) -> String {
     format!("{url}{separator}{}", params.join("&"))
 }
 
-/// Mesajdaki görsellerin indirilecek adresleri (önce vekil kopyası, sonra özgün dosya).
+/// Addresses for downloading the message's images (proxy copy first, then the original file).
 fn image_urls(msg: &Message) -> Vec<[String; 2]> {
     let mut urls: Vec<[String; 2]> = msg
         .attachments
@@ -224,7 +223,7 @@ fn image_urls(msg: &Message) -> Vec<[String; 2]> {
     urls
 }
 
-/// Yalnızca Discord'un kendi CDN / medya vekili alan adlarına HTTPS ile gidilir.
+/// Only HTTPS to Discord's own CDN / media proxy domains.
 fn is_discord_media(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
@@ -276,7 +275,8 @@ async fn download_image(client: &reqwest::Client, url: &str) -> Option<String> {
     ))
 }
 
-/// Görselleri paralel indirir; sıra korunur. Dönen: (görseller, eklenemeyenlerin sayısı).
+/// Downloads the images in parallel, keeping their order. Returns (images, number that could not be
+/// added).
 async fn collect_images(
     client: &reqwest::Client,
     sources: Vec<([String; 2], bool)>,
@@ -297,7 +297,7 @@ async fn collect_images(
                     ));
                 }
             }
-            debug!("AI bağlamı için görsel indirilemedi");
+            debug!("Image for the AI context could not be downloaded");
             None
         });
     }
@@ -315,7 +315,7 @@ async fn collect_images(
     )
 }
 
-/// Mesajın yanıtladığı mesaj (iletilen mesajlar zincir sayılmaz).
+/// The message this message replies to (forwarded messages are not part of a chain).
 async fn parent(ctx: &Context, msg: &Message) -> Option<Message> {
     if let Some(parent) = msg.referenced_message.as_deref() {
         return Some(parent.clone());
@@ -331,13 +331,13 @@ async fn parent(ctx: &Context, msg: &Message) -> Option<Message> {
     reference.channel_id.message(&ctx.http, id).await.ok()
 }
 
-/// AI isteğine gidecek kullanıcı metni ve çevresi.
+/// User text for the AI request and its surroundings.
 pub struct Gathered {
     pub query: String,
     pub conversation: Conversation,
 }
 
-/// Kullanıcının mesajından AI bağlamını toplar. Sorulacak bir şey yoksa `None`.
+/// Collects the AI context from the user's message. `None` if there is nothing to ask.
 pub async fn gather(
     ctx: &Context,
     client: &reqwest::Client,
@@ -402,9 +402,9 @@ pub async fn gather(
     })
 }
 
-// ─── Sunucu emojileri ─────────────────────────────────────────────────────────
+// Server emojis
 
-/// Botun bu sunucuda kullanabileceği özel emojiler: ad → Discord biçimi (`<:ad:id>`).
+/// Custom emojis the bot can use in this server: name → Discord form (`<:name:id>`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct GuildEmojis {
     entries: Vec<(String, String)>,
@@ -418,7 +418,7 @@ impl GuildEmojis {
         let mut emojis: Vec<_> = guild
             .emojis
             .values()
-            // Rol kısıtlı emojileri bot kullanamayabilir; bot boostu düşen emojiyi de.
+            // The bot may be unable to use role-restricted emojis, or emojis lost with a boost.
             .filter(|emoji| emoji.available && emoji.roles.is_empty())
             .map(|emoji| (emoji.id, emoji.name.clone(), emoji.animated))
             .collect();
@@ -448,9 +448,9 @@ impl GuildEmojis {
         self.entries.iter().map(|(name, _)| name.clone()).collect()
     }
 
-    /// Modelin yazdığı `:ad:` (ya da yanlış kimlikli `<:ad:123>`) kodlarını sunucunun gerçek
-    /// emojisine çevirir; tanınmayan kodlara dokunmaz. İlk [`MAX_EMOJIS_PER_REPLY`] emojiden
-    /// sonrakiler (önlerindeki boşlukla birlikte) atılır.
+    /// Turns `:name:` codes written by the model (or `<:name:123>` with a wrong id) into the
+    /// server's real emoji and leaves unknown codes alone. Emojis after the first
+    /// [`MAX_EMOJIS_PER_REPLY`] are dropped with the space before them.
     pub fn render(&self, text: &str) -> String {
         if self.entries.is_empty() {
             return text.to_string();
@@ -510,12 +510,12 @@ mod tests {
         assert_eq!(names.speaker(user(30)), "Kişi A");
 
         let text = scrub(
-            "<@30> ve <@!40>, <@1> ile <@&555> rolünü <#777> kanalında konuştu <:kekw:123456>",
+            "<@30> and <@!40>, <@1> discussed role <@&555> in <#777> <:kekw:123456>",
             &mut names,
         );
         assert_eq!(
             text,
-            "@Kişi A ve @Kişi B, @bot ile @rol rolünü #kanal kanalında konuştu :kekw:"
+            "@Kişi A and @Kişi B, @bot discussed role @rol in #kanal :kekw:"
         );
         assert!(!text.chars().any(|c| c.is_ascii_digit()));
     }
@@ -578,8 +578,8 @@ mod tests {
         ]);
         assert_eq!(emojis.names(), vec!["kekw", "PartyBlob"]);
         assert_eq!(
-            emojis.render("Haha <:kekw:999> tebrikler :partyblob: :bilinmeyen: 10:30:45"),
-            "Haha <:kekw:11> tebrikler <a:PartyBlob:22> :bilinmeyen: 10:30:45"
+            emojis.render("Haha <:kekw:999> congrats :partyblob: :unknown: 10:30:45"),
+            "Haha <:kekw:11> congrats <a:PartyBlob:22> :unknown: 10:30:45"
         );
         assert_eq!(GuildEmojis::default().render(":kekw:"), ":kekw:");
     }

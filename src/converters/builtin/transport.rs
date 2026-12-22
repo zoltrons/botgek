@@ -72,7 +72,8 @@ pub async fn send(
         telemetry::rest_time(class, telemetry::Rest::Total, total_started.elapsed());
         return Err(Error::InvalidPayload);
     };
-    // Sıra beklemek de süre sınırına dahildir: önündeki istek takılırsa bu istek sonsuza dek beklemez.
+    // Waiting for the turn counts toward the time limit: if the request ahead is stuck, this one
+    // does not wait forever.
     let outcome = tokio::time::timeout(Duration::from_secs(90), async {
         let _route = super::coordination::lock(format!("rest:{route}")).await;
         for attempt in 0..3 {

@@ -1,12 +1,13 @@
-//! Amazon ürün bağlantısı (`amazon.com.tr/.../dp/{ASIN}` ve `amzn.eu/d/{token}` kısa linki).
+//! Amazon product link (`amazon.com.tr/.../dp/{ASIN}` and the short link `amzn.eu/d/{token}`).
 //!
-//! Amazon botun isteğini engeller (503 / captcha); ürün sayfası datacat vekilinden Markdown olarak
-//! alınır (`read_markdown`). Fiyat, puan, stok, teslimat ve teknik künye bu metinden okunur (ayrı API
-//! yok). Discord'un kendi önizlemesi başlığı kırpar, fiyat göstermez ve küçük görsel olarak Amazon'un
-//! reklam şeridini koyar; bunun yerine ortak mağaza kartı (`shop::build_card`, v1 embed) üretilir.
+//! Amazon blocks the bot's requests (503 / captcha); the product page comes as Markdown from the
+//! datacat proxy (`read_markdown`). Price, rating, stock, delivery and technical details are read
+//! from that text (there is no API). Discord's own preview cuts the title, shows no price and uses
+//! Amazon's ad strip as the thumbnail; the shared shop card (`shop::build_card`, v1 embed) replaces
+//! it.
 //!
-//! Satır kalıpları datacat'in Markdown çıktısına ve Amazon'un sayfa düzenine bağlı: fiyat ya da
-//! görsel okunamazsa `shop::product_post` uyarı loglar, o zaman buradaki regex'ler güncellenir.
+//! The line patterns depend on datacat's Markdown output and Amazon's page layout: if the price or
+//! image is unreadable `shop::product_post` logs a warning, and the regexes here need an update.
 
 use std::sync::LazyLock;
 
@@ -18,70 +19,71 @@ use regex::Regex;
 
 const STORE_HOST: &str = "amazon.com.tr";
 const AMAZON_ORANGE: u32 = 0xFF9900;
-/// Künye en çok 6 hücre (telefonda iki-üç satır); fazlası kartı kalabalıklaştırıyordu.
+/// At most 6 details (two or three lines on a phone); more crowded the card.
 const MAX_SPECS: usize = 6;
-/// Tablodan etiketsiz eşlenen satır, kesilmeden sığmıyorsa alınmaz.
+/// A row mapped from the table without a label is dropped if it does not fit uncut.
 const MAX_SPEC_KEY: usize = 18;
 const MAX_SPEC_VALUE: usize = 30;
 
-/// `/dp/ASIN`, `/gp/product/ASIN`, `/gp/aw/d/ASIN` biçimlerinden 10 haneli ASIN.
+/// 10-character ASIN from `/dp/ASIN`, `/gp/product/ASIN`, `/gp/aw/d/ASIN`.
 static ASIN_IN_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)/(?:dp|gp/product|gp/aw/d|gp/offer-listing)/([A-Z0-9]{10})")
-        .expect("geçerli ASIN URL regex")
+        .expect("valid ASIN URL regex")
 });
-/// Kısa linkte ASIN sayfadan: künye tablosu ya da marka linkindeki `lp_asin`.
+/// For a short link the ASIN comes from the page: the details table or `lp_asin` in the brand link.
 static ASIN_IN_PAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:\|\s*ASIN\s*\||lp(?:_|%5F)asin=)\s*([A-Z0-9]{10})")
-        .expect("geçerli ASIN sayfa regex")
+        .expect("valid ASIN page regex")
 });
-/// Ürün başlığı sayfadaki tek `# ` başlığıdır (alt bölümler `## `/`### `).
+/// The product title is the page's only `# ` heading (subsections use `## `/`### `).
 static TITLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^#\s+(\S.*)$").expect("geçerli başlık regex"));
-/// Başlığın altındaki marka linki: "[MSI Store’u ziyaret edin](…)".
+    LazyLock::new(|| Regex::new(r"^#\s+(\S.*)$").expect("valid title regex"));
+/// Brand link below the title: "[MSI Store’u ziyaret edin](…)".
 static BYLINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[\s*([^\]]+?)\s*\]\(").expect("geçerli marka regex"));
-/// Fiyat metnindeki tutar: "Yüzde 3 tasarruf ile 38.999,00 TL \-%3 38.999,00TL".
+    LazyLock::new(|| Regex::new(r"^\[\s*([^\]]+?)\s*\]\(").expect("valid brand regex"));
+/// Amount in the price text: "Yüzde 3 tasarruf ile 38.999,00 TL \-%3 38.999,00TL".
 static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"([0-9][0-9.]*(?:,[0-9]+)?)\s*(?:TL|₺)").expect("geçerli tutar regex")
+    Regex::new(r"([0-9][0-9.]*(?:,[0-9]+)?)\s*(?:TL|₺)").expect("valid amount regex")
 });
 static SAVINGS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\\?-%\s*([0-9]+)").expect("geçerli indirim regex"));
-/// Fırsat rozeti, geri sayım şablonundan önceki metin: "Gülümseten Kasım fırsatı NO\_OF\_HOURS…".
+    LazyLock::new(|| Regex::new(r"\\?-%\s*([0-9]+)").expect("valid discount regex"));
+/// Deal badge: the text before the countdown template, "Gülümseten Kasım fırsatı NO\_OF\_HOURS…".
 static DEAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(.+?)\s+NO\\_OF\\_").expect("geçerli fırsat regex"));
+    LazyLock::new(|| Regex::new(r"^(.+?)\s+NO\\_OF\\_").expect("valid deal regex"));
 static RATING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"5 yıldız üzerinden ([0-9][.,][0-9])").expect("geçerli puan regex")
+    Regex::new(r"5 yıldız üzerinden ([0-9][.,][0-9])").expect("valid rating regex")
 });
 static REVIEWS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\(\s*([0-9][0-9.]*)\s*\)\s*\]\(#averageCustomerReviewsAnchor")
-        .expect("geçerli yorum sayısı regex")
+        .expect("valid review count regex")
 });
-/// Satın alma kutusunun ana teslimat satırı: "ÜCRETSİZ teslimat 27 Kasım Cuma. 7 saat … verirseniz".
+/// Main delivery line of the buy box: "ÜCRETSİZ teslimat 27 Kasım Cuma. 7 saat … verirseniz".
 static DELIVERY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(ÜCRETSİZ|FREE|[0-9][0-9.,]*\s*TL) (?:teslimat|delivery) ([^.]+)")
-        .expect("geçerli teslimat regex")
+        .expect("valid delivery regex")
 });
 static RETURNS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([0-9]+) gün içinde iade").expect("geçerli iade regex"));
-/// Ürün görseli (alt metni ürün adı olan büyük görsel); boyut eki (`._AC_SX679_`) atılınca özgün dosya kalır.
+    LazyLock::new(|| Regex::new(r"([0-9]+) gün içinde iade").expect("valid return regex"));
+/// Product image (the large one whose alt text is the product name); without the size suffix
+/// (`._AC_SX679_`) the original file remains.
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!\[([^\]]+)\]\((https://m\.media-amazon\.com/images/I/[^)\s]+)\)")
-        .expect("geçerli görsel regex")
+        .expect("valid image regex")
 });
 static IMAGE_SIZE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\._[^/]*_\.(jpg|png)$").expect("geçerli görsel boyutu regex"));
-/// İki sütunlu künye tablosu satırı; taksit tabloları dört sütunludur, eşleşmez.
+    LazyLock::new(|| Regex::new(r"\._[^/]*_\.(jpg|png)$").expect("valid image size regex"));
+/// Row of the two-column details table; instalment tables have four columns and do not match.
 static DETAIL_ROW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$").expect("geçerli künye satırı regex")
+    Regex::new(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$").expect("valid detail row regex")
 });
 static LOW_STOCK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)stokta sadece ([0-9]+) adet").expect("geçerli az stok regex")
+    Regex::new(r"(?i)stokta sadece ([0-9]+) adet").expect("valid low stock regex")
 });
 
-/// Başlığın virgülle ayrılmış parçasını künye etiketine eşler (sıra önemli: "RTX… GDDR6"
-/// ekran kartıdır, belleğe düşmemeli; "512GB SSD" depolamadır).
+/// Maps a comma-separated part of the title to a detail label. Order matters: "RTX… GDDR6" is a
+/// graphics card, not memory; "512GB SSD" is storage.
 static SPEC_CLASSES: LazyLock<[(Regex, &'static str); 5]> = LazyLock::new(|| {
-    let re = |p: &str| Regex::new(p).expect("geçerli künye sınıfı regex");
+    let re = |p: &str| Regex::new(p).expect("valid detail class regex");
     [
         (re(r"(?i)\b(rtx|gtx|radeon|geforce|arc a)"), "Ekran kartı"),
         (re(r"(?i)\b(ssd|hdd|nvme|emmc)\b"), "Depolama"),
@@ -97,7 +99,7 @@ static SPEC_CLASSES: LazyLock<[(Regex, &'static str); 5]> = LazyLock::new(|| {
     ]
 });
 
-/// Teknik tablo anahtarı → künye etiketi (konseptteki adlar). Sıra, künyedeki sıradır.
+/// Technical table key → detail label. The order is the display order.
 const TABLE_LABELS: &[(&str, &str)] = &[
     ("CPU Modeli", "İşlemci"),
     ("Grafik Kartı Açıklaması", "Ekran kartı"),
@@ -116,7 +118,7 @@ const TABLE_LABELS: &[(&str, &str)] = &[
     ("Hacim", "Hacim"),
     ("Malzeme", "Malzeme"),
 ];
-/// Künye etiketlerinin konseptteki sırası; listede olmayanlar sonra gelir.
+/// Display order of the detail labels; unlisted ones come last.
 const LABEL_ORDER: &[&str] = &[
     "İşlemci",
     "Ekran kartı",
@@ -127,7 +129,7 @@ const LABEL_ORDER: &[&str] = &[
     "Klavye",
     "Garanti",
 ];
-/// Etiketsiz tablo satırlarında atlanan anahtarlar (kimlik, sıralama, ayrıntı gürültüsü).
+/// Keys skipped among unlabelled table rows (identity, ranking, noise).
 const SPEC_SKIP: &[&str] = &[
     "asin",
     "en çok satanlar",
@@ -145,7 +147,7 @@ const SPEC_SKIP: &[&str] = &[
     "lityum",
     "ürün ağırlığı",
     "birim sayısı",
-    // Pazarlama/oda/desen satırları başlığı tekrarlar ya da bilgi taşımaz.
+    // Marketing/room/pattern rows repeat the title or carry no information.
     "önemli özellik",
     "özellikleri",
     "desen",
@@ -154,13 +156,14 @@ const SPEC_SKIP: &[&str] = &[
 ];
 
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
-    // Captcha atlatılmaya çalışılmaz: vekil de captcha sayfası getirirse açık hata döner.
+    // No attempt to bypass the captcha: if the proxy gets a captcha page too, a clear error is
+    // returned.
     let url = &parsed.original_url;
     let product = super::read_markdown(client, url, |markdown| {
         if is_captcha(markdown) {
-            return Err(format!("Amazon robot doğrulaması istedi (captcha): {url}"));
+            return Err(format!("Amazon asked for a robot check (captcha): {url}"));
         }
-        parse_product(markdown, url).ok_or_else(|| format!("Amazon ürünü okunamadı: {url}"))
+        parse_product(markdown, url).ok_or_else(|| format!("Amazon product unreadable: {url}"))
     })
     .await?;
     Ok(product_post(Platform::Amazon, "Amazon", &product))
@@ -174,7 +177,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         .collect();
     let title_at = title_line(markdown, &lines)?;
     let full_title = clean_text(&TITLE.captures(lines[title_at])?[1]);
-    // Satın alma kutusu (teslimat, stok, satıcı) başlıktan önce, fiyat bloğu başlıktan sonra gelir.
+    // The buy box (delivery, stock, seller) comes before the title, the price block after it.
     let (buy_box, after) = (&lines[..title_at], &lines[title_at + 1..]);
     let price_block = &after[..after
         .iter()
@@ -187,22 +190,23 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         .or_else(|| ASIN_IN_PAGE.captures(markdown))
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())?;
-    // Kısa link (`amzn.to`) başka ülkenin mağazasına çıkabilir: o sayfanın fiyatı okunamaz.
-    // Sayfa başlığı adı büyük harfle yazar ("Amazon.com.tr").
+    // A short link (`amzn.to`) can lead to another country's shop, whose price cannot be read. The
+    // page title writes the name with a capital letter ("Amazon.com.tr").
     if !source_url.contains(STORE_HOST) && !markdown.to_ascii_lowercase().contains(STORE_HOST) {
         return None;
     }
     let clean_url = format!("https://www.{STORE_HOST}/dp/{asin}");
 
-    // Satıcılar teknik özellikleri başlığa virgülle dizer: ilk virgüle kadarı ürün adı,
-    // kalanı künye. Baş kısım çok kısaysa (ör. "Krem, 80 ml") başlık bölünmez.
+    // Sellers list technical specs in the title, separated by commas: the product name is the part
+    // up to the first comma, the rest are details. A title with a very short first part ("Krem, 80
+    // ml") is not split.
     let (head, tail) = match full_title.split_once(", ") {
         Some((head, tail)) if head.chars().count() >= 20 => (head.to_string(), Some(tail)),
         _ => (full_title.clone(), None),
     };
 
-    // Ödenecek fiyat, başlıktan sonraki ilk tutar satırı; taksit tablosu ve "benzer ürün"
-    // fiyatları bloğun dışında kalır.
+    // The price to pay is the first amount line after the title; the instalment table and "similar
+    // product" prices are outside the block.
     let price_line = price_block
         .iter()
         .find(|l| !l.starts_with("Önceki") && AMOUNT.is_match(l));
@@ -232,7 +236,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
             .iter()
             .find_map(|l| DEAL.captures(l))
             .map(|c| clean_text(&c[1]))
-            // Fırsat adı yoksa şablonun önünde yalnız etiket kalır ("Kalan süre:").
+            // Without a deal name only the label remains before the template ("Kalan süre:").
             .filter(|deal| !deal.ends_with(':')),
         savings: price_line
             .and_then(|l| SAVINGS.captures(l))
@@ -275,8 +279,9 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     })
 }
 
-/// Ürün başlığı satırı: sayfanın meta başlığıyla ("Ürün adı : Amazon.com.tr: Moda") başlayan ilk `# `
-/// satırı. Başlıktan önce başka `# ` satırı olabilir ("# Ürün özeti, temel ürün bilgilerini sunar").
+/// Product title line: the first `# ` line that starts like the page's meta title ("Ürün adı :
+/// Amazon.com.tr:
+/// Moda"). Another `# ` line may precede it ("# Ürün özeti, temel ürün bilgilerini sunar").
 fn title_line(markdown: &str, lines: &[&str]) -> Option<usize> {
     let meta = markdown
         .lines()
@@ -287,7 +292,8 @@ fn title_line(markdown: &str, lines: &[&str]) -> Option<usize> {
     let matches_meta = |l: &&str| {
         heading(l).is_some_and(|h| {
             let prefix: String = h.chars().take(20).collect();
-            // Meta başlık markayla başlayabilir ("Fashcolle Dynamic…"), sayfa başlığı markasız.
+            // The meta title may start with the brand ("Fashcolle Dynamic…") while the page title
+            // has none.
             meta.as_deref().is_some_and(|m| m.contains(&prefix))
         })
     };
@@ -297,28 +303,30 @@ fn title_line(markdown: &str, lines: &[&str]) -> Option<usize> {
         .or_else(|| lines.iter().position(|l| heading(l).is_some()))
 }
 
-/// Amazon'un robot doğrulama sayfası (ürün yerine captcha formu).
+/// Amazon's robot check page (a captcha form instead of the product).
 fn is_captcha(markdown: &str) -> bool {
     markdown.contains("/errors/validateCaptcha")
 }
 
-/// Alt metni ürün adıyla başlayan ilk görsel (galeri küçükleri alt metinsiz, bannerlar başka adlı).
+/// First image whose alt text starts with the product name (gallery thumbnails have no alt text,
+/// banners have other names).
 fn image(buy_box: &[&str], title: &str) -> Option<String> {
     let prefix: String = title.chars().take(20).collect();
     buy_box
         .iter()
         .flat_map(|l| IMAGE.captures_iter(l))
-        // Alt metin markayla başlayabilir ("Fashcolle Dynamic…"); sayfa başlığı markasız.
+        // The alt text may start with the brand ("Fashcolle Dynamic…") while the page title has
+        // none.
         .find(|c| clean_text(&c[1]).contains(&prefix))
         .map(|c| IMAGE_SIZE.replace(&c[2], ".$1").into_owned())
 }
 
-/// Etiketli künye: önce başlığın sınıflandırılabilen parçaları, sonra tablodan eşlenen ve
-/// kısa olan satırlar; aynı etiket bir kez, konseptteki sırayla, en çok [`MAX_SPECS`].
+/// Labelled details: first the classifiable parts of the title, then short rows mapped from the
+/// table; each label once, in display order, at most [`MAX_SPECS`].
 fn specs(title_tail: Option<&str>, rows: &[(String, String)]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |label: &str, value: String| {
-        // Aynı değer iki etiketle gelebilir ("Önemli Özellik" / "Özellikleri"): bir kez.
+        // The same value can come with two labels ("Önemli Özellik" / "Özellikleri"): keep one.
         if !value.is_empty() && !out.iter().any(|(l, v)| l == label || *v == value) {
             out.push((label.to_string(), value));
         }
@@ -337,7 +345,7 @@ fn specs(title_tail: Option<&str>, rows: &[(String, String)]) -> Vec<(String, St
         }
     }
     for (key, value) in rows {
-        // "İ".to_lowercase() "i̇" (noktalı) olur; atlama listesi düz "i" ile yazılı.
+        // "İ".to_lowercase() becomes "i̇" (with a combining dot); the skip list uses a plain "i".
         let lower = key.replace('İ', "i").to_lowercase();
         let mapped = TABLE_LABELS.iter().any(|(k, _)| k == key);
         if !mapped
@@ -360,7 +368,7 @@ fn specs(title_tail: Option<&str>, rows: &[(String, String)]) -> Vec<(String, St
     out
 }
 
-/// "1.98 Kilogram" → "1,98 kg"; tek sayı garanti "2" → "2 yıl".
+/// "1.98 Kilogram" → "1,98 kg"; a lone number for the warranty, "2" → "2 yıl".
 fn pretty_value(label: &str, value: &str) -> String {
     match label {
         "Ağırlık" => value
@@ -368,7 +376,7 @@ fn pretty_value(label: &str, value: &str) -> String {
             .replace(" Gram", " g")
             .replace('.', ","),
         "Garanti" if value.bytes().all(|b| b.is_ascii_digit()) => format!("{value} yıl"),
-        // Tablo depolamayı birimsiz yazar ("512"); küçük sayı TB'dir.
+        // The table gives storage without a unit ("512"); a small number is TB.
         "Depolama" => match value.parse::<u32>() {
             Ok(n) if n <= 8 => format!("{n} TB"),
             Ok(n) => format!("{n} GB"),
@@ -383,7 +391,7 @@ fn availability(line: &str) -> Option<String> {
     if let Some(n) = LOW_STOCK.captures(&value) {
         return Some(format!("Son {} adet", &n[1]));
     }
-    // Sıradan "Stokta var" kart için bilgi taşımaz; yalnız az stok / tükendi gösterilir.
+    // A plain "Stokta var" tells nothing on the card; only low stock / sold out is shown.
     let ordinary = value
         .trim_end_matches('.')
         .eq_ignore_ascii_case("Stokta var")
@@ -391,7 +399,7 @@ fn availability(line: &str) -> Option<String> {
     (!value.is_empty() && !ordinary).then(|| truncate_chars(value.trim_end_matches('.'), 40))
 }
 
-/// Metindeki son tutar, "685,00 TL" biçiminde (bitişik "699,00TL" de ayrılır).
+/// Last amount in the text, as "685,00 TL" (a joined "699,00TL" is split too).
 fn amount(text: &str) -> Option<String> {
     AMOUNT
         .captures_iter(text)
@@ -414,7 +422,7 @@ fn brand(raw: &str) -> Option<String> {
     (!brand.is_empty() && brand.chars().any(char::is_alphabetic)).then(|| truncate_chars(brand, 30))
 }
 
-/// Markdown hücresinden düz metin: HTML varlıklarını ve kaçışları çöz, boşlukları toparla.
+/// Plain text from a Markdown cell: decodes HTML entities and escapes, collapses whitespace.
 fn clean_text(raw: &str) -> String {
     unescape_html(&raw.replace('\\', ""))
         .split_whitespace()
@@ -426,7 +434,7 @@ fn clean_text(raw: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Gerçek amazon.com.tr ürün sayfasının datacat çıktısından kısaltılmış örnek.
+    /// Sample shortened from datacat's output for a real amazon.com.tr product page.
     const SAMPLE: &str = r#"URL Source: https://www.amazon.com.tr/dp/B0GHR4L88D
 Markdown Content:
 ---
@@ -503,7 +511,7 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
         assert_eq!(p.store, "Amazon.com.tr");
         assert_eq!(p.brand.as_deref(), Some("MSI"));
         assert_eq!(p.deal.as_deref(), Some("Gülümseten Kasım fırsatı"));
-        // Sayfanın başındaki ilgisiz "1.234,00TL" değil, ödenecek fiyat okunur.
+        // The price to pay is read, not the unrelated "1.234,00TL" at the top of the page.
         assert_eq!(p.price_now.as_deref(), Some("49.911,94 TL"));
         assert_eq!(p.price_was.as_deref(), Some("56.999,00 TL"));
         assert_eq!(p.savings.as_deref(), Some("−%12"));
@@ -617,8 +625,8 @@ Gülümseten Kasım fırsatı NO\_OF\_HOURS saat NO\_OF\_MINUTES dakika Gülüms
         );
     }
 
-    /// Gerçek Fashcolle sayfası: meta başlık ve görsel alt metni markayla başlar, sayfa başlığı
-    /// markasız; önce gelen "Ürün özeti" başlığı link biçimindedir.
+    /// Real Fashcolle page: the meta title and image alt text start with the brand, the page title
+    /// does not; the "Ürün özeti" heading that comes first is a link.
     #[test]
     fn brandless_page_title_matches_branded_meta_and_image() {
         let md = r"Markdown Content:
@@ -636,8 +644,8 @@ title: Fashcolle Dynamic Black Masajlı Oyuncu Koltuğu : Amazon.com.tr: Ev ve Y
         );
     }
 
-    /// Datacat'in HTML artıklı ikinci biçimi (gerçek Lenovo sayfasından): satır başı boşluk,
-    /// `_` italik, parantez içi boşluk, kaçışlı `\-%`.
+    /// Datacat's second form with HTML leftovers (from a real Lenovo page): leading space, `_`
+    /// italics, spaces in parentheses, escaped `\-%`.
     #[test]
     fn second_datacat_format_is_read_too() {
         let md = r#"Markdown Content:
@@ -660,7 +668,10 @@ title: Lenovo IdeaPad Slim 3 Intel Core 5 320 16GB 512GB SSD 15.3&quot; WUXGA Fr
         assert_eq!(p.deal.as_deref(), Some("365 günün en düşük fiyatı"));
         let unnamed = md.replace("365 günün en düşük fiyatı NO", "Kalan süre: NO");
         let p2 = parse_product(&unnamed, "https://amzn.eu/d/x").unwrap();
-        assert_eq!(p2.deal, None, "adsız geri sayım etiketi rozet sayılmamalı");
+        assert_eq!(
+            p2.deal, None,
+            "a countdown label without a name must not count as a badge"
+        );
         assert_eq!(p.price_now.as_deref(), Some("38.999,00 TL"));
         assert_eq!(p.price_was.as_deref(), Some("39.999,00 TL"));
         assert_eq!(p.savings.as_deref(), Some("−%3"));

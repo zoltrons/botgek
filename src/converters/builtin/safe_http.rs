@@ -26,8 +26,8 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || ip.is_documentation())
 }
 
-/// Adres herkese açık (global unicast) mı? Önizleme sınırının tek kaynağıdır: hem buradaki
-/// istek yolu hem de [`super::preview`] medya denetimi bu kuralı kullanır.
+/// Is the address public (global unicast)? The only source of the preview boundary: both the
+/// request path here and the media check in [`super::preview`] use this rule.
 pub(super) fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => public_v4(ip),
@@ -42,7 +42,7 @@ pub(super) fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Yalnızca kimlik bilgisi taşımayan, standart portlu HTTP(S) adreslerine izin verilir.
+/// Only HTTP(S) addresses on standard ports without credentials are allowed.
 pub(super) fn allowed_endpoint(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
@@ -57,9 +57,9 @@ fn validate_url(url: &Url) -> Result<(), String> {
     Ok(())
 }
 
-/// `host`'u çözer; sonuç boşsa, 16 adresten fazlaysa ya da herkese açık olmayan bir adres
-/// içeriyorsa reddeder. Dönen adresler bağlantıyı sabitlemek içindir: ikinci bir DNS sorgusu
-/// rebinding'e kapı açardı.
+/// Resolves `host`; rejects an empty result, more than 16 addresses or any address that is not
+/// public. The returned addresses are for pinning the connection: a second DNS lookup would allow
+/// rebinding.
 pub(super) async fn resolve_public(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
         .await
@@ -73,15 +73,14 @@ pub(super) async fn resolve_public(host: &str, port: u16) -> Result<Vec<SocketAd
     Ok(addresses)
 }
 
-/// Sabitlenmiş istemcinin yeniden kullanılabileceği süre (bağlantı havuzunun boşta kalma
-/// süresiyle aynı).
+/// How long a pinned client can be reused (same as the idle time of the connection pool).
 const PINNED_CLIENT_TTL: Duration = Duration::from_secs(90);
-/// Aynı anda tutulan en fazla sabitlenmiş istemci.
+/// Maximum pinned clients held at once.
 const PINNED_CLIENT_LIMIT: u64 = 32;
 
 type PinnedKey = (String, Vec<SocketAddr>);
 
-/// Doğrulanmış adreslere sabitlenmiş istemciler (`moka::sync::Cache`).
+/// Clients pinned to validated addresses (`moka::sync::Cache`).
 static PINNED_CLIENTS: LazyLock<moka::sync::Cache<PinnedKey, reqwest::Client>> =
     LazyLock::new(|| {
         moka::sync::Cache::builder()
@@ -125,9 +124,9 @@ pub async fn preview(raw: &str) -> Result<(String, String), String> {
         .map_err(|_| "preview is not UTF-8".into())
 }
 
-/// Güvenilmeyen bir adrese GET atar: her hop'ta adres doğrulanır, DNS sonucu yalnızca herkese
-/// açık IP'lerden oluşmalıdır ve bağlantı tam bu adreslere sabitlenir. En fazla üç yönlendirme
-/// elle izlenir. Başarılı (2xx) yanıt, varılan son adresle birlikte döner; gövde okunmamıştır.
+/// Sends a GET to an untrusted address: every hop is validated, DNS must return only public IPs and
+/// the connection is pinned to exactly those. At most three redirects are followed by hand. Returns
+/// a successful (2xx) response with the final address; the body has not been read.
 pub async fn public_get(
     raw: &str,
     timeout: Duration,
@@ -136,7 +135,7 @@ pub async fn public_get(
     public_get_with(raw, timeout, user_agent, &[]).await
 }
 
-/// [`public_get`] ile aynı, her hop'ta ek başlıklar (ör. TikTok çerezi ve Referer) gönderir.
+/// Same as [`public_get`], but sends extra headers on every hop (e.g. TikTok's cookie and Referer).
 pub async fn public_get_with(
     raw: &str,
     timeout: Duration,
@@ -157,7 +156,8 @@ pub async fn public_get_with(
             .get(url.clone())
             .timeout(timeout)
             .header("user-agent", user_agent);
-        // Çerez yalnızca ilk adresin sitesine ve HTTPS→HTTP düşürülmeden gönderilir.
+        // A cookie is sent only to the site of the first address and never after an HTTPS→HTTP
+        // downgrade.
         let send_cookie = site(host).eq_ignore_ascii_case(&first_site)
             && (!initial_https || url.scheme() == "https");
         for (name, value) in headers {
@@ -183,8 +183,9 @@ pub async fn public_get_with(
     Err("too many preview redirects".into())
 }
 
-/// Host'un kayıtlı alan adı, Public Suffix List'e göre (`v16-webapp.tiktok.com` → `tiktok.com`,
-/// `a.example.co.uk` → `example.co.uk`). IP adresi ve sonek dışı ad olduğu gibi döner.
+/// Registrable domain of a host by the Public Suffix List (`v16-webapp.tiktok.com` → `tiktok.com`,
+/// `a.example.co.uk` → `example.co.uk`). IP addresses and names without a known suffix are returned
+/// unchanged.
 fn site(host: &str) -> &str {
     let host = host.trim_end_matches('.');
     if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
@@ -248,9 +249,9 @@ mod tests {
             |addresses: &[SocketAddr]| PINNED_CLIENTS.contains_key(&pinned_key(host, addresses));
 
         pinned_client(host, &[second, first]).unwrap();
-        // Sıra fark etmez: aynı küme aynı istemciyi kullanır.
+        // Order does not matter: the same set uses the same client.
         assert!(cached(&[first, second]));
-        // Farklı (yeniden çözülmüş) bir küme eski istemciyi asla kullanmaz.
+        // A different (newly resolved) set never uses the old client.
         assert!(!cached(&[first]));
         pinned_client(host, &[first]).unwrap();
         assert!(cached(&[first]));

@@ -1,14 +1,15 @@
-//! Pixiv eseri: sitenin kendi web istemcisinin kullandığı `/ajax/illust/{id}` uç noktasından
-//! okunur (oturum gerektirmez). Başlık, açıklama, etiketler, sanatçı, tarih, beğeni/yer imi/
-//! izlenme/yorum sayıları ve çok sayfalı eserlerin tüm sayfaları (`/pages`) alınır.
+//! Pixiv artwork: read from `/ajax/illust/{id}`, the endpoint of the site's own web client (no
+//! session needed). Has the title, description, tags, artist, date, like/bookmark/view/comment
+//! counts and all pages of multi-page works (`/pages`).
 //!
-//! `i.pximg.net` yalnızca Pixiv'in `Referer`'ı ile görsel verir ve Discord'un medya vekili bu
-//! başlığı gönderemez. Görseller indirilmez; datacat vekilinin `/pximg/` yolu aynı dosyayı Pixiv'in
-//! `Referer`'ıyla çekip akıtır (yalnız `i.pximg.net`, Cloudflare önbellekli) ve kart o bağlantıyla
-//! gömülür. Uç nokta belgelenmemiştir: okunamazsa sayfanın genel önizlemesine düşülür.
+//! `i.pximg.net` serves images only with Pixiv's `Referer`, which Discord's media proxy cannot
+//! send. The images are not downloaded; the datacat proxy's `/pximg/` path fetches the same file
+//! with that `Referer` and streams it (only `i.pximg.net`, cached by Cloudflare), and the card
+//! embeds that link. The endpoint is undocumented: if it is unreadable the page's generic preview
+//! is used.
 //!
-//! Üçüncü taraf aynalar (`i.pixiv.re` soğukken 15–25 sn, phixiv) yerine kendi vekilimiz: soğuk
-//! görsel ~2 sn, önbellekten ~0,4 sn (2026-12 ölçümü).
+//! Our own proxy replaces third-party mirrors (`i.pixiv.re` takes 15–25 s when cold, phixiv): a
+//! cold image takes ~2 s, a cached one ~0.4 s (measured 2026-12).
 
 use serde::Deserialize;
 use tracing::debug;
@@ -19,7 +20,7 @@ use crate::converters::parser::{ParsedPost, Platform};
 
 const PIXIV: &str = "https://www.pixiv.net";
 const PXIMG: &str = "https://i.pximg.net/";
-/// Açıklamanın altında gösterilecek en fazla etiket.
+/// Maximum tags shown below the description.
 const MAX_TAGS: usize = 6;
 
 #[derive(Debug, Deserialize)]
@@ -32,14 +33,14 @@ struct Envelope<T> {
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::struct_field_names,
-    reason = "alan adları dış API JSON anahtarlarının aynası"
+    reason = "the field names mirror the external API's JSON keys"
 )]
 struct Illust {
     illust_id: String,
     illust_title: String,
     #[serde(default)]
     illust_comment: String,
-    /// 0 illüstrasyon, 1 manga, 2 ugoira (hareketli).
+    /// 0 illustration, 1 manga, 2 ugoira (animated).
     #[serde(default)]
     illust_type: u8,
     user_id: String,
@@ -57,10 +58,10 @@ struct Illust {
     comment_count: u64,
     #[serde(default = "one")]
     page_count: u32,
-    /// 0 herkese açık, 1 R-18, 2 R-18G.
+    /// 0 public, 1 R-18, 2 R-18G.
     #[serde(default)]
     x_restrict: u8,
-    /// 2: yapay zekâ ile üretilmiş.
+    /// 2: made with AI.
     #[serde(default)]
     ai_type: u8,
     urls: Urls,
@@ -96,7 +97,7 @@ struct Page {
     height: Option<u32>,
 }
 
-/// Pixiv eserini çeker ve karta dönüştürür.
+/// Fetches a Pixiv artwork and turns it into a card.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let Some(id) = artwork_id(&parsed.original_url) else {
         return preview::fetch(parsed, Platform::Pixiv).await;
@@ -110,11 +111,11 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     let illust = match illust.and_then(|e| unwrap(e, &id)) {
         Ok(illust) => illust,
         Err(reason) => {
-            debug!("Pixiv eseri okunamadı, genel önizlemeye düşülüyor: {reason}");
+            debug!("Pixiv artwork unreadable, falling back to the generic preview: {reason}");
             return preview::fetch(parsed, Platform::Pixiv).await;
         }
     };
-    // Sayfa listesi yalnızca ek sayfalar içindir; okunamazsa ilk sayfa yeterlidir.
+    // The page list is only for the extra pages; if it is unreadable the first page is enough.
     let pages = pages.and_then(|e| unwrap(e, &id)).unwrap_or_default();
     illust_post(&illust, &pages)
 }
@@ -125,11 +126,11 @@ fn unwrap<T>(envelope: Envelope<T>, id: &str) -> Result<T, String> {
             error: false,
             body: Some(body),
         } => Ok(body),
-        _ => Err(format!("Pixiv eseri bulunamadı: {id}")),
+        _ => Err(format!("Pixiv artwork not found: {id}")),
     }
 }
 
-/// `https://www.pixiv.net/[xx/]artworks/{id}` (ayrıştırıcının kanonik biçimi) → id.
+/// `https://www.pixiv.net/[xx/]artworks/{id}` (the parser's canonical form) → id.
 fn artwork_id(url: &str) -> Option<String> {
     let path = url.strip_prefix(PIXIV)?;
     let id = path.rsplit_once("/artworks/")?.1;
@@ -137,7 +138,7 @@ fn artwork_id(url: &str) -> Option<String> {
     valid.then(|| id.to_string())
 }
 
-/// `i.pximg.net` görselinin yolu; yalnızca güvenli karakterler kabul edilir.
+/// Path of an `i.pximg.net` image; only safe characters are accepted.
 fn pximg_path(url: &str) -> Option<&str> {
     let path = url.strip_prefix(PXIMG)?;
     let safe = !path.is_empty()
@@ -147,19 +148,19 @@ fn pximg_path(url: &str) -> Option<&str> {
     safe.then_some(path)
 }
 
-/// `i.pximg.net` adresinin datacat `/pximg/` karşılığı (vekil `Referer`'ı kendisi ekler).
+/// The datacat `/pximg/` equivalent of an `i.pximg.net` address (the proxy adds the `Referer`).
 fn mirror(url: &str) -> Option<String> {
     pximg_path(url).map(|path| format!("{}pximg/{path}", super::DATACAT))
 }
 
-/// Açıklama HTML'idir: satır sonları korunur, `jump.php` yönlendirmeleri hedef adrese açılır,
-/// kalan etiketler atılır.
+/// The description is HTML: line breaks are kept, `jump.php` redirects are expanded to their target
+/// and the remaining tags dropped.
 pub(super) fn comment_text(html: &str) -> String {
     static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?is)<a\s[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#).expect("geçerli regex")
+        regex::Regex::new(r#"(?is)<a\s[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#).expect("valid regex")
     });
     static TAG: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<[^>]*>").expect("geçerli regex"));
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<[^>]*>").expect("valid regex"));
     let text = html
         .replace("<br />", "\n")
         .replace("<br/>", "\n")
@@ -220,7 +221,7 @@ fn image(url: &Urls, width: Option<u32>, height: Option<u32>) -> Option<Media> {
 fn illust_post(illust: &Illust, pages: &[Page]) -> Result<BuiltinPost, String> {
     let title = illust.illust_title.trim();
     if title.is_empty() && illust.user_name.trim().is_empty() {
-        return Err(format!("Pixiv eseri boş: {}", illust.illust_id));
+        return Err(format!("Pixiv artwork is empty: {}", illust.illust_id));
     }
     let mut author = Author::new(illust.user_name.trim(), illust.user_account.trim());
     if illust.user_id.bytes().all(|b| b.is_ascii_digit()) && !illust.user_id.is_empty() {
@@ -293,7 +294,7 @@ fn illust_post(illust: &Illust, pages: &[Page]) -> Result<BuiltinPost, String> {
 mod tests {
     use super::*;
 
-    /// Canlı `/ajax/illust` yanıtından kısaltılmış örnek.
+    /// Sample shortened from a live `/ajax/illust` response.
     const ILLUST_JSON: &str = r#"{"error":false,"message":"","body":{
         "illustId":"151194171","illustTitle":"女の子になっちゃったダウナーくんの日々",
         "illustComment":"番外編15.5話です！<br />【Amazon】 <a href=\"/jump.php?https%3A%2F%2Flink.amazon%2FB00B5FUqK\" target=\"_blank\">https://link.amazon/B00B5FUqK</a> &amp; more",
@@ -422,7 +423,9 @@ mod tests {
             user_comment: None,
             original_url: url,
         };
-        let post = fetch(&client, &parsed).await.expect("eser okunmalı");
+        let post = fetch(&client, &parsed)
+            .await
+            .expect("the artwork must be read");
         println!("{post:#?}");
         assert_eq!(post.author.handle, "norito_a");
         assert!(post.media.len() > 1);

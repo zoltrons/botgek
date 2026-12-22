@@ -1,22 +1,22 @@
-//! Letterboxd film, kullanıcı incelemesi ve kullanıcı profili kartları (native, Components V2).
+//! Letterboxd film, user review and user profile cards (native, Components V2).
 //!
-//! Veri giriş/API anahtarı gerektirmeyen herkese açık sayfalardan okunur:
-//! - **Film sayfası** (`/film/{slug}/`): JSON-LD `Movie` nesnesi başlık, poster, yönetmen,
-//!   oyuncular, türler, ülke, süre, açıklama ve Letterboxd ortalamasını (`aggregateRating`)
-//!   taşır; HTML'den slogan, orijinal ad, yıl, fragman ve IMDb/TMDB bağlantıları alınır.
-//! - **İnceleme sayfası** (`/{kullanıcı}/film/{slug}/`): JSON-LD `Review` nesnesi yazarı,
-//!   puanı, metni (paragraflarıyla) ve tarihi taşır; HTML'den beğeni sayısı, kalp, yeniden
-//!   izleme, izleme tarihi ve spoiler uyarısı okunur.
-//! - **Profil sayfası** (`/{kullanıcı}/`): JSON-LD yoktur. HTML'den görünen ad, avatar, rozet
-//!   (Pro/Patron/HQ), bio, istatistikler (film, bu yıl, liste, takip, takipçi), konum,
-//!   favori filmler ve son etkinlik okunur.
+//! Data comes from public pages that need no login or API key:
+//! - **Film page** (`/film/{slug}/`): the JSON-LD `Movie` object has the title, poster, director,
+//!   cast, genres, country, runtime, description and Letterboxd average (`aggregateRating`);
+//!   tagline, original title, year, trailer and IMDb/TMDB links come from the HTML.
+//! - **Review page** (`/{user}/film/{slug}/`): the JSON-LD `Review` object has the author, rating,
+//!   text (with paragraphs) and date; likes, heart, rewatch, watch date and spoiler warning come
+//!   from the HTML.
+//! - **Profile page** (`/{user}/`): no JSON-LD. Display name, avatar, badge (Pro/Patron/HQ), bio,
+//!   statistics (films, this year, lists, following, followers), location, favorite films and
+//!   recent activity come from the HTML.
 //!
-//! Cloudflare, Letterboxd'un profil ve numaralı inceleme sayfalarını sıradan User-Agent'lara
-//! 403 ile kapatır. Discord'un bağlantı botu tanıtıcısı bu kuraldan muaftır; bot da çıktısını
-//! Discord kartı olarak ürettiği için aynı tanıtıcıyı kullanır ve sonuna kendi adını ekler
-//! (bkz. [`LETTERBOXD_USER_AGENT`]). Sayfa yine okunamazsa inceleme kartı, incelemenin kime
-//! ait olduğunu bağlantısıyla belirten film kartına düşer. `boxd.it` kısa linkleri hedefe
-//! çözülür; yanıt engellenmiş olsa bile varılan adres hedefi belirler.
+//! Cloudflare answers 403 to ordinary User-Agents on Letterboxd's profile and numbered review
+//! pages. Discord's link bot identifier is exempt; since the bot's output is a Discord card too, it
+//! uses that identifier with its own name appended (see [`LETTERBOXD_USER_AGENT`]). If the page is
+//! still unreadable, a review falls back to the film card with a linked note about whose review it
+//! is. `boxd.it` short links are resolved to their target; the final address identifies it even
+//! when the response is blocked.
 
 use std::sync::LazyLock;
 
@@ -32,15 +32,15 @@ use crate::converters::parser::{ParsedPost, Platform, letterboxd_profile_user, p
 use crate::utils::truncate_chars;
 
 const LETTERBOXD: &str = "https://letterboxd.com";
-/// Letterboxd yeşili (logodaki üç noktadan): film kartı.
+/// Letterboxd green (from the three dots of the logo): film card.
 const LETTERBOXD_GREEN: u32 = 0x00E054;
-/// Letterboxd turuncusu: kullanıcı incelemesi kartı.
+/// Letterboxd orange: user review card.
 const LETTERBOXD_ORANGE: u32 = 0xFF8000;
-/// Letterboxd mavisi (logodaki üç noktadan): kullanıcı profili kartı.
+/// Letterboxd blue (from the three dots of the logo): user profile card.
 const LETTERBOXD_BLUE: u32 = 0x40BCF4;
 
-/// Botun kendi (application) emojisi: her sunucuda görünür. Kart gönderimden bağımsız
-/// önbelleğe alınan kaynak veri olduğu için ikonlar ayar değil sabittir (Spotify logoları gibi).
+/// The bot's own (application) emoji, visible in every server. The card is cached source data,
+/// independent of sending, so icons are constants rather than settings (like the Spotify logos).
 #[derive(Debug, Clone, Copy)]
 struct Emoji {
     name: &'static str,
@@ -48,18 +48,18 @@ struct Emoji {
 }
 
 impl Emoji {
-    /// Metin içindeki biçim: `<:ad:id>`.
+    /// Form used in text: `<:name:id>`.
     fn tag(self) -> String {
         format!("<:{}:{}>", self.name, self.id)
     }
 
-    /// Buton `emoji` alanı.
+    /// Button `emoji` field.
     fn json(self) -> Value {
         json!({ "name": self.name, "id": self.id })
     }
 }
 
-// Letterboxd'un kendi sprite'ından üretilen ikonlar.
+// Icons made from Letterboxd's own sprite.
 const EMOJI_LOGO: Emoji = Emoji {
     name: "letterboxd",
     id: "1563865506841362505",
@@ -121,25 +121,25 @@ const EMOJI_PATRON: Emoji = Emoji {
     id: "1563865493029257216",
 };
 
-/// Cloudflare, profil ve numaralı inceleme sayfalarını sıradan User-Agent'lara 403 ile kapatır.
-/// Discord'un bağlantı botu tanıtıcısı bu kapıdan geçer; sonuna botun kendi adı eklenir ki
-/// istekler tamamen anonim görünmesin ve sunucu tarafında ayırt edilebilsin.
+/// Cloudflare answers 403 to ordinary User-Agents on profile and numbered review pages. Discord's
+/// link bot identifier passes; the bot's own name is appended so its requests are not anonymous and
+/// can be told apart on the server side.
 static LETTERBOXD_USER_AGENT: LazyLock<String> = LazyLock::new(|| {
     format!("Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com) {USER_AGENT}")
 });
 
-/// Kartta gösterilen açıklama ve inceleme metni sınırları; `PREVIEW_CHARS`'tan sonrası
-/// "Devamını göster" bölümünde kapalı durur.
+/// Limits of the description and review text on the card; anything past `PREVIEW_CHARS` sits
+/// collapsed under "Devamını göster".
 const SYNOPSIS_LIMIT: usize = 1_500;
 const REVIEW_LIMIT: usize = 2_500;
-/// Takip akışının embed'inde açılır bölüm yoktur; inceleme daha kısa tutulur.
+/// The follow feed's embed has no collapsible section, so its review is shorter.
 const EMBED_REVIEW_LIMIT: usize = 1_500;
 const PREVIEW_CHARS: usize = 500;
-/// Gizli metin kapalıyken kara şeritten ibarettir; kısa tutulur.
+/// Hidden text is just a black bar while closed; keep it short.
 const SPOILER_LIMIT: usize = 280;
-/// Son etkinlikte uzun film adı kısaltılır: yıldızlar ve ikonlarla tek satırda kalsın.
+/// Long film names in recent activity are shortened to fit one line with stars and icons.
 const ACTIVITY_TITLE_LIMIT: usize = 36;
-/// Profil bio'su ve listeleri için kart sınırları.
+/// Card limits for the profile bio and lists.
 const BIO_LIMIT: usize = 1_200;
 const MAX_CAST: usize = 3;
 const MAX_GENRES: usize = 4;
@@ -149,138 +149,136 @@ const MAX_PROFILE_LINKS: usize = 2;
 
 static TARGET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https://letterboxd\.com/(?:film/([a-z0-9-]+)/|([A-Za-z0-9_]+)/film/([a-z0-9-]+)/(?:([0-9]{1,6})/)?)")
-        .expect("geçerli Letterboxd hedef regex")
+        .expect("valid Letterboxd target regex")
 });
 static JSON_LD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<script type="application/ld\+json">(.*?)</script>"#)
-        .expect("geçerli JSON-LD regex")
+        .expect("valid JSON-LD regex")
 });
 static CDATA_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/").expect("geçerli yorum regex"));
+    LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/").expect("valid comment regex"));
 static YEAR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"<span class="releasedate"><a href="/films/year/([0-9]{4})/">"#)
-        .expect("geçerli yıl regex")
+        .expect("valid year regex")
 });
 static TAGLINE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)<h4 class="tagline">(.*?)</h4>"#).expect("geçerli slogan regex")
+    Regex::new(r#"(?s)<h4 class="tagline">(.*?)</h4>"#).expect("valid tagline regex")
 });
 static ORIGINAL_NAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<h2 class="originalname"[^>]*>(.*?)</h2>"#)
-        .expect("geçerli orijinal ad regex")
+        .expect("valid original title regex")
 });
 static RUNTIME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"text-footer">\s*([0-9]{1,4})(?:&nbsp;|\s)mins"#).expect("geçerli süre regex")
+    Regex::new(r#"text-footer">\s*([0-9]{1,4})(?:&nbsp;|\s)mins"#).expect("valid runtime regex")
 });
 static IMDB_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"href="https?://www\.imdb\.com/title/(tt[0-9]{5,10})/"#)
-        .expect("geçerli IMDb regex")
+    Regex::new(r#"href="https?://www\.imdb\.com/title/(tt[0-9]{5,10})/"#).expect("valid IMDb regex")
 });
 static TMDB_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"href="https://www\.themoviedb\.org/(movie|tv)/([0-9]{1,10})/?""#)
-        .expect("geçerli TMDB regex")
+        .expect("valid TMDB regex")
 });
 static TRAILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"class="[^"]*js-video-zoom[^"]*"[^>]*?\bhref="//www\.youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{6,20})"#)
-        .expect("geçerli fragman regex")
+        .expect("valid trailer regex")
 });
 static TAG_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").expect("geçerli etiket regex"));
+    LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").expect("valid tag regex"));
 static WATCHED_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)class="view-date">\s*Watched\s*<a href="/[^/"]+/diary/for/([0-9]{4})/([0-9]{2})/([0-9]{2})/""#)
-        .expect("geçerli izleme tarihi regex")
+        .expect("valid watch date regex")
 });
 static LIKES_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)review-like".{0,800}?data-count="([0-9]{1,12})""#)
-        .expect("geçerli beğeni regex")
+    Regex::new(r#"(?s)review-like".{0,800}?data-count="([0-9]{1,12})""#).expect("valid like regex")
 });
-/// Poster bileşeninin çözülecek poster bilgisi (JSON, HTML varlıklarıyla kaçışlı). Sahibi
-/// özel poster seçtiyse `preferredAlternativePosterId` taşır.
+/// Poster data that the poster component resolves (JSON with HTML entities). Contains
+/// `preferredAlternativePosterId` if the owner chose a custom poster.
 static RESOLVABLE_POSTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"data-resolvable-poster-path='([^']{1,2000})'")
-        .expect("geçerli çözülebilir poster regex")
+        .expect("valid resolvable poster regex")
 });
 static AVATAR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<a class="avatar[^"]*" href="/([A-Za-z0-9_]+)/"\s*>\s*<img src="(https://(?:a\.ltrbxd\.com|secure\.gravatar\.com)/[^"]+)""#)
-        .expect("geçerli avatar regex")
+        .expect("valid avatar regex")
 });
-/// CDN'deki yeniden boyutlandırılmış görselin boyut parçası (`-0-230-0-345-crop`).
+/// Size part of a resized image on the CDN (`-0-230-0-345-crop`).
 static CROP_SIZE_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-0-\d{1,4}-0-\d{1,4}-crop").expect("geçerli boyut regex"));
+    LazyLock::new(|| Regex::new(r"-0-\d{1,4}-0-\d{1,4}-crop").expect("valid size regex"));
 
-// ── Profil sayfası ─────────────────────────────────────────────────────────────
+// Profile page
 static PROFILE_HEADER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<(?:div|section) class="profile-header[^"]*"[^>]*>"#)
-        .expect("geçerli profil başlığı regex")
+        .expect("valid profile header regex")
 });
 static PROFILE_H1_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<h1 class="person-display-name[^"]*"[^>]*>(.*?)</h1>"#)
-        .expect("geçerli profil adı regex")
+        .expect("valid profile name regex")
 });
 static PROFILE_LABEL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)<span class="label">(.*?)</span>"#).expect("geçerli profil etiketi regex")
+    Regex::new(r#"(?s)<span class="label">(.*?)</span>"#).expect("valid profile label regex")
 });
-/// İnceleme sayfasında "Review by" başlığının bulunduğu blok: yalnızca inceleme sahibinin rozetini
-/// içerir (sayfadaki diğer kullanıcıların rozetleri bu bloğun dışındadır).
+/// The block with the "Review by" heading on a review page. It contains only the reviewer's badge;
+/// other users' badges are outside it.
 static REVIEW_HEADER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)<div class="person-summary.*?</h1>"#).expect("geçerli inceleme başlığı regex")
+    Regex::new(r#"(?s)<div class="person-summary.*?</h1>"#).expect("valid review heading regex")
 });
 static PROFILE_BADGE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)<span class="badge[^"]*">(.*?)</span>"#).expect("geçerli rozet regex")
+    Regex::new(r#"(?s)<span class="badge[^"]*">(.*?)</span>"#).expect("valid badge regex")
 });
 static PROFILE_AVATAR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<div class="profile-avatar">.*?<img src="([^"]+)""#)
-        .expect("geçerli profil avatarı regex")
+        .expect("valid profile avatar regex")
 });
 static PROFILE_BIO_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<div class="[^"]*js-bio-content[^"]*"[^>]*>(.*?)</div>"#)
-        .expect("geçerli profil bio regex")
+        .expect("valid profile bio regex")
 });
 static PROFILE_STAT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?s)<h4 class="profile-statistic[^"]*"[^>]*>.*?<span class="value">([^<]+)</span><span[^>]*>([^<]+)</span>"#,
     )
-    .expect("geçerli profil istatistiği regex")
+    .expect("valid profile statistic regex")
 });
 static PROFILE_METADATUM_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<(?:div|a) class="metadatum[^"]*"[^>]*>(.*?)</(?:div|a)>"#)
-        .expect("geçerli profil meta regex")
+        .expect("valid profile meta regex")
 });
 static PROFILE_HREF_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)<a [^>]*href="(https?://[^"]+)""#).expect("geçerli profil bağlantısı regex")
+    Regex::new(r#"(?s)<a [^>]*href="(https?://[^"]+)""#).expect("valid profile link regex")
 });
 static PROFILE_ITEM_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)data-item-name="([^"]+)"[^>]*?data-item-link="([^"]+)""#)
-        .expect("geçerli profil öğesi regex")
+        .expect("valid profile item regex")
 });
 static PROFILE_TARGET_LINK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"data-target-link="([^"]+)""#).expect("geçerli profil etkinlik bağlantısı regex")
+    Regex::new(r#"data-target-link="([^"]+)""#).expect("valid profile activity link regex")
 });
 static PROFILE_RATED_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"class="rating rated-([0-9]{1,2})""#).expect("geçerli profil puanı regex")
+    Regex::new(r#"class="rating rated-([0-9]{1,2})""#).expect("valid profile rating regex")
 });
-/// Bio HTML'ini paragraflara çevirirken blok ve satır kıran etiketler.
+/// Tags that break blocks and lines when the bio HTML is turned into paragraphs.
 static PROFILE_PARAGRAPH_BREAK_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)</p\s*>|</div\s*>").expect("geçerli paragraf kırma regex"));
+    LazyLock::new(|| Regex::new(r"(?i)</p\s*>|</div\s*>").expect("valid paragraph break regex"));
 static PROFILE_BR_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("geçerli satır kırma regex"));
+    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("valid line break regex"));
 static RSS_ITEM_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<item>(.*?)</item>").expect("geçerli RSS öğe regex"));
+    LazyLock::new(|| Regex::new(r"(?s)<item>(.*?)</item>").expect("valid RSS item regex"));
 static RSS_IMAGE_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"<img src="([^"]+)""#).expect("geçerli RSS görsel regex"));
+    LazyLock::new(|| Regex::new(r#"<img src="([^"]+)""#).expect("valid RSS image regex"));
 static OG_IMAGE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)<meta\s+property="og:image"\s+content="([^"]+)""#)
-        .expect("geçerli og:image regex")
+        .expect("valid og:image regex")
 });
 
 static OG_TITLE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)<meta\s+property="og:title"\s+content="([^"]+)""#)
-        .expect("geçerli og:title regex")
+        .expect("valid og:title regex")
 });
 static SEARCH_RESULT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"data-item-slug="([a-z0-9-]+)""#).expect("geçerli arama sonucu regex")
+    Regex::new(r#"data-item-slug="([a-z0-9-]+)""#).expect("valid search result regex")
 });
 
-/// Kart hedefi: film, kullanıcı incelemesi (yeniden izlemede kayıt numarasıyla), profil.
+/// Card target: a film, a user review (with the entry number for a rewatch) or a profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
     Film {
@@ -298,8 +296,8 @@ enum Target {
 
 impl Target {
     fn from_url(url: &str) -> Option<Self> {
-        // Profil yolu tek parçadır; `letterboxd_profile_user` film/inceleme alt yollarını,
-        // sabit sayfaları (`/films/`, `/about/` …) ve geçersiz adları eler.
+        // A profile path has a single segment; `letterboxd_profile_user` rejects film/review
+        // subpaths, fixed pages (`/films/`, `/about/` …) and invalid names.
         if let Some(user) = letterboxd_profile_user(url) {
             return Some(Self::Profile { user });
         }
@@ -323,7 +321,7 @@ impl Target {
         }
     }
 
-    /// Filmin sayfası; profil hedefinde film yoktur.
+    /// The film's page; a profile target has no film.
     fn film_url(&self) -> Option<String> {
         self.slug().map(film_page_url)
     }
@@ -344,14 +342,14 @@ fn film_page_url(slug: &str) -> String {
     format!("{LETTERBOXD}/film/{slug}/")
 }
 
-/// Bir Letterboxd sayfası: varılan adres ve (yalnızca 2xx'te) gövde.
+/// A Letterboxd page: the final address and (only on 2xx) the body.
 struct Page {
     url: String,
     status: u16,
     body: Option<String>,
 }
 
-/// Letterboxd bağlantısını karta dönüştürür.
+/// Turns a Letterboxd link into a card.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let (target, page) = resolve(client, &parsed.original_url).await?;
     match &target {
@@ -360,7 +358,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
             let html = page
                 .body
                 .as_deref()
-                .ok_or_else(|| format!("Letterboxd film sayfası alınamadı: {film_url}"))?;
+                .ok_or_else(|| format!("Letterboxd film page could not be fetched: {film_url}"))?;
             let film = parse_film(html, &film_url)?;
             Ok(film_post(&film, None))
         }
@@ -373,16 +371,16 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
                 }
                 return Ok(review_post(&review));
             }
-            // İnceleme sayfası engellendi ya da okunamadı: film kartı + inceleme notu.
+            // The review page was blocked or unreadable: film card + review note.
             debug!(
-                "Letterboxd inceleme sayfası okunamadı, film kartına düşülüyor: {}",
+                "Letterboxd review page unreadable, falling back to the film card: {}",
                 target.url()
             );
             let film_url = film_page_url(slug);
             let film_page = get_page(client, &film_url).await?;
             let html = film_page
                 .body
-                .ok_or_else(|| format!("Letterboxd film sayfası alınamadı: {film_url}"))?;
+                .ok_or_else(|| format!("Letterboxd film page could not be fetched: {film_url}"))?;
             let film = parse_film(&html, &film_url)?;
             Ok(film_post(
                 &film,
@@ -395,7 +393,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
         Target::Profile { .. } => {
             let html = page.body.as_deref().ok_or_else(|| {
                 format!(
-                    "Letterboxd profil sayfası alınamadı (Cloudflare engeli olabilir): {}",
+                    "Letterboxd profile page could not be fetched (possibly blocked by Cloudflare): {}",
                     target.url()
                 )
             })?;
@@ -405,21 +403,23 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     }
 }
 
-/// Bağlantıyı hedefe ve sayfasına çözer. `boxd.it` kısa linki tek istekte hem çözülür hem
-/// indirilir; hedefi belirleyen, gövde değil varılan adrestir (engelli sayfa da hedef verir).
+/// Resolves the link to its target and page. A `boxd.it` short link is resolved and downloaded in
+/// one request; the final address, not the body, decides the target (a blocked page still yields
+/// one).
 async fn resolve(client: &reqwest::Client, original_url: &str) -> Result<(Target, Page), String> {
     let page = get_page(client, original_url).await?;
     let target = Target::from_url(&page.url)
         .or_else(|| Target::from_url(original_url))
-        .ok_or_else(|| format!("Letterboxd hedefi çözümlenemedi: {original_url}"))?;
+        .ok_or_else(|| format!("Letterboxd target could not be resolved: {original_url}"))?;
     Ok((target, page))
 }
 
-/// Sayfayı indirir. Durum 2xx değilse gövde okunmaz ama varılan adres yine döner (kısa link
-/// çözümü ve engelli inceleme yedeği bunu kullanır). Yalnızca `letterboxd.com`'a varılabilir.
+/// Downloads the page. On a non-2xx status the body is not read but the final address is still
+/// returned (used by short links and the blocked-review fallback). Only `letterboxd.com` may be
+/// reached.
 ///
-/// User-Agent bilinçli olarak Discord'un bağlantı botu tanıtıcısıdır: Cloudflare, profil ve
-/// numaralı inceleme sayfalarında sıradan tanıtıcıları 403 ile durduruyor.
+/// The User-Agent is Discord's link bot identifier on purpose: Cloudflare stops ordinary ones with
+/// 403 on profile and numbered review pages.
 async fn get_page(client: &reqwest::Client, url: &str) -> Result<Page, String> {
     let response = client
         .get(url)
@@ -429,18 +429,18 @@ async fn get_page(client: &reqwest::Client, url: &str) -> Result<Page, String> {
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Letterboxd isteği başarısız ({url}): {e}"))?;
+        .map_err(|e| format!("Letterboxd request failed ({url}): {e}"))?;
     let final_url = response.url().clone();
     if final_url.scheme() != "https" || final_url.host_str() != Some("letterboxd.com") {
         return Err(format!(
-            "Letterboxd bağlantısı beklenmeyen bir adrese gitti: {final_url}"
+            "Letterboxd link led to an unexpected address: {final_url}"
         ));
     }
     let status = response.status();
     let body = if status.is_success() {
         Some(super::read_limited_text(response, url).await?)
     } else {
-        debug!("Letterboxd sayfası {status} döndü: {final_url}");
+        debug!("Letterboxd page returned {status}: {final_url}");
         None
     };
     Ok(Page {
@@ -450,19 +450,19 @@ async fn get_page(client: &reqwest::Client, url: &str) -> Result<Page, String> {
     })
 }
 
-/// İnceleme sahibinin seçtiği özel poster (Patron/Pro): varsayılanın yerine geçer.
+/// Custom poster chosen by the reviewer (Patron/Pro): replaces the default.
 async fn custom_poster(client: &reqwest::Client, html: &str, slug: &str) -> Option<String> {
     resolve_poster(client, &custom_poster_path(html, slug)?).await
 }
 
-/// Letterboxd'un poster çözücüsü (`…/poster/std/{id}/600/`) özel posterin CDN adresini döner;
-/// sayfa bunu tarayıcıda çözer. Hata olursa `None`: kart varsayılan posterle kalır.
+/// Letterboxd's poster resolver (`…/poster/std/{id}/600/`) returns the CDN address of the custom
+/// poster; the page does this in the browser. `None` on error: the card keeps the default poster.
 async fn resolve_poster(client: &reqwest::Client, path: &str) -> Option<String> {
     let url = format!("{LETTERBOXD}{path}");
     let body = match get_page(client, &url).await {
         Ok(page) => page.body?,
         Err(error) => {
-            debug!("Letterboxd özel posteri çözülemedi: {error}");
+            debug!("Letterboxd custom poster could not be resolved: {error}");
             return None;
         }
     };
@@ -472,10 +472,10 @@ async fn resolve_poster(client: &reqwest::Client, path: &str) -> Option<String> 
         .map(|url| large_poster(&url))
 }
 
-// ─── Ayrıştırma ──────────────────────────────────────────────────────────────
+// Parsing
 
-/// İncelenen filmin özel posteri için çözücü yolu. Sayfadaki diğer posterler (kullanıcının
-/// başka filmleri) atlanır: yalnızca `posteredBaseLink` bu filme çıkan kayıt sayılır.
+/// Resolver path of the reviewed film's custom poster. Other posters on the page (the user's other
+/// films) are skipped: only an entry whose `posteredBaseLink` points at this film counts.
 fn custom_poster_path(html: &str, slug: &str) -> Option<String> {
     let base = format!("/film/{slug}/");
     RESOLVABLE_POSTER_REGEX
@@ -505,7 +505,8 @@ fn custom_poster_path(html: &str, slug: &str) -> Option<String> {
         })
 }
 
-/// Sayfadaki `@type` uyan ilk JSON-LD nesnesi (Letterboxd onu `/* <![CDATA[ */` ile sarar).
+/// The page's first JSON-LD object with a matching `@type` (Letterboxd wraps it in `/* <![CDATA[
+/// */`).
 fn json_ld(html: &str, kind: &str) -> Option<Value> {
     JSON_LD_REGEX.captures_iter(html).find_map(|caps| {
         let raw = CDATA_REGEX.replace_all(caps.get(1)?.as_str(), "");
@@ -523,7 +524,7 @@ fn text_of(value: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `[{"name": …}]` dizisindeki adlar (tek nesne de kabul edilir).
+/// Names in a `[{"name": …}]` array (a single object is accepted too).
 fn names_of(value: &Value, key: &str) -> Vec<String> {
     match value.get(key) {
         Some(Value::Array(items)) => items
@@ -535,7 +536,7 @@ fn names_of(value: &Value, key: &str) -> Vec<String> {
     }
 }
 
-/// Düz metin dizisi (`genre`); tek metin de kabul edilir.
+/// Plain string array (`genre`); a single string is accepted too.
 fn strings_of(value: &Value, key: &str) -> Vec<String> {
     match value.get(key) {
         Some(Value::Array(items)) => items
@@ -562,7 +563,7 @@ fn first_capture(regex: &Regex, html: &str) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-/// ISO 8601 süresi (`PT2H13M`) → dakika.
+/// ISO 8601 duration (`PT2H13M`) → minutes.
 fn iso_minutes(duration: &str) -> Option<u32> {
     let rest = duration.strip_prefix("PT")?;
     let (hours, rest) = match rest.split_once('H') {
@@ -576,8 +577,8 @@ fn iso_minutes(duration: &str) -> Option<u32> {
     Some(hours * 60 + minutes).filter(|total| *total > 0)
 }
 
-/// Poster varyantını CDN'in verdiği en büyük 1000×1500 varyantına çevirir (aynı dosya; daha
-/// büyüğü aynı baytları döner).
+/// Turns a poster variant into the CDN's largest one, 1000×1500 (same file; larger sizes return the
+/// same bytes).
 fn large_poster(url: &str) -> String {
     CROP_SIZE_REGEX
         .replace(url, "-0-1000-0-1500-crop")
@@ -602,7 +603,7 @@ struct Film {
     genres: Vec<String>,
     countries: Vec<String>,
     runtime: Option<u32>,
-    /// Letterboxd ortalaması (0,5–5).
+    /// Letterboxd average (0.5–5).
     rating: Option<f64>,
     rating_count: Option<u64>,
     imdb: Option<String>,
@@ -611,10 +612,10 @@ struct Film {
 }
 
 fn parse_film(html: &str, url: &str) -> Result<Film, String> {
-    let movie = json_ld(html, "Movie")
-        .ok_or_else(|| format!("Letterboxd film verisi bulunamadı: {url}"))?;
+    let movie =
+        json_ld(html, "Movie").ok_or_else(|| format!("Letterboxd film data not found: {url}"))?;
     let title = text_of(&movie, "name")
-        .ok_or_else(|| format!("Letterboxd film başlığı okunamadı: {url}"))?;
+        .ok_or_else(|| format!("Letterboxd film title unreadable: {url}"))?;
     let rating = movie.get("aggregateRating");
     let original_title = first_capture(&ORIGINAL_NAME_REGEX, html)
         .filter(|original| !original.eq_ignore_ascii_case(&title));
@@ -658,15 +659,15 @@ struct Review {
     author: String,
     profile_url: String,
     avatar: Option<String>,
-    /// Yazarın rozeti (`Patron`, `Pro`, `HQ`); rozetsizse `None`.
+    /// The author's badge (`Patron`, `Pro`, `HQ`); `None` without one.
     badge: Option<String>,
-    /// Kullanıcının puanı (0,5–5); puansız kayıtta `None`.
+    /// The user's rating (0.5–5); `None` for an unrated entry.
     rating: Option<f64>,
     body: Option<String>,
     spoiler: bool,
     liked: bool,
     rewatch: bool,
-    /// İzleme günü (yıl, ay, gün); günlükte yoksa yayın tarihi.
+    /// Watch day (year, month, day); the publication date if it is not in the diary.
     watched: Option<(u32, u32, u32)>,
     published: Option<(u32, u32, u32)>,
     likes: Option<u64>,
@@ -687,8 +688,8 @@ fn parse_date(raw: &str) -> Option<(u32, u32, u32)> {
     (1..=12).contains(&date.1).then_some(date)
 }
 
-/// Yalnızca kaydın üst şeridindeki tepkiler okunur: sayfanın geri kalanında başka
-/// kullanıcıların incelemeleri (ve onların kalpleri) de bulunur.
+/// Only the reactions in the entry's top strip are read: the rest of the page has other users'
+/// reviews (and their hearts).
 fn reaction_strip(html: &str) -> &str {
     let Some(start) = html.find("content-reactions-strip") else {
         return "";
@@ -698,16 +699,16 @@ fn reaction_strip(html: &str) -> &str {
     &rest[..end]
 }
 
-/// Kayıt sahibinin avatarı (sayfada başka kullanıcıların avatarları da bulunur).
+/// Avatar of the entry's owner (the page has other users' avatars too).
 fn reviewer_avatar(html: &str, user: &str) -> Option<String> {
     AVATAR_REGEX
         .captures_iter(html)
         .find(|caps| &caps[1] == user)
-        // Adres HTML kaçışlı ve 48 piksel gelir; kartta keskin görünsün.
+        // The address is HTML-escaped and 48 pixels; ask for a size that looks sharp on the card.
         .map(|caps| large_avatar(&unescape_html(&caps[2])))
 }
 
-/// Kayıt sayfasının başlığındaki yazar rozeti (`Patron`, `Pro`, `HQ`).
+/// Author badge in the heading of the entry page (`Patron`, `Pro`, `HQ`).
 fn review_badge(html: &str) -> Option<String> {
     REVIEW_HEADER_REGEX
         .find(html)
@@ -751,7 +752,7 @@ fn parse_review(html: &str, target: &Target) -> Option<Review> {
             .and_then(Value::as_f64)
             .filter(|value| (0.5..=5.0).contains(value)),
         body: text_of(&review, "reviewBody"),
-        // Yalnızca bu kaydın meta açıklaması: sayfadaki diğer incelemeler de aynı uyarıyı taşır.
+        // Only this entry's meta description: other reviews on the page carry the same warning.
         spoiler: html.contains(r#"og:description" content="This review may contain spoilers"#),
         liked: strip.contains(r#"aria-label="Liked""#),
         rewatch: strip.contains(r#"aria-label="Rewatch"#) || strip.contains("icon-rewatch"),
@@ -769,7 +770,7 @@ fn parse_review(html: &str, target: &Target) -> Option<Review> {
     })
 }
 
-// ─── Profil ayrıştırma ───────────────────────────────────────────────────────
+// Profile parsing
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ProfileStats {
@@ -781,18 +782,18 @@ struct ProfileStats {
 }
 
 impl ProfileStats {
-    /// Düz metin özet (gönderi metni yedeği).
+    /// Plain-text summary (fallback post text).
     fn line(&self) -> Option<String> {
         self.render(false)
     }
 
-    /// Kart satırı: her sayının önünde Letterboxd'un profil sekmesi ikonu.
+    /// Card lines: each number is preceded by Letterboxd's icon for that profile tab.
     fn card_line(&self) -> Option<String> {
         self.render(true)
     }
 
-    /// İki satır: izleme sayaçları, sonra takipçi/takip edilen (satır ortasında kırılmasın).
-    /// Kişi ikonu ikinci satırın başında bir kez durur; iki sayı aynı ikonu paylaşmaz.
+    /// Two lines: watch counters, then followers/following, so nothing breaks mid-line. The person
+    /// icon appears once, at the start of the second line.
     fn render(&self, icons: bool) -> Option<String> {
         let part = |count: Option<u64>, icon: Option<Emoji>, label: &str| {
             count.map(|count| {
@@ -860,18 +861,18 @@ struct Profile {
     recent: Vec<ProfileActivity>,
 }
 
-/// Profil sayfasını HTML'den okur. Sayfa gerçekten bir profil değilse (404/engel/başka
-/// sayfa) `Err` döner; kart üretilmez.
+/// Reads the profile page from HTML. Returns `Err` if the page is not really a profile
+/// (404/block/other page); no card is made then.
 fn parse_profile(html: &str, target: &Target) -> Result<Profile, String> {
     let Target::Profile { user } = target else {
         return Err(format!(
-            "Letterboxd profil hedefi bekleniyordu: {}",
+            "Expected a Letterboxd profile target: {}",
             target.url()
         ));
     };
     let url = target.url();
     if !PROFILE_HEADER_REGEX.is_match(html) {
-        return Err(format!("Letterboxd profil verisi bulunamadı: {url}"));
+        return Err(format!("Letterboxd profile data not found: {url}"));
     }
 
     let h1 = PROFILE_H1_REGEX
@@ -926,13 +927,13 @@ fn parse_profile(html: &str, target: &Target) -> Result<Profile, String> {
     })
 }
 
-/// Profil başlığındaki konum ve harici bağlantılar (`profile-metadata`).
+/// Location and external links in the profile header (`profile-metadata`).
 fn profile_metadata(html: &str) -> (Option<String>, Vec<ProfileLink>) {
     let mut location = None;
     let mut links = Vec::new();
     for caps in PROFILE_METADATUM_REGEX.captures_iter(html) {
         let whole = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
-        // `-has-no-label` yalnızca ikon taşır; etiketi olmayan bağlantı kartta anlamsız görünür.
+        // `-has-no-label` carries only an icon; a link without a label is meaningless on the card.
         if whole.contains("-has-no-label") {
             continue;
         }
@@ -960,8 +961,8 @@ fn profile_metadata(html: &str) -> (Option<String>, Vec<ProfileLink>) {
     (location, links)
 }
 
-/// Yalnızca `https` harici bağlantı kabul edilir; Markdown bağlantı hedefini bozabilecek
-/// karakterler (`(`, `)`, boşluk) elenir.
+/// Only external `https` links are accepted; characters that could break a Markdown link target
+/// (`(`, `)`, space) are rejected.
 fn safe_external_link(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw).ok()?;
     if url.scheme() != "https" || url.host_str().is_none() {
@@ -974,7 +975,7 @@ fn safe_external_link(raw: &str) -> Option<String> {
     .then_some(text)
 }
 
-/// Profil sayfasının `id`'li bölümünü keser (favoriler, son etkinlik).
+/// Cuts out a section of the profile page by its `id` (favorites, recent activity).
 fn profile_section<'a>(html: &'a str, id: &str) -> Option<&'a str> {
     let marker = format!("<section id=\"{id}\"");
     let start = html.find(&marker)?;
@@ -982,8 +983,8 @@ fn profile_section<'a>(html: &'a str, id: &str) -> Option<&'a str> {
     Some(&html[start..start + end])
 }
 
-/// Letterboxd gövde HTML'ini düz metne çevirir: paragraflar korunur, etiketler ve varlıklar
-/// çözülür.
+/// Converts Letterboxd body HTML to plain text: paragraphs are kept, tags and entities are
+/// resolved.
 fn html_to_text(raw: &str) -> String {
     let blocks = PROFILE_PARAGRAPH_BREAK_REGEX.replace_all(raw, "\n\n");
     let breaks = PROFILE_BR_REGEX.replace_all(&blocks, "\n");
@@ -991,21 +992,22 @@ fn html_to_text(raw: &str) -> String {
     unescape_html(&stripped)
 }
 
-/// `2,590`, `16.7K`, `1.2M` gibi profil sayaçlarını tam sayıya çevirir (HTML varlıkları çözülür).
+/// Converts profile counters such as `2,590`, `16.7K`, `1.2M` to integers (HTML entities are
+/// decoded).
 fn parse_stat_count(raw: &str) -> Option<u64> {
     super::parse_compact_count(&unescape_html(raw))
 }
 
-/// Küçük avatar varyantını (48, 80, 110, 220…) kartta keskin görünen 1000×1000 varyantına
-/// çevirir (aynı dosya); Gravatar'da 48 piksel yerine 256 ister.
+/// Turns a small avatar variant (48, 80, 110, 220…) into 1000×1000, which looks sharp on the card
+/// (same file); asks Gravatar for 256 pixels instead of 48.
 fn large_avatar(url: &str) -> String {
     CROP_SIZE_REGEX
         .replace(url, "-0-1000-0-1000-crop")
         .replace("size=48", "size=256")
 }
 
-/// Letterboxd içi bir yolu (veya mutlak `letterboxd.com` adresini) güvenli bir adrese çevirir;
-/// başka alan adlarına giden değerler kabul edilmez.
+/// Turns a path inside Letterboxd (or an absolute `letterboxd.com` address) into a safe address;
+/// other domains are rejected.
 fn letterboxd_url(path: &str) -> Option<String> {
     let path = path.trim();
     let url = if path.starts_with("http://") || path.starts_with("https://") {
@@ -1016,7 +1018,7 @@ fn letterboxd_url(path: &str) -> Option<String> {
     (url.scheme() == "https" && url.host_str() == Some("letterboxd.com")).then(|| url.to_string())
 }
 
-/// Profildeki favori filmler (en fazla dört poster).
+/// Favorite films on the profile (at most four posters).
 fn profile_favorites(html: &str) -> Vec<ProfileFilm> {
     let Some(section) = profile_section(html, "favourites") else {
         return Vec::new();
@@ -1032,7 +1034,7 @@ fn profile_favorites(html: &str) -> Vec<ProfileFilm> {
         .collect()
 }
 
-/// Profildeki son etkinlik (film, puan, kalp, yeniden izleme, inceleme).
+/// Recent activity on the profile (film, rating, heart, rewatch, review).
 fn profile_recent(html: &str) -> Vec<ProfileActivity> {
     let Some(section) = profile_section(html, "recent-activity") else {
         return Vec::new();
@@ -1066,10 +1068,10 @@ fn profile_recent(html: &str) -> Vec<ProfileActivity> {
         .collect()
 }
 
-// ─── Kartlar ─────────────────────────────────────────────────────────────────
+// Cards
 
-/// Puanı Letterboxd'un yeşil yıldızlarıyla yazar: en yakın yarım yıldıza yuvarlanır
-/// (`★★★★½` → dört yıldız ve `½` emojisi).
+/// Writes the rating with Letterboxd's green stars, rounded to the nearest half (`★★★★½` → four
+/// stars and the `½` emoji).
 fn stars(rating: f64) -> String {
     let halves = (rating * 2.0).round().clamp(1.0, 10.0) as usize;
     let mut out = EMOJI_STAR.tag().repeat(halves / 2);
@@ -1079,7 +1081,7 @@ fn stars(rating: f64) -> String {
     out
 }
 
-/// Letterboxd'un sabit tür listesi Türkçe yazılır; bilinmeyen tür olduğu gibi kalır.
+/// Letterboxd's fixed genre list is shown in Turkish; an unknown genre stays as is.
 fn genre_label(genre: &str) -> &str {
     match genre {
         "Action" => "Aksiyon",
@@ -1124,7 +1126,8 @@ fn date_label((year, month, day): (u32, u32, u32)) -> String {
     format!("{day} {month} {year}")
 }
 
-/// Rozetin Letterboxd logosu: Patron tacı, Pro rozeti. Logosu olmayan rozet (HQ) gösterilmez.
+/// Letterboxd's logo for a badge: Patron crown, Pro badge. A badge without a logo (HQ) is not
+/// shown.
 fn badge_icon(badge: &str) -> Option<String> {
     match badge.to_ascii_lowercase().as_str() {
         "patron" => Some(EMOJI_PATRON.tag()),
@@ -1133,7 +1136,8 @@ fn badge_icon(badge: &str) -> Option<String> {
     }
 }
 
-/// Bu yılın günü yılsız yazılır (`13 Kas`), eski kayıtlar yıllı (`9 Ağu 2019`).
+/// A day of the current year is written without the year (`13 Kas`), older entries with it (`9 Ağu
+/// 2019`).
 fn short_date_label(date: (u32, u32, u32)) -> String {
     let full = date_label(date);
     if i64::from(date.0) == i64::from(time::OffsetDateTime::now_utc().year()) {
@@ -1144,12 +1148,12 @@ fn short_date_label(date: (u32, u32, u32)) -> String {
     }
 }
 
-/// Bağlantı butonu; ikon verilirse etiketin solunda Letterboxd ikonu durur.
+/// Link button, with a Letterboxd icon left of the label if one is given.
 fn link_button(label: &str, url: &str, icon: Option<Emoji>) -> Value {
     components::link_button(label, url, icon.map(Emoji::json))
 }
 
-/// Posterli bölüm; poster yoksa erişilebilirlik bir bağlantı butonu olur.
+/// Section with a poster; without one the accessory is a link button.
 fn poster_section(
     children: Vec<Value>,
     poster: Option<&str>,
@@ -1163,8 +1167,8 @@ fn poster_section(
     components::section(children, accessory)
 }
 
-/// Paragraflar korunarak kısaltılır; kısaldıysa sonuna Letterboxd'a yönlendiren not eklenir.
-/// Metin kaçışlanır, eklenen not kaçışlanmaz: not Discord'da eğik görünür.
+/// Shortens text while keeping paragraphs; if shortened, a note pointing to Letterboxd is appended.
+/// The text is escaped, the note is not, so Discord shows it in italics.
 fn bounded(body: &str, limit: usize) -> String {
     let normalized = body.replace("\r\n", "\n");
     let mut lines: Vec<&str> = Vec::new();
@@ -1191,8 +1195,8 @@ fn bounded(body: &str, limit: usize) -> String {
     }
 }
 
-/// Gizli metin kapalıyken yalnızca kara şeritlerden ibarettir: paragraflar tek satıra
-/// toplanır ve kısa tutulur, uzun metin bir duvara dönüşmez. `true`: metin kısaldı.
+/// Hidden text is only black bars while closed: paragraphs are joined into one short line, so a
+/// long text does not become a wall. `true`: the text was shortened.
 fn spoiler_body(body: &str) -> (String, bool) {
     let joined = body.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.chars().count() > SPOILER_LIMIT {
@@ -1202,15 +1206,15 @@ fn spoiler_body(body: &str) -> (String, bool) {
     }
 }
 
-/// Engellenen incelemenin film kartına eklenen notu.
+/// Note added to the film card for a blocked review.
 struct ReviewLink {
     user: String,
     url: String,
 }
 
 fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
-    // Sıra ve boyut: büyük başlık (`##`), ondan küçük puan (`###`), sonra künye (`-#`: özgün ad,
-    // yönetmen, oyuncular), tür satırı ve slogan; özet ve butonlar bölümün altında.
+    // Order and size: large title (`##`), smaller rating (`###`), then the details (`-#`: original
+    // title, director, cast), genre line and tagline; summary and buttons go below the section.
     let mut header = format!("## [{}]({})", escape_markdown(&film.title), film.url);
     if let Some(year) = &film.year {
         header.push_str(&format!(" ({year})"));
@@ -1234,7 +1238,7 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     if !byline.is_empty() {
         header.push_str(&format!("\n-# {}", byline.join(" · ")));
     }
-    // Künye tek yerde: oyuncular yönetmenin hemen altında.
+    // Details stay together: the cast sits right below the director.
     if !film.cast.is_empty() {
         let mut cast = film
             .cast
@@ -1261,7 +1265,8 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
         facts.push(escape_markdown(country));
     }
     if !facts.is_empty() {
-        // Tür satırı soluk künyede kaybolmasın: normal yazı boyutunda.
+        // The genre line uses the normal text size so it does not get lost among the dimmed
+        // details.
         header.push_str(&format!("\n{}", facts.join(" · ")));
     }
 
@@ -1305,7 +1310,7 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
         .into_iter()
         .filter_map(|(label, url)| Some((label, url.as_deref()?)))
         .collect();
-    // Üçten fazla buton kalabalık: dış veritabanı bağlantıları "⋯" menüsüne girer.
+    // More than three buttons is crowded: external database links go into the "⋯" menu.
     if buttons.len() + external.len() > 3 && external.len() > 1 {
         buttons.push(components::overflow_links(external));
     } else {
@@ -1328,7 +1333,7 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
 }
 
 fn review_card(review: &Review) -> CustomCard {
-    // Tek bölüm, tek görsel (poster): kim ne yaptı, film, gün + puan. Ayrıntı yok.
+    // One section, one image (poster): who did what, film, day + rating. No further detail.
     let verb = if review.body.is_some() {
         "inceledi"
     } else {
@@ -1376,10 +1381,10 @@ fn review_card(review: &Review) -> CustomCard {
     }
 }
 
-/// Kaydın gün + puan + yeniden izleme + kalp satırı; hiçbiri yoksa `None`.
+/// The entry's day + rating + rewatch + heart line; `None` if it has none of them.
 fn verdict_line(review: &Review) -> Option<String> {
     let mut verdict: Vec<String> = Vec::new();
-    // Gün kaydın kendisine bağlanır: kart başka buton taşımaz.
+    // The day links to the entry itself: the card has no other button.
     if let Some(date) = review.watched.or(review.published) {
         verdict.push(format!("**[{}]({})**", short_date_label(date), review.url));
     }
@@ -1395,7 +1400,7 @@ fn verdict_line(review: &Review) -> Option<String> {
     (!verdict.is_empty()).then(|| verdict.join(" "))
 }
 
-/// İnceleme metni: spoiler gizli ve kısa, değilse paragraflar korunarak sınırlı.
+/// Review text: hidden and short with a spoiler, otherwise limited with paragraphs kept.
 fn review_body(review: &Review, limit: usize) -> Option<String> {
     match review.body.as_deref() {
         Some(body) if review.spoiler => {
@@ -1422,7 +1427,7 @@ fn review_body(review: &Review, limit: usize) -> Option<String> {
     }
 }
 
-/// Letterboxd'da beğeni sayısı inceleme metninin altında durur.
+/// On Letterboxd the like count sits below the review text.
 fn likes_line(review: &Review) -> Option<String> {
     review.likes.map(|likes| {
         format!(
@@ -1437,7 +1442,7 @@ fn review_buttons(review: &Review) -> Value {
     json!({
         "type": components::ACTION_ROW,
         "components": [
-            // İncelemesiz günlük kaydı (yalnızca izleme) inceleme diye açılmaz.
+            // A diary entry without a review (watch only) is not labelled as a review.
             link_button(
                 if review.body.is_some() { "İncelemeyi aç" } else { "Kaydı aç" },
                 &review.url,
@@ -1448,8 +1453,8 @@ fn review_buttons(review: &Review) -> Value {
     })
 }
 
-/// Takip akışının klasik (v1) embed mesajı: yazar satırında profil görseli, sağda poster
-/// küçük resim olarak kendi oranında (uzun) durur. Components V2'nin kare aksesuarı posteri kırpar.
+/// Classic (v1) embed message of the follow feed: avatar in the author line, poster as a thumbnail
+/// on the right in its own (tall) ratio. The square accessory of Components V2 crops posters.
 fn review_embed_message(review: &Review) -> Value {
     let verb = if review.body.is_some() {
         "inceledi"
@@ -1461,7 +1466,7 @@ fn review_embed_message(review: &Review) -> Value {
     if let Some(avatar) = &review.avatar {
         author["icon_url"] = json!(avatar);
     }
-    // Embed başlığı da kalın/eğik işler: `M*A*S*H` bozulmasın.
+    // Embed titles also render bold/italics: keep `M*A*S*H` intact.
     let mut title = escape_markdown(&review.film_title);
     if let Some(year) = &review.film_year {
         title.push_str(&format!(" ({year})"));
@@ -1488,14 +1493,14 @@ fn review_embed_message(review: &Review) -> Value {
     }
     json!({
         "embeds": [embed],
-        // İnceleme metnindeki @everyone ya da rol etiketi kimseyi uyarmasın.
+        // @everyone or a role mention in the review text must not notify anyone.
         "allowed_mentions": { "parse": [] },
     })
 }
 
-/// Son etkinlik satırı: filmin bağlantısı, yıldızlar ve varsa kalp/yeniden izleme işaretleri.
+/// Recent activity line: film link, stars and, if any, heart/rewatch marks.
 fn activity_line(activity: &ProfileActivity) -> String {
-    // Ad önde: yıldız sayısı değiştikçe adların başladığı yer kaymasın.
+    // Name first, so the start of the names does not shift with the number of stars.
     let mut line = format!(
         "[{}]({})",
         keep_year(&escape_markdown(&short_title(&activity.title))),
@@ -1518,7 +1523,7 @@ fn activity_line(activity: &ProfileActivity) -> String {
     line
 }
 
-/// `Uzun Bir Film Adı (1972)` → adı kısaltılmış, yılı korunmuş başlık.
+/// `A Long Film Name (1972)` → title with the name shortened and the year kept.
 fn short_title(title: &str) -> String {
     let (name, year) = match title.rfind(" (") {
         Some(index) => (&title[..index], &title[index..]),
@@ -1530,7 +1535,7 @@ fn short_title(title: &str) -> String {
     format!("{}{year}", truncate_chars(name, ACTIVITY_TITLE_LIMIT))
 }
 
-/// Film adı ile `(yıl)` arasına bölünmez boşluk: satır sonunda yıl tek başına kalmasın.
+/// No-break space between the film name and `(year)`: the year must not wrap onto its own line.
 fn keep_year(title: &str) -> String {
     match title.rfind(" (") {
         Some(index) => format!("{}\u{a0}{}", &title[..index], &title[index + 1..]),
@@ -1538,7 +1543,7 @@ fn keep_year(title: &str) -> String {
     }
 }
 
-/// Son etkinlikte görünen ikonların açıklaması; ikon yoksa satır da yok.
+/// Legend for the icons that appear in recent activity; no icons, no line.
 fn activity_legend(recent: &[ProfileActivity]) -> Option<String> {
     let parts: Vec<String> = [
         (recent.iter().any(|a| a.liked), EMOJI_LIKE, "beğendi"),
@@ -1560,7 +1565,7 @@ fn activity_legend(recent: &[ProfileActivity]) -> Option<String> {
     (!parts.is_empty()).then(|| format!("-# {}", parts.join(" · ")))
 }
 
-/// Twitter/X bağlantısının etiketi çıplak kullanıcı adıdır; nereye gittiği belli olsun.
+/// The label of a Twitter/X link is a bare username; make clear where it leads.
 fn link_label(link: &ProfileLink) -> String {
     let host = url::Url::parse(&link.url).ok().and_then(|url| {
         url.host_str()
@@ -1580,7 +1585,7 @@ fn profile_card(profile: &Profile) -> CustomCard {
     let mut header = format!("### [{}]({})", escape_markdown(&profile.name), profile.url);
     let mut byline = format!("@{}", escape_markdown(&profile.user));
     if let Some(badge) = &profile.badge {
-        // Patron ve Pro rozetine logoları eşlik eder; logosuz rozet (HQ) yalnızca yazı.
+        // Patron and Pro badges come with their logos; a badge without one (HQ) is text only.
         let icon = badge_icon(badge)
             .map(|icon| format!("{icon} "))
             .unwrap_or_default();
@@ -1607,7 +1612,7 @@ fn profile_card(profile: &Profile) -> CustomCard {
         section_children.push(text(format!("-# {}", meta.join(" · "))));
     }
 
-    // Discord'da Section aksesuarı zorunludur: avatar yoksa profil bağlantı butonu konur.
+    // Discord requires a Section accessory: without an avatar, use a profile link button.
     let mut components = vec![poster_section(
         section_children,
         profile.avatar.as_deref(),
@@ -1712,19 +1717,20 @@ fn review_post(review: &Review) -> BuiltinPost {
     post
 }
 
-// ─── Günlük akışı (RSS) ──────────────────────────────────────────────────────
+// Diary feed (RSS)
 
-/// Kullanıcının RSS akışındaki bir günlük kaydı (izleme ya da inceleme), inceleme kartıyla.
+/// A diary entry (watch or review) from the user's RSS feed, with its review card.
 pub struct DiaryEntry {
-    /// Letterboxd kayıt kimliği; yeni kayıtlar daha büyük kimlik alır.
+    /// Letterboxd entry id; newer entries get larger ids.
     pub id: u64,
     review: Review,
 }
 
 impl DiaryEntry {
-    /// Kaydın klasik embed mesajı. RSS avatar vermez ve yalnızca varsayılan posteri verir;
-    /// avatar ve kullanıcının seçtiği özel poster kayıt sayfasından okunur (yalnızca gönderilecek
-    /// kayıt için, 1-2 ek istek). Sayfa okunamazsa mesaj avatarsız, RSS posteriyle gider.
+    /// Classic embed message of the entry. RSS has no avatar and only the default poster; the
+    /// avatar and the user's custom poster come from the entry page (only for an entry being sent,
+    /// 1-2 extra requests). If the page is unreadable the message goes out without an avatar and
+    /// with the RSS poster.
     pub async fn message(&self, client: &reqwest::Client) -> Value {
         let mut review = self.review.clone();
         if let Some(Target::Review { slug, user, .. }) = Target::from_url(&review.url)
@@ -1749,18 +1755,18 @@ impl DiaryEntry {
     }
 }
 
-/// Günlük akışı okunamadı.
+/// The diary feed could not be read.
 #[derive(Debug)]
 pub enum DiaryError {
-    /// Hesap yok (404).
+    /// No such account (404).
     NotFound,
-    /// Hız sınırı ya da Cloudflare engeli (429, 403, 503): çağıran yavaşlamalı.
+    /// Rate limit or Cloudflare block (429, 403, 503): the caller should slow down.
     Throttled,
     Failed(String),
 }
 
-/// `/{kullanıcı}/rss/` akışındaki günlük kayıtları; liste paylaşımları atlanır. Akış kayıtların
-/// tüm alanlarını taşır, ek sayfa istenmez.
+/// Diary entries of the `/{user}/rss/` feed; shared lists are skipped. The feed carries every field
+/// of the entries, so no extra page is requested.
 pub async fn diary(client: &reqwest::Client, user: &str) -> Result<Vec<DiaryEntry>, DiaryError> {
     let url = format!("{LETTERBOXD}/{user}/rss/");
     let page = get_page(client, &url).await.map_err(DiaryError::Failed)?;
@@ -1769,12 +1775,12 @@ pub async fn diary(client: &reqwest::Client, user: &str) -> Result<Vec<DiaryEntr
         (404, None) => Err(DiaryError::NotFound),
         (403 | 429 | 503, None) => Err(DiaryError::Throttled),
         (status, None) => Err(DiaryError::Failed(format!(
-            "Letterboxd akışı {status} döndü: {url}"
+            "Letterboxd feed returned {status}: {url}"
         ))),
     }
 }
 
-/// Sunucu sorgusunun filmi (`/kimizledi` kartının başlığı ve posteri).
+/// The film of a server query (title and poster of the `/kimizledi` card).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilmRef {
     pub slug: String,
@@ -1784,17 +1790,19 @@ pub struct FilmRef {
     pub poster: Option<String>,
 }
 
-/// Film bağlantısı (`letterboxd.com/film/…`, kayıt bağlantısı, `boxd.it`) ya da film adı → film.
-/// Ad, Letterboxd aramasının ilk sonucudur. Bulunamazsa `Ok(None)`.
+/// Film link (`letterboxd.com/film/…`, an entry link, `boxd.it`) or film name → film. A name
+/// resolves to the first Letterboxd search result. `Ok(None)` if not found.
 pub async fn find_film(client: &reqwest::Client, query: &str) -> Result<Option<FilmRef>, String> {
     let query = query.trim();
     let slug = match film_link(query) {
-        // Film olmayan bağlantı (liste, başka site) aranmaz: rastgele bir film dönerdi.
+        // A link that is not a film (list, other site) is not searched: it would return a random
+        // film.
         None if looks_like_link(query) => return Ok(None),
         None => search_film(client, query).await?,
         Some(link) => match Target::from_url(&link) {
             Some(target) => target.slug().map(str::to_string),
-            // Kanonik olmayan tek bağlantı `boxd.it` kısa linkidir: varılan adres hedefi verir.
+            // The only non-canonical link is a `boxd.it` short link: the final address gives the
+            // target.
             None => Target::from_url(&get_page(client, &link).await?.url)
                 .and_then(|target| target.slug().map(str::to_string)),
         },
@@ -1807,7 +1815,8 @@ pub async fn find_film(client: &reqwest::Client, query: &str) -> Result<Option<F
     Ok(html.map(|html| film_ref(&html, slug)))
 }
 
-/// Film sayfası → başlık, yıl, poster. JSON-LD okunamazsa başlık `og:title` (ya da slug) olur.
+/// Film page → title, year, poster. If the JSON-LD is unreadable the title is `og:title` (or the
+/// slug).
 fn film_ref(html: &str, slug: String) -> FilmRef {
     let url = film_page_url(&slug);
     match parse_film(html, &url) {
@@ -1837,8 +1846,8 @@ fn looks_like_link(query: &str) -> bool {
             .any(|prefix| lower.starts_with(prefix))
 }
 
-/// Girdideki Letterboxd bağlantısı, önizleme ayrıştırıcısının kanonik biçiminde (sondaki `/`,
-/// `www`, alt sayfa ve sorgu dizgesi düzeltilmiş; ya da `boxd.it`). Bağlantı değilse `None`.
+/// The Letterboxd link in the input, in the preview parser's canonical form (trailing `/`, `www`,
+/// subpage and query string normalized), or `boxd.it`. `None` if it is not a link.
 fn film_link(query: &str) -> Option<String> {
     let text = if query.contains("://") {
         query.to_string()
@@ -1850,11 +1859,12 @@ fn film_link(query: &str) -> Option<String> {
         .map(|post| post.original_url)
 }
 
-/// Aramanın ilk filminin slug'ı.
+/// Slug of the first film in the search results.
 async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<String>, String> {
-    let mut url = url::Url::parse(&format!("{LETTERBOXD}/s/search/films/")).expect("sabit adres");
+    let mut url =
+        url::Url::parse(&format!("{LETTERBOXD}/s/search/films/")).expect("constant address");
     url.path_segments_mut()
-        .expect("sabit adres")
+        .expect("constant address")
         .pop_if_empty()
         .push(query)
         .push("");
@@ -1864,26 +1874,27 @@ async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<Str
         .and_then(|html| first_capture(&SEARCH_RESULT_REGEX, html)))
 }
 
-/// 404 "yok" demektir; diğer hata durumları (engel, hız sınırı) `Err`: "bulunamadı" yazılmasın.
+/// 404 means "none"; other error statuses (block, rate limit) are `Err`, so "not found" is not
+/// reported.
 fn found_body(page: Page) -> Result<Option<String>, String> {
     match (page.status, page.body) {
         (_, Some(body)) => Ok(Some(body)),
         (404, None) => Ok(None),
-        (status, None) => Err(format!("Letterboxd sayfası {status} döndü: {}", page.url)),
+        (status, None) => Err(format!("Letterboxd page returned {status}: {}", page.url)),
     }
 }
 
-/// Bir hesabın filmle ilgili kaydı: puan (0,5–5) ve kalp.
+/// An account's record of a film: rating (0.5–5) and heart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Viewing {
     pub rating: Option<f64>,
     pub liked: bool,
 }
 
-/// `/{kullanıcı}/film/{slug}/`: hesap filmi izlediyse sayfa açılır, izlemediyse 404 döner.
-/// Bu sayfa birden çok kayıtta en eskisini gösterir; son puan ve kalp için izleyenlerin günlük
-/// sayfası da okunur. Günlük boşsa ya da okunamazsa ana sayfadaki kayda düşülür; kayıt yoksa
-/// (yalnızca izlendi işareti) puan ve kalp boş kalır.
+/// `/{user}/film/{slug}/` opens if the account watched the film and returns 404 otherwise. With
+/// several entries this page shows the oldest one, so the diary page is read too for the latest
+/// rating and heart. If the diary is empty or unreadable, the main page's entry is used; without
+/// any entry (only marked as watched) rating and heart stay empty.
 pub async fn viewing(
     client: &reqwest::Client,
     user: &str,
@@ -1897,7 +1908,7 @@ pub async fn viewing(
         (403 | 429 | 503, None) => return Err(DiaryError::Throttled),
         (status, None) => {
             return Err(DiaryError::Failed(format!(
-                "Letterboxd kaydı {status} döndü: {url}"
+                "Letterboxd entry returned {status}: {url}"
             )));
         }
     };
@@ -1905,17 +1916,17 @@ pub async fn viewing(
         Ok(Page {
             body: Some(diary), ..
         }) => latest_diary_viewing(&diary),
-        // Hız sınırında eski kayda düşmek eski puanı güncel gibi gösterirdi.
+        // When rate limited, falling back to the old entry would present an old rating as current.
         Ok(Page {
             status: 403 | 429 | 503,
             ..
         }) => return Err(DiaryError::Throttled),
         Ok(Page { status, .. }) => {
-            debug!("Letterboxd günlüğü {status} döndü ({user}, {slug})");
+            debug!("Letterboxd diary returned {status} ({user}, {slug})");
             None
         }
         Err(error) => {
-            debug!("Letterboxd günlüğü okunamadı: {error}");
+            debug!("Letterboxd diary unreadable: {error}");
             None
         }
     };
@@ -1924,9 +1935,9 @@ pub async fn viewing(
     ))
 }
 
-/// Filmin günlük sayfası kayıtları yeniden eskiye sıralar. Puan, puanlı en yeni kayıttandır:
-/// puansız yeniden izleme kullanıcının filme verdiği puanı silmez. Kalp kayda özgüdür, en yeni
-/// kayıttan okunur. Kayıt yoksa `None`.
+/// The film's diary page lists entries newest first. The rating comes from the newest rated entry:
+/// an unrated rewatch does not erase it. The heart belongs to an entry and comes from the newest
+/// one. `None` without entries.
 fn latest_diary_viewing(html: &str) -> Option<Viewing> {
     let rows: Vec<&str> = html
         .split("diary-entry-row")
@@ -1962,11 +1973,11 @@ fn parse_viewing(html: &str, user: &str, slug: &str) -> Viewing {
     )
 }
 
-/// Components V2 metin sınırı (tüm metinler toplamı 4000); taşan satırlar "ve N kişi daha" olur.
+/// Components V2 text limit (4000 in total); overflowing lines become "ve N kişi daha".
 const WHO_WATCHED_TEXT_LIMIT: usize = 3_800;
 
-/// `/kimizledi` kartı (etkileşim yanıtı gövdesi): başlık, izleyen sayısı ve sunucu ortalaması
-/// posterle yan yana; altta puanlılar yüksekten düşüğe, sonra puansızlar (eşitlikte ada göre).
+/// `/kimizledi` card (interaction response body): title, watcher count and server average beside
+/// the poster; below, rated entries from high to low, then unrated ones (ties by name).
 pub fn who_watched_card(
     film: &FilmRef,
     mut watched: Vec<(String, Viewing)>,
@@ -1996,7 +2007,7 @@ pub fn who_watched_card(
     let mut list = String::new();
     let mut used = header.chars().count();
     for (index, (user, viewing)) in watched.iter().enumerate() {
-        // Kullanıcı adı yalnızca harf, rakam ve `_` içerir: bağlantı metninde kaçış gerekmez.
+        // A username has only letters, digits and `_`: no escaping needed in the link text.
         let mut line = format!(
             "{}. [{user}]({LETTERBOXD}/{user}/film/{}/)",
             index + 1,
@@ -2018,7 +2029,7 @@ pub fn who_watched_card(
         list.push_str(&line);
         list.push('\n');
     }
-    // Altbilgi: kaç kişinin izlediği (ve okunamayanlar) listenin altında soluk satırda.
+    // Footer: how many watched it (and unreadable accounts) on a dimmed line below the list.
     let mut footer = match watched.len() {
         0 => format!("Takip edilen {total} hesaptan kimse izlemedi"),
         count => format!("Takip edilen {total} hesaptan {count} kişi izledi"),
@@ -2050,7 +2061,7 @@ fn parse_diary(xml: &str) -> Vec<DiaryEntry> {
         .collect()
 }
 
-/// RSS öğesindeki ilk `<name ...>değer</name>` değeri (kırpılmış, XML kaçışlı).
+/// First `<name ...>value</name>` value in an RSS item (trimmed, XML-escaped).
 fn rss_tag<'a>(item: &'a str, name: &str) -> Option<&'a str> {
     let rest = &item[item.find(&format!("<{name}"))?..];
     let start = rest.find('>')? + 1;
@@ -2119,7 +2130,7 @@ fn diary_entry(item: &str) -> Option<DiaryEntry> {
 mod tests {
     use super::*;
 
-    /// Canlı film sayfasından kısaltılmış örnek (JSON-LD + başlık alanları).
+    /// Shortened from a live film page (JSON-LD + title fields).
     const FILM_HTML: &str = r#"<html><head>
         <meta property="og:title" content="Parasite (2019)">
         <script type="application/ld+json">
@@ -2136,7 +2147,7 @@ mod tests {
         <p class="trailer-link js-watch-panel-trailer"><a class="play js-video-zoom" href="//www.youtube-nocookie.com/embed/PhPROyE0OaM?rel=0&amp;wmode=transparent">Trailer</a></p>
         </body></html>"#;
 
-    /// Canlı inceleme sayfasından kısaltılmış örnek (spoiler uyarılı, beğenili).
+    /// Shortened from a live review page (spoiler warning, likes).
     const REVIEW_HTML: &str = r##"<html><head>
         <meta property="og:description" content="This review may contain spoilers. Visit the page to bypass this warning and read the review.">
         <script type="application/ld+json">
@@ -2156,7 +2167,7 @@ mod tests {
         <svg aria-label="Liked"></svg>
         </body></html>"##;
 
-    /// Canlı profil sayfasından kısaltılmış örnek (rozet, bio, istatistik, favoriler, etkinlik).
+    /// Shortened from a live profile page (badge, bio, statistics, favorites, activity).
     const PROFILE_HTML: &str = r#"<html><head>
         <meta property="og:image" content="https://a.ltrbxd.com/resized/avatar/upload/1/8/3/2/2/6/shard/avtr-0-1000-0-1000-crop.jpg?v=6791db69be">
         </head><body>
@@ -2205,10 +2216,10 @@ mod tests {
         </div></div>
         </body></html>"#;
 
-    /// Biyografisi, istatistiği, favorisi ve etkinliği olmayan asgari profil.
+    /// Minimal profile without bio, statistics, favorites or activity.
     const MINIMAL_PROFILE_HTML: &str = r#"<html><head></head><body>
-        <div class="profile-header js-profile-header" data-person="yeniuye">
-            <h1 class="person-display-name js-display-name"><span class="displayname tooltip" title="yeniuye"><span class="label">Yeni Üye</span></span></h1>
+        <div class="profile-header js-profile-header" data-person="newmember">
+            <h1 class="person-display-name js-display-name"><span class="displayname tooltip" title="newmember"><span class="label">New Member</span></span></h1>
         </div>
         </body></html>"#;
 
@@ -2247,8 +2258,8 @@ mod tests {
         readable(&out)
     }
 
-    /// Emoji etiketlerini okunur işaretlere çevirir: testler yerleşimi `★★★★½ ♥` gibi
-    /// okunur biçimde doğrular (etiketlerin kendisi `icons_are_bot_emojis` testinde).
+    /// Turns emoji tags into readable marks so tests can check the layout as `★★★★½ ♥` (the tags
+    /// themselves are covered by `icons_are_bot_emojis`).
     fn readable(text: &str) -> String {
         [
             (EMOJI_LOGO, "LB"),
@@ -2273,8 +2284,8 @@ mod tests {
         })
     }
 
-    /// Butonların ikon adları (ikonsuz buton boş ad döner).
-    /// Satırdaki butonlar ve "⋯" menüsünün öğeleri, göründükleri sırayla.
+    /// Icon names of the buttons in the row and of the "⋯" menu items, in display order (empty
+    /// without an icon).
     fn row_items(card: &CustomCard) -> Vec<Value> {
         card.components
             .iter()
@@ -2323,18 +2334,19 @@ mod tests {
                 slug: "parasite-2019".into()
             })
         );
-        let rewatch = Target::from_url("https://letterboxd.com/biri_1/film/heat-1995/2/").unwrap();
+        let rewatch =
+            Target::from_url("https://letterboxd.com/someone_1/film/heat-1995/2/").unwrap();
         assert_eq!(
             rewatch,
             Target::Review {
-                user: "biri_1".into(),
+                user: "someone_1".into(),
                 slug: "heat-1995".into(),
                 entry: Some(2)
             }
         );
         assert_eq!(
             rewatch.url(),
-            "https://letterboxd.com/biri_1/film/heat-1995/2/"
+            "https://letterboxd.com/someone_1/film/heat-1995/2/"
         );
         assert_eq!(
             rewatch.film_url().as_deref(),
@@ -2347,7 +2359,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Target::from_url("https://letterboxd.com/hollieamanda/?utm_source=profil"),
+            Target::from_url("https://letterboxd.com/hollieamanda/?utm_source=profile"),
             Some(Target::Profile {
                 user: "hollieamanda".into()
             })
@@ -2510,10 +2522,10 @@ mod tests {
     #[test]
     fn minimal_profile_still_renders_a_base_card() {
         let target = Target::Profile {
-            user: "yeniuye".into(),
+            user: "newmember".into(),
         };
         let profile = parse_profile(MINIMAL_PROFILE_HTML, &target).unwrap();
-        assert_eq!(profile.name, "Yeni Üye");
+        assert_eq!(profile.name, "New Member");
         assert!(profile.badge.is_none());
         assert!(profile.bio.is_none());
         assert!(profile.stats.line().is_none());
@@ -2521,19 +2533,20 @@ mod tests {
         assert!(profile.recent.is_empty());
         let card = profile_card(&profile);
         assert!(
-            contents(&card).contains("### [Yeni Üye](https://letterboxd.com/yeniuye/)"),
+            contents(&card).contains("### [New Member](https://letterboxd.com/newmember/)"),
             "{}",
             contents(&card)
         );
         assert!(!contents(&card).contains("Favori"));
-        // Discord, aksesuarsız Section içeren mesajı reddeder: avatar yoksa bağlantı butonu.
+        // Discord rejects a message whose Section has no accessory: without an avatar, a link
+        // button.
         let accessory = &card.components[0]["accessory"];
         assert_eq!(
             accessory["type"],
             components::BUTTON,
-            "avatar yoksa buton aksesuar olmalı"
+            "without an avatar the accessory must be a button"
         );
-        assert_eq!(accessory["url"], "https://letterboxd.com/yeniuye/");
+        assert_eq!(accessory["url"], "https://letterboxd.com/newmember/");
     }
 
     #[test]
@@ -2545,7 +2558,7 @@ mod tests {
         );
         assert!(
             LETTERBOXD_USER_AGENT.ends_with(USER_AGENT),
-            "bot kimliği tanıtıcının sonunda kalmalı: {}",
+            "the bot identity must stay at the end of the User-Agent: {}",
             *LETTERBOXD_USER_AGENT
         );
     }
@@ -2562,11 +2575,11 @@ mod tests {
     #[test]
     fn untrusted_profile_text_cannot_break_out_of_the_card_markdown() {
         let mut profile = parse_profile(PROFILE_HTML, &profile_target()).unwrap();
-        profile.name = "Kötü](https://evil.test)".into();
-        profile.bio = Some("bio ](https://evil.test) | sonrası".into());
+        profile.name = "Bad](https://evil.test)".into();
+        profile.bio = Some("bio ](https://evil.test) | after".into());
         profile.favorites[0].title = "Film](https://evil.test)".into();
         let text = contents(&profile_card(&profile));
-        assert!(!text.contains("[Kötü](https://evil.test)"), "{text}");
+        assert!(!text.contains("[Bad](https://evil.test)"), "{text}");
         assert!(!text.contains("[Film](https://evil.test)"), "{text}");
         assert!(!text.contains("bio ](https://evil.test)"), "{text}");
     }
@@ -2641,9 +2654,9 @@ mod tests {
         assert_eq!(
             row["components"][2]["type"],
             components::OVERFLOW_MENU,
-            "IMDb ve TMDB dördüncü buton yerine ⋯ menüsünde"
+            "IMDb and TMDB go into the ⋯ menu instead of a fourth button"
         );
-        // IMDb ve TMDB logoları Letterboxd sprite'ında yok: yalnızca yazı.
+        // The Letterboxd sprite has no IMDb and TMDB logos: text only.
         assert_eq!(button_icons(&card), vec!["letterboxd", "lb_play", "", ""]);
     }
 
@@ -2710,7 +2723,7 @@ mod tests {
         let watched = (0..50)
             .map(|i| {
                 (
-                    format!("kullanici_adi_{i:03}"),
+                    format!("some_user_nm_{i:03}"),
                     Viewing {
                         rating: Some(4.5),
                         liked: true,
@@ -2750,7 +2763,7 @@ mod tests {
 
     #[test]
     fn latest_diary_entry_gives_the_current_rating() {
-        // Gerçek günlük sayfasından kısaltıldı: yeni kayıt 5 yıldız + kalp, eskisi 4 yıldız.
+        // Shortened from a real diary page: new entry 5 stars + heart, old one 4 stars.
         let html = r#"<table><tr class="diary-entry-row viewing-poster-container" data-viewing-id="1">
             <td class="col-rating"><div class="hide-for-owner"><span class="rating rated-10"> ★★★★★ </span></div></td>
             <td class="col-like"><span class="has-icon icon-16 icon-like"></span>
@@ -2765,7 +2778,8 @@ mod tests {
                 liked: true
             })
         );
-        // Puansız ve kalpsiz yeniden izleme: puan bir önceki kayıttan, kalp yalnızca son kayıttan.
+        // Rewatch without rating or heart: rating from the previous entry, heart only from the
+        // latest one.
         let unrated = html
             .replacen("rated-10", "", 1)
             .replacen("icon-liked", "", 1);
@@ -2790,7 +2804,7 @@ mod tests {
                 liked: true
             }
         );
-        // Kayıtsız izleme: sayfa açılır ama puan ve kalp yoktur.
+        // Watched without an entry: the page opens but has no rating or heart.
         assert_eq!(
             parse_viewing("<html></html>", "ana", "x"),
             Viewing {
@@ -2805,7 +2819,7 @@ mod tests {
             Some("amelie")
         );
 
-        // Elle yazılan bağlantılar da kanonik biçime gelir.
+        // Hand-typed links are canonicalized too.
         for link in [
             "https://letterboxd.com/film/parasite-2019",
             "letterboxd.com/film/parasite-2019",
@@ -2850,7 +2864,7 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("-0-1000-0-1500-crop"),
-            "küçük poster büyütülür"
+            "the small poster is enlarged"
         );
         assert!(
             review
@@ -2858,7 +2872,7 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("avtr-0-1000-0-1000"),
-            "başkasının avatarı alınmaz"
+            "another user's avatar is not used"
         );
         assert!(parse_review("<html></html>", &review_target()).is_none());
     }
@@ -2880,7 +2894,7 @@ mod tests {
         assert_eq!(
             card.components[0]["type"],
             components::SECTION,
-            "tek bölüm, poster yanında"
+            "one section with the poster beside it"
         );
         assert!(
             text.contains("-# ♡ 43.6K kişi incelemeyi beğendi"),
@@ -2895,7 +2909,7 @@ mod tests {
                 .components
                 .iter()
                 .any(|c| c["type"] == components::ACTION_ROW),
-            "butonlar kartın dışında"
+            "buttons are outside the card"
         );
         let urls: Vec<String> = buttons(&card).into_iter().map(|(_, url)| url).collect();
         assert_eq!(
@@ -2912,11 +2926,11 @@ mod tests {
         assert!(!plain_text.contains("||"));
         assert!(
             plain_text.contains("walked\n\nso"),
-            "spoilersız metin paragrafları korur"
+            "text without a spoiler keeps its paragraphs"
         );
 
         let mut long = review.clone();
-        long.body = Some("kelime ".repeat(200));
+        long.body = Some("words ".repeat(200));
         let long_text = contents(&review_card(&long));
         assert!(
             long_text.contains(
@@ -2936,24 +2950,25 @@ mod tests {
     fn blocked_reviews_fall_back_to_the_film_with_an_attribution() {
         let film = parse_film(FILM_HTML, "https://letterboxd.com/film/parasite-2019/").unwrap();
         let link = ReviewLink {
-            user: "biri".into(),
-            url: "https://letterboxd.com/biri/film/parasite-2019/2/".into(),
+            user: "someone".into(),
+            url: "https://letterboxd.com/someone/film/parasite-2019/2/".into(),
         };
         let post = film_post(&film, Some(&link));
         assert_eq!(
             post.url,
-            "https://letterboxd.com/biri/film/parasite-2019/2/"
+            "https://letterboxd.com/someone/film/parasite-2019/2/"
         );
         let card = post.custom_card.unwrap();
         assert!(contents(&card).contains(
-            "[biri](https://letterboxd.com/biri/film/parasite-2019/2/) adlı kullanıcının incelemesi"
+            "[someone](https://letterboxd.com/someone/film/parasite-2019/2/) adlı kullanıcının incelemesi"
         ));
         assert_eq!(buttons(&card)[0].0, "İncelemeyi aç");
     }
 
     #[test]
     fn custom_poster_is_read_only_for_the_reviewed_film() {
-        // Kullanıcının başka filmi önce gelir; varsayılan posterli kayıt özel poster sayılmaz.
+        // Another film of the user comes first; an entry with the default poster is not a custom
+        // poster.
         let html = r"
             <div data-resolvable-poster-path='{&quot;preferredAlternativePosterId&quot;:&quot;665014&quot;,&quot;posteredBaseLink&quot;:&quot;/film/hoard/&quot;,&quot;hasDefaultPoster&quot;:true,&quot;cacheBustingKey&quot;:&quot;571a9ff2&quot;}'></div>
             <div data-resolvable-poster-path='{&quot;preferredAlternativePosterId&quot;:&quot;333479&quot;,&quot;postered&quot;:{&quot;uid&quot;:&quot;film:710352&quot;},&quot;posteredBaseLink&quot;:&quot;/film/poor-things-2023/&quot;,&quot;hasDefaultPoster&quot;:true,&quot;cacheBustingKey&quot;:&quot;70debc79&quot;}'></div>
@@ -2968,7 +2983,7 @@ mod tests {
         assert_eq!(custom_poster_path(default_only, "parasite-2019"), None);
         assert_eq!(custom_poster_path(REVIEW_HTML, "parasite-2019"), None);
 
-        // Kimlik yalnızca rakam olabilir: yol enjeksiyonu kabul edilmez.
+        // The id may only contain digits: path injection is rejected.
         let hostile = r"<div data-resolvable-poster-path='{&quot;preferredAlternativePosterId&quot;:&quot;1/../../x&quot;,&quot;posteredBaseLink&quot;:&quot;/film/barbie/&quot;}'></div>";
         assert_eq!(custom_poster_path(hostile, "barbie"), None);
     }
@@ -3017,18 +3032,18 @@ mod tests {
     fn untrusted_text_cannot_break_out_of_the_card_markdown() {
         let mut review = parse_review(REVIEW_HTML, &review_target()).unwrap();
         review.spoiler = true;
-        review.body = Some("son || açık [link](https://evil.test)".into());
+        review.body = Some("end || open [link](https://evil.test)".into());
         review.film_title = "Film](https://evil.test)".into();
         let text = contents(&review_card(&review));
         assert!(
             !text.contains("son ||"),
-            "spoiler erken kapanmamalı: {text}"
+            "the spoiler must not close early: {text}"
         );
         assert!(!text.contains("[link](https://evil.test)"), "{text}");
         assert!(!text.contains("[Film](https://evil.test)"), "{text}");
     }
 
-    /// Canlı kaynak testi: Letterboxd'un herkese açık sayfaları gerçek veri döndürmeli.
+    /// Live source test: Letterboxd's public pages must return real data.
     #[tokio::test]
     #[ignore = "requires live Letterboxd access; run explicitly"]
     async fn live_film_review_profile_and_short_link() {
@@ -3048,7 +3063,7 @@ mod tests {
             &parsed("https://letterboxd.com/film/parasite-2019/"),
         )
         .await
-        .expect("film kartı üretilmeli");
+        .expect("a film card must be produced");
         assert_eq!(film.title.as_deref(), Some("Parasite (2019)"));
 
         let review = fetch(
@@ -3056,12 +3071,12 @@ mod tests {
             &parsed("https://letterboxd.com/hollieamanda/film/parasite-2019/"),
         )
         .await
-        .expect("inceleme kartı üretilmeli");
+        .expect("a review card must be produced");
         assert_eq!(review.author.name, "hollie amanda");
 
         let profile = fetch(&client, &parsed("https://letterboxd.com/hollieamanda/"))
             .await
-            .expect("profil kartı üretilmeli");
+            .expect("a profile card must be produced");
         assert_eq!(profile.author.name, "hollie amanda");
         assert_eq!(
             profile.author.profile_url.as_deref(),
@@ -3072,28 +3087,28 @@ mod tests {
 
         let short = fetch(&client, &parsed("https://boxd.it/2bg8"))
             .await
-            .expect("kısa link çözülmeli");
+            .expect("the short link must resolve");
         assert!(short.url.starts_with("https://letterboxd.com/film/"));
 
-        // Kısa link bir profile de çözülebilir.
+        // A short link can resolve to a profile too.
         let short_profile = fetch(&client, &parsed("https://boxd.it/7GEH"))
             .await
-            .expect("profil kısa linki çözülmeli");
+            .expect("the profile short link must resolve");
         assert_eq!(
             short_profile.author.profile_url.as_deref(),
             Some("https://letterboxd.com/hollieamanda/")
         );
 
-        // Numaralı yeniden izleme kaydı, Cloudflare'e takılmayan tanıtıcıyla okunur.
+        // A numbered rewatch entry is read with the User-Agent that Cloudflare lets through.
         let rewatch = fetch(
             &client,
             &parsed("https://letterboxd.com/demiadejuyigbe/film/parasite-2019/2/"),
         )
         .await
-        .expect("numaralı inceleme kartı üretilmeli");
+        .expect("a numbered review card must be produced");
         assert_eq!(rewatch.author.name, "demi adejuyigbe");
 
-        // Özel poster seçen kullanıcının incelemesi kendi posteriyle, diğeri varsayılanla gelir.
+        // A user's custom poster is used for their review; another user gets the default one.
         let poster = |post: &BuiltinPost| {
             post.custom_card.as_ref().unwrap().components[0]["accessory"]["media"]["url"]
                 .as_str()
@@ -3105,7 +3120,7 @@ mod tests {
             &parsed("https://letterboxd.com/ashonfilm/film/poor-things-2023/"),
         )
         .await
-        .expect("özel posterli inceleme kartı üretilmeli");
+        .expect("a review card with a custom poster must be produced");
         assert!(
             poster(&custom).contains("/alternative-poster/"),
             "{}",
@@ -3135,15 +3150,15 @@ mod tests {
         assert_eq!(review.url, "https://letterboxd.com/ana/film/hershey/");
         assert_eq!(review.author.name, "Ana B");
         assert_eq!(review.text, "First paragraph.\n\nSecond.");
-        let card = review.custom_card.as_ref().expect("kart");
+        let card = review.custom_card.as_ref().expect("card");
         let json = serde_json::to_string(&card.components).unwrap();
         assert!(json.contains("Hershey & Co"), "{json}");
         assert!(json.contains("Spoiler içerir"), "{json}");
         assert!(json.contains("1-hershey-0-1000-0-1500-crop.jpg"), "{json}");
 
         let watch = &review_post(&entries[1].review);
-        assert!(watch.text.is_empty(), "izleme kaydında metin yok");
-        let card = watch.custom_card.as_ref().expect("kart");
+        assert!(watch.text.is_empty(), "a watch entry has no text");
+        let card = watch.custom_card.as_ref().expect("card");
         let json = serde_json::to_string(&card.components).unwrap();
         assert!(!json.contains("Watched on"), "{json}");
         assert!(json.contains("** izledi"), "{json}");
@@ -3171,13 +3186,13 @@ mod tests {
                 .unwrap()
                 .contains("Spoiler içerir")
         );
-        assert!(
-            message.get("flags").is_none(),
-            "klasik embed: V2 bayrağı yok"
-        );
+        assert!(message.get("flags").is_none(), "classic embed: no V2 flag");
         let watch = review_embed_message(&entries[1].review);
         assert_eq!(watch["embeds"][0]["author"]["name"], "Ana B izledi");
-        assert!(watch.get("components").is_none(), "akış kartında buton yok");
+        assert!(
+            watch.get("components").is_none(),
+            "no buttons on a feed card"
+        );
     }
 }
 
@@ -3187,9 +3202,9 @@ mod layout_tests {
 
     #[test]
     fn gravatar_reviewer_avatars_are_read_and_enlarged() {
-        let html = r#"<a class="avatar -a24" href="/biri/"> <img src="https://secure.gravatar.com/avatar/abc?rating=PG&amp;size=48&amp;border=" alt="Biri"></a>"#;
-        let caps = AVATAR_REGEX.captures(html).expect("gravatar eşleşmeli");
-        assert_eq!(&caps[1], "biri");
+        let html = r#"<a class="avatar -a24" href="/someone/"> <img src="https://secure.gravatar.com/avatar/abc?rating=PG&amp;size=48&amp;border=" alt="Someone"></a>"#;
+        let caps = AVATAR_REGEX.captures(html).expect("gravatar must match");
+        assert_eq!(&caps[1], "someone");
         assert_eq!(
             large_avatar(&unescape_html(&caps[2])),
             "https://secure.gravatar.com/avatar/abc?rating=PG&size=256&border="

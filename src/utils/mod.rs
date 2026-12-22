@@ -5,18 +5,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Discord rejects any message whose content exceeds this many characters.
 pub const DISCORD_CONTENT_LIMIT: usize = 2000;
 
-/// Discord snowflake epoch (2015-01-01T00:00:00Z), milisaniye cinsinden.
+/// Discord snowflake epoch (2015-01-01T00:00:00Z), in milliseconds.
 pub const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 
-/// Gizli değerlerin (`ADMIN_TOKEN`, `MCP_TOKEN`) en büyük uzunluğu.
+/// Maximum length of secrets (`ADMIN_TOKEN`, `MCP_TOKEN`).
 pub const MAX_SECRET_LEN: usize = 512;
 
-/// Yönetici/MCP tokenı kuralı: 32–512 karakter, baş/son boşluk yok.
+/// Rule for admin/MCP tokens: 32–512 characters, no leading/trailing whitespace.
 pub fn valid_secret(token: &str) -> bool {
     (32..=MAX_SECRET_LEN).contains(&token.len()) && token.trim() == token
 }
 
-/// `bytes` rastgele bayttan küçük harfli onaltılık dize (işletim sistemi rastgeleliği).
+/// Lowercase hex string of `bytes` random bytes (OS randomness).
 pub fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
     use std::fmt::Write as _;
     let mut random = vec![0u8; bytes];
@@ -29,10 +29,10 @@ pub fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
         }))
 }
 
-/// `secret` ile `candidate`'i hem içerikten hem uzunluktan bağımsız sabit sürede karşılaştırır.
+/// Compares `secret` with `candidate` in constant time, independent of content and length.
 ///
-/// 512 bayta kadar olan değerler sabit boyutlu tamponda karşılaştırılarak uzunluk sızıntısı önlenir;
-/// daha uzun değerlerde tam dilim sabit zamanlı karşılaştırılır (kesme kaynaklı yanlış pozitif olmaz).
+/// Values up to 512 bytes are compared in a fixed-size buffer so the length does not leak; longer
+/// values are compared as full slices in constant time (no false positives from truncation).
 pub fn secret_matches(secret: &str, candidate: &str) -> bool {
     use subtle::ConstantTimeEq;
     let (secret, candidate) = (secret.as_bytes(), candidate.as_bytes());
@@ -49,7 +49,7 @@ pub fn secret_matches(secret: &str, candidate: &str) -> bool {
     bool::from(same_length & same_bytes)
 }
 
-/// Şu anki Unix zamanı (milisaniye). Sistem saati 1970'ten gerideyse 0 döner.
+/// Current Unix time (milliseconds). 0 if the system clock is before 1970.
 pub fn unix_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -57,7 +57,7 @@ pub fn unix_millis() -> u64 {
         .unwrap_or_default()
 }
 
-/// Şu anki Unix zamanı (saniye). Sistem saati 1970'ten gerideyse 0 döner.
+/// Current Unix time (seconds). 0 if the system clock is before 1970.
 pub fn unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -65,14 +65,14 @@ pub fn unix_secs() -> u64 {
         .unwrap_or_default()
 }
 
-/// Standart (dolgulu) base64 kodlayıcı (`base64` crate).
+/// Standard (padded) base64 encoder (`base64` crate).
 pub fn base64_encode(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Akışlı HTTP yanıt gövdesini `max_bytes` sınırında bayt olarak okur; `Content-Length` veya
-/// okunan bayt sınırı aşarsa `Err` döner.
+/// Reads a streamed HTTP response body as bytes up to `max_bytes`; `Err` if `Content-Length` or the
+/// bytes read exceed it.
 pub async fn read_limited_bytes(
     mut response: reqwest::Response,
     max_bytes: usize,
@@ -80,7 +80,9 @@ pub async fn read_limited_bytes(
     if let Some(len) = response.content_length()
         && len > max_bytes as u64
     {
-        return Err(format!("yanıt boyutu sınırı aşıyor ({len} > {max_bytes})"));
+        return Err(format!(
+            "response size exceeds the limit ({len} > {max_bytes})"
+        ));
     }
     let cap = response
         .content_length()
@@ -89,19 +91,19 @@ pub async fn read_limited_bytes(
     let mut body = Vec::with_capacity(cap);
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
         if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(format!("yanıt boyutu sınırı aşıyor (>{max_bytes})"));
+            return Err(format!("response size exceeds the limit (>{max_bytes})"));
         }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
 }
 
-/// Metni `max` **karaktere** (bayta değil, `char` sınırında) kısaltır; kısaltıldıysa sonuna
-/// `…` ekler.
+/// Shortens text to `max` **characters** (at a `char` boundary, not bytes) and appends `…` if
+/// shortened.
 ///
-/// Hızlı yol: bayt uzunluğu sınırı aşmıyorsa hiç tarama yapılmaz (karakter sayısı bayt
-/// sayısından büyük olamaz) — kart bileşenleri her gönderimde bu fonksiyondan geçtiği için
-/// asıl kazanç buradadır. Kısaltma yolunda metin **tek geçişte** (`char_indices`) kesilir.
+/// Fast path: no scan if the byte length fits, since there are never more characters than bytes;
+/// every card component passes through here. Otherwise the text is cut in **one pass**
+/// (`char_indices`).
 pub fn truncate_chars(text: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
@@ -114,7 +116,7 @@ pub fn truncate_chars(text: &str, max: usize) -> String {
         .nth(max - 1)
         .map_or(text.len(), |(index, _)| index);
     let mut out = text[..cut].to_string();
-    // Sondaki boşlukları at, kesildiğini `…` ile belli et (toplam uzunluk `max`'ı aşmaz).
+    // Drop trailing whitespace and mark the cut with `…` (the total never exceeds `max`).
     out.truncate(out.trim_end().len());
     out.push('…');
     out

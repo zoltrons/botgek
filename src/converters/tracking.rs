@@ -1,14 +1,14 @@
-//! Kaynak mesajın düzenlenmesi ve silinmesi: kartı kaynağıyla birlikte tutar.
+//! Edits and deletions of the source message: keeps a card in step with its source.
 //!
-//! Kart, kullanıcının link attığı mesajdan üretilir ve `store` kaydında o mesajın kimliğiyle
-//! eşlenir. Eşleme yalnızca orijinal mesaj **korunduğunda** (`DELETE_ORIGINAL=false`) tutulur;
-//! orijinal bilerek siliniyorsa silme olayı kartı da götürmesin diye eşleme yazılmaz. Silme
-//! başarısız olursa (ör. Mesajları Yönet izni yok) eşleme sonradan yazılır.
+//! A card is made from the message with the user's link and mapped to its id in `store`. The
+//! mapping exists only when the original is **kept** (`DELETE_ORIGINAL=false`); if the original is
+//! deleted on purpose, no mapping is written so the delete event does not take the card with it. If
+//! that deletion fails (e.g. no Manage Messages permission) the mapping is written afterwards.
 //!
-//! - Kaynak silinirse kart da silinir.
-//! - Kaynak düzenlenirse: bağlantı değişmediyse hiçbir şey yapılmaz; bağlantı değiştiyse eski
-//!   kart silinir ve yeni bağlantı varsa normal akıştan yeniden dönüştürülür.
-//! - Mesajın dönüşümü sürerken gelen düzenleme kart kaydının tamamlanmasını bekler.
+//! - If the source is deleted, the card is deleted too.
+//! - If the source is edited: nothing happens when the link is unchanged; when it changed, the old
+//!   card is deleted and a new link, if any, is converted through the normal flow.
+//! - An edit during the message's conversion waits until the card is recorded.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,11 +21,11 @@ use super::parser;
 use crate::config::Config;
 use crate::settings::AppSettings;
 
-/// Bu süreden eski mesajların düzenlemesi dikkate alınmaz: eski bir mesajı düzenleyip kanalın
-/// ortasında yeni kart üretmek beklenmedik olurdu.
+/// Edits of messages older than this are ignored: a new card in the middle of the channel after
+/// editing an old message would be unexpected.
 const EDIT_WINDOW: Duration = Duration::from_secs(3600);
 
-/// Silinen mesajdan üretilmiş kart varsa onu da siler.
+/// Deletes the card made from a deleted message, if any.
 pub async fn source_deleted(ctx: &Context, source_id: MessageId) {
     if let Some(mut done) = super::mark(source_id, super::Change::Deleted) {
         let _ = done.changed().await;
@@ -37,7 +37,7 @@ pub async fn source_deleted(ctx: &Context, source_id: MessageId) {
     delete_card(ctx, &card).await;
 }
 
-/// Toplu silmede (`message_delete_bulk`) her kaynak için [`source_deleted`] çalışır.
+/// For bulk deletion (`message_delete_bulk`) [`source_deleted`] runs for each source.
 pub async fn sources_deleted(ctx: &Context, source_ids: &[MessageId]) {
     for id in source_ids {
         super::mark(*id, super::Change::Deleted);
@@ -53,11 +53,11 @@ async fn delete_card(ctx: &Context, card: &crate::store::SourceCard) -> bool {
         .delete_message(&ctx.http, card.card_id)
         .await
     {
-        Ok(()) => info!(card = %card.card_id, "Kaynak mesaj değişti; kart silindi"),
-        // Kart zaten yok (Apps → Sil ile silinmiş olabilir): kayıt yine temizlenir.
+        Ok(()) => info!(card = %card.card_id, "Source message changed; card deleted"),
+        // The card is already gone (perhaps through Apps → Sil): the record is cleaned up anyway.
         Err(err) if is_not_found(&err) => {}
         Err(err) => {
-            warn!(card = %card.card_id, "Kart silinemedi: {err:?}");
+            warn!(card = %card.card_id, "Card could not be deleted: {err:?}");
             return false;
         }
     }
@@ -65,7 +65,7 @@ async fn delete_card(ctx: &Context, card: &crate::store::SourceCard) -> bool {
     true
 }
 
-/// Discord isteği 404 ile döndü mü (hedef zaten yok)?
+/// Did the Discord request return 404 (target already gone)?
 pub(crate) fn is_not_found(err: &serenity::Error) -> bool {
     matches!(
         err,
@@ -74,18 +74,18 @@ pub(crate) fn is_not_found(err: &serenity::Error) -> bool {
     )
 }
 
-/// Düzenlenen mesajda ne yapılacağı.
+/// What to do about an edited message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditAction {
-    /// Bağlantı değişmedi (ya da hiç yok): yazım düzeltmesi kartı yeniden üretmez.
+    /// The link is unchanged (or absent): a typo fix does not regenerate the card.
     Keep,
-    /// Bağlantı kaldırıldı: kart silinir.
+    /// The link was removed: the card is deleted.
     RemoveCard,
-    /// Yeni bağlantı var: varsa eski kart silinir, yenisi dönüştürülür.
+    /// There is a new link: the old card, if any, is deleted and the new link converted.
     Convert,
 }
 
-/// Kararın saf çekirdeği: kartın bağlantısı ve mesajın yeni bağlantısı.
+/// Pure core of the decision: the card's link and the message's new link.
 fn edit_action(card_url: Option<&str>, new_url: Option<&str>) -> EditAction {
     match (card_url, new_url) {
         (None, None) => EditAction::Keep,
@@ -95,7 +95,7 @@ fn edit_action(card_url: Option<&str>, new_url: Option<&str>) -> EditAction {
     }
 }
 
-/// Kaynak mesaj düzenlendiğinde kartı günceller (bkz. modül belgesi).
+/// Updates the card when its source message is edited (see the module docs).
 pub async fn source_edited(
     ctx: &Context,
     event: &MessageUpdateEvent,
@@ -103,8 +103,8 @@ pub async fn source_edited(
     config: &Config,
     settings: &Arc<RwLock<AppSettings>>,
 ) {
-    // Gömme çözümleme gibi içerik değiştirmeyen güncellemelerde `edited_timestamp` yoktur;
-    // yalnızca gerçek düzenlemeler işlenir (aksi halde ilk gönderim sırasında çift dönüşüm olurdu).
+    // Updates that do not change the content, such as resolving embeds, have no `edited_timestamp`;
+    // only real edits are handled (otherwise the first send would convert twice).
     let (Some(content), Some(edited_at)) = (event.content.as_deref(), event.edited_timestamp)
     else {
         return;
@@ -117,7 +117,8 @@ pub async fn source_edited(
     {
         return;
     }
-    // Kart henüz kaydedilmedi: kayıt aranırsa bulunamaz ve düzenleme ikinci kart üretirdi.
+    // The card is not recorded yet: a lookup would find nothing and the edit would produce a second
+    // card.
     if let Some(mut done) = super::mark(event.id, super::Change::Edited) {
         let _ = done.changed().await;
     }
@@ -137,22 +138,22 @@ pub async fn source_edited(
         return;
     }
 
-    // Olay yalnızca değişen alanları taşır; dönüşüm hattı tam mesaj ister.
+    // The event carries only changed fields; the conversion pipeline needs the full message.
     let mut message = match event.channel_id.message(&ctx.http, event.id).await {
         Ok(message) => message,
         Err(err) => {
-            warn!(message = %event.id, "Düzenlenen mesaj alınamadı: {err:?}");
+            warn!(message = %event.id, "Edited message could not be fetched: {err:?}");
             return;
         }
     };
     if message.author.bot || message.author.id == ctx.cache.current_user().id {
         return;
     }
-    // Gecikmiş bir olay daha yeni bir sürümün kartını kaldırmasın.
+    // A delayed event must not remove the card of a newer version.
     if message.content != content || message.edited_timestamp != Some(edited_at) {
         return;
     }
-    info!(message = %event.id, edited_at = %edited_at, "Kaynak mesaj düzenlendi");
+    info!(message = %event.id, edited_at = %edited_at, "Source message edited");
 
     if let Some(card) = &existing
         && !delete_card(ctx, card).await
@@ -178,7 +179,7 @@ pub async fn source_edited(
     super::enqueue_message(ctx, &message, client, config, &message_settings).await;
 }
 
-/// Mesaj [`EDIT_WINDOW`]'dan eskiyse `true`.
+/// `true` if the message is older than [`EDIT_WINDOW`].
 fn too_old(message_id: MessageId) -> bool {
     let created_ms = message_id.created_at().unix_timestamp().max(0) as u64 * 1_000;
     crate::utils::unix_millis().saturating_sub(created_ms) > EDIT_WINDOW.as_millis() as u64

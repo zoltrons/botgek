@@ -5,7 +5,7 @@ document.getElementById('login-form').addEventListener('submit', async event => 
     const button = document.getElementById('login-submit');
     const status = document.getElementById('login-status');
     button.disabled = true;
-    status.textContent = 'Giriş doğrulanıyor…';
+    status.textContent = 'Checking…';
     try {
         const response = await fetch('/api/auth/login', {
             method: 'POST', credentials: 'same-origin',
@@ -14,12 +14,12 @@ document.getElementById('login-form').addEventListener('submit', async event => 
         });
         field.value = '';
         if (!response.ok) {
-            status.textContent = response.status === 429 ? 'Çok fazla giriş denemesi. Bir dakika sonra tekrar deneyin.' : 'Giriş yapılamadı. Tokenı ve sunucu yapılandırmasını kontrol edin.';
+            status.textContent = response.status === 429 ? 'Too many attempts. Try again in a minute.' : 'Could not log in. Check the token and the server configuration.';
             return;
         }
         window.location.replace('/');
     } catch (_) {
         field.value = '';
-        status.textContent = 'Sunucuya ulaşılamadı. Bağlantınızı kontrol edin.';
+        status.textContent = 'Could not reach the server. Check your connection.';
     } finally { button.disabled = false; }
 });

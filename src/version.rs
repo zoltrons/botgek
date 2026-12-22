@@ -1,24 +1,24 @@
-//! Sürüm bilgisi — **tek kaynak**.
+//! Version information, from a **single source**.
 //!
-//! Sürüm, git etiketlerinden türetilir ve **derleme zamanında** ikiliye gömülür (`build.rs`,
-//! `cargo:rustc-env`). Türetme mantığı `build-support/version-parse.rs` içindedir ve hem
-//! `build.rs` hem bu modül tarafından `include!` edilir: kopya mantık yoktur, gömülen değer
-//! ile çalışma zamanında raporlanan değer ayrışamaz (test bunu doğrular).
+//! The version is derived from the git tags and embedded into the binary **at build time**
+//! (`build.rs`, `cargo:rustc-env`). The derivation logic is in `build-support/version-parse.rs`,
+//! which both `build.rs` and this module `include!`, so the embedded and the reported version
+//! cannot diverge (a test verifies it).
 //!
-//! Sözleşme:
-//! - `SEMVER` → `Cargo.toml` sürümü (API/bildirimler; etiket varsa etiketten).
-//! - `DISPLAY` → `X.Y.Z+5.g8fc2692` (etiketten sonraki 5 commit) veya yayında yalın `X.Y.Z`.
-//! - `FULL` → `vX.Y.Z+5.g8fc2692` (panelde gösterilen biçim).
-//! - `IS_RELEASE` → tam etiket isabeti + temiz ağaç.
+//! Contract:
+//! - `SEMVER` → the `Cargo.toml` version (API/notifications; from the tag if there is one).
+//! - `DISPLAY` → `X.Y.Z+5.g8fc2692` (5 commits after the tag), or plain `X.Y.Z` for a release.
+//! - `FULL` → `vX.Y.Z+5.g8fc2692` (shown in the panel).
+//! - `IS_RELEASE` → exact tag match + clean tree.
 //!
-//! Git bilgisi bulunamazsa (Docker/tarball bağlamı) `Cargo.toml` sürümüne düşülür ve
-//! geliştirme işareti eklenir (`X.Y.Z+local`); derleme asla bu yüzden başarısız olmaz.
+//! Without git information (Docker/tarball context) the `Cargo.toml` version is used with a
+//! development mark (`X.Y.Z+local`); the build never fails because of this.
 
 use std::sync::LazyLock;
 
 include!("../build-support/version-parse.rs");
 
-/// Derleme çıktısı varsa onu, yoksa (`build.rs` çalışmadıysa) güvenli yedeği kullanır.
+/// Uses the build output if present, otherwise (`build.rs` did not run) a safe fallback.
 macro_rules! build_or {
     ($key:literal, $fallback:expr) => {
         match option_env!($key) {
@@ -28,10 +28,8 @@ macro_rules! build_or {
     };
 }
 
-/// `build.rs`'in yazdığı `"true"`/`"false"` bayrağını derleme zamanında okur.
-///
-/// Not: const bağlamda `&str` eşitliği henüz kararlı olmadığı için bayt karşılaştırması
-/// yapılır (dış bağımlılık yok, `PartialEq` gerektirmez).
+/// Reads the `"true"`/`"false"` flag written by `build.rs` at compile time. Compares bytes because
+/// `&str` equality is not stable in const context.
 const fn build_flag(value: Option<&str>) -> bool {
     match value {
         Some(text) => matches!(text.as_bytes(), [b't', b'r', b'u', b'e']),
@@ -39,45 +37,45 @@ const fn build_flag(value: Option<&str>) -> bool {
     }
 }
 
-/// Semver taban sürüm (ör. `0.2.0`) — `/api/info` ve bildirimler bu değeri taşır.
+/// Semver base version (e.g. `0.2.0`), used by `/api/info` and notifications.
 pub const SEMVER: &str = build_or!("BOTGEK_VERSION_SEMVER", env!("CARGO_PKG_VERSION"));
-/// Tam sürüm gösterimi (ör. `0.2.0+5.g8fc2692.dirty`).
+/// Full version (e.g. `0.2.0+5.g8fc2692.dirty`).
 pub const DISPLAY: &str = build_or!("BOTGEK_VERSION_DISPLAY", env!("CARGO_PKG_VERSION"));
-/// `v` önekli tam sürüm (panelde gösterilir).
+/// Full version with a `v` prefix (shown in the panel).
 pub const FULL: &str = build_or!(
     "BOTGEK_VERSION_FULL",
     concat!("v", env!("CARGO_PKG_VERSION"))
 );
-/// Kısaltılmış commit kimliği, bulunamazsa `unknown`.
+/// Short commit id, `unknown` if not found.
 pub const GIT_SHA: &str = build_or!("BOTGEK_GIT_SHA", "unknown");
-/// En yakın etiket (ör. `v0.2.0`); etiket yoksa boş.
+/// Nearest tag (e.g. `v0.2.0`); empty without one.
 pub const GIT_TAG: &str = build_or!("BOTGEK_GIT_TAG", "");
-/// Etiketten bu yana commit sayısı; etiket yoksa boş (`commits_since_tag()` ile sayıya çevrilir).
+/// Commits since the tag; empty without one (`commits_since_tag()` converts it to a number).
 pub const COMMITS_SINCE_TAG: &str = build_or!("BOTGEK_COMMITS_SINCE_TAG", "");
-/// Derleme zamanı (UTC, `SOURCE_DATE_EPOCH` ile tekrarlanabilir).
+/// Build time (UTC, reproducible with `SOURCE_DATE_EPOCH`).
 pub const BUILD_DATE: &str = build_or!("BOTGEK_BUILD_DATE", "unknown");
-/// Derlenen hedef üçlü (ör. `aarch64-unknown-linux-gnu`).
+/// Build target triple (e.g. `aarch64-unknown-linux-gnu`).
 pub const TARGET: &str = build_or!("BOTGEK_TARGET", "unknown");
-/// Tam etiket isabeti + temiz ağaç → yayın sürümü.
+/// Exact tag match + clean tree → release.
 pub const IS_RELEASE: bool = build_flag(option_env!("BOTGEK_IS_RELEASE"));
-/// Derleme sırasında çalışma ağacı kirli miydi?
+/// Was the working tree dirty at build time?
 pub const IS_DIRTY: bool = build_flag(option_env!("BOTGEK_IS_DIRTY"));
 
-/// Dış servislere kendini tanıtan User-Agent (`media`, `reddit_video` vb. kullanır).
+/// User-Agent that identifies the bot to external services (used by `media`, `reddit_video` etc.).
 pub const USER_AGENT: &str = build_or!(
     "BOTGEK_USER_AGENT",
     "Botgek/unknown (Discord link converter)"
 );
-/// Discord REST API için resmi standartta User-Agent (`DiscordBot ($url, $versionNumber)`).
+/// User-Agent for the Discord REST API in its official format (`DiscordBot ($url,
+/// $versionNumber)`).
 pub const DISCORD_USER_AGENT: &str = build_or!(
     "BOTGEK_DISCORD_USER_AGENT",
     "DiscordBot (https://github.com/zoltrons/botgek)"
 );
 
-/// Derlemeye gömülen **ham** git girdilerinden sürümün yeniden çözülmüş hâli.
-///
-/// Gömülen sabitlerle aynı fonksiyondan (`derive_version`) üretildiği için tutarlıdır;
-/// teşhis logu ve `/api/info` bu zengin görünümü kullanır.
+/// The version derived again from the **raw** git inputs embedded at build time, with the same
+/// function (`derive_version`) as the embedded constants. Used by the diagnostic log and
+/// `/api/info`.
 static PROVENANCE: LazyLock<DerivedVersion> = LazyLock::new(|| {
     derive_version(&RawVersionInputs {
         pkg_version: env!("CARGO_PKG_VERSION"),
@@ -87,22 +85,22 @@ static PROVENANCE: LazyLock<DerivedVersion> = LazyLock::new(|| {
     })
 });
 
-/// `Some("")`/`Some("  ")` değerlerini `None` sayar.
+/// Treats `Some("")`/`Some("  ")` as `None`.
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|inner| !inner.is_empty())
 }
 
-/// Sürümün yeniden çözülmüş (zengin) görünümü: commit sayısı, etiket, kirli ağaç bayrağı.
+/// Rich view of the version: commit count, tag, dirty flag.
 pub fn provenance() -> &'static DerivedVersion {
     &PROVENANCE
 }
 
-/// Etiketten bu yana commit sayısı (etiket yoksa `None`).
+/// Commits since the tag (`None` without one).
 pub fn commits_since_tag() -> Option<u32> {
     COMMITS_SINCE_TAG.parse::<u32>().ok()
 }
 
-/// En yakın etiket (yoksa `None`).
+/// Nearest tag (`None` without one).
 pub fn tag() -> Option<&'static str> {
     if GIT_TAG.is_empty() {
         None
@@ -111,28 +109,28 @@ pub fn tag() -> Option<&'static str> {
     }
 }
 
-/// Tek satır teşhis özeti: sürüm · yayın/geliştirme · sha · etiket · tarih · hedef.
+/// One-line diagnostic summary: version · release/development · sha · tag · date · target.
 pub fn summary() -> String {
     let details = provenance();
     let tag = match (&details.tag, details.commits_since_tag) {
         (Some(tag), Some(count)) => format!("{tag}+{count}"),
         (Some(tag), None) => tag.clone(),
-        (None, _) => "etiket yok".to_string(),
+        (None, _) => "no tag".to_string(),
     };
     format!(
         "{} · {} · {} · {} · {} · {}{}",
         details.full,
         if details.is_release {
-            "yayın"
+            "release"
         } else {
-            "geliştirme"
+            "development"
         },
         details.git_sha.as_deref().unwrap_or("unknown"),
         tag,
         BUILD_DATE,
         TARGET,
         if details.is_dirty {
-            " · kirli ağaç"
+            " · dirty tree"
         } else {
             ""
         },
@@ -157,7 +155,7 @@ mod tests {
         }
     }
 
-    /// Etiketin tam üstünde: yalın sürüm, build metadata yok.
+    /// Exactly on the tag: plain version, no build metadata.
     #[test]
     fn derive_release_on_tag_is_plain() {
         let derived = derive_version(&inputs("0.2.0", None, Some("v0.2.0-0-g8fc2692"), None));
@@ -170,7 +168,7 @@ mod tests {
         assert_eq!(derived.tag.as_deref(), Some("v0.2.0"));
     }
 
-    /// Etiketten sonraki commit'ler: commit sayısı + kısa sha metadata'ya girer.
+    /// Commits after the tag: commit count + short sha go into the metadata.
     #[test]
     fn derive_after_tag_counts_commits() {
         let derived = derive_version(&inputs("0.2.0", None, Some("v0.2.0-5-g8fc2692"), None));
@@ -181,7 +179,7 @@ mod tests {
         assert_eq!(derived.commits_since_tag, Some(5));
     }
 
-    /// Kirli çalışma ağacı `.dirty` olarak işaretlenir ve yayın sayılmaz.
+    /// A dirty working tree is marked `.dirty` and does not count as a release.
     #[test]
     fn derive_dirty_tree_is_marked() {
         let derived = derive_version(&inputs(
@@ -195,7 +193,7 @@ mod tests {
         assert!(derived.is_dirty);
     }
 
-    /// Hiç etiket yoksa geliştirme sürümü üretilir (`+dev.g<sha>`).
+    /// Without any tag a development version is produced (`+dev.g<sha>`).
     #[test]
     fn derive_without_tags_uses_dev_marker() {
         let derived = derive_version(&inputs("0.2.0", None, Some("8fc2692"), None));
@@ -205,7 +203,7 @@ mod tests {
         assert_eq!(derived.tag, None);
     }
 
-    /// Git hiç yoksa (Docker/tarball) `Cargo.toml` sürümü + `local` işareti kullanılır.
+    /// Without git (Docker/tarball) the `Cargo.toml` version + `local` is used.
     #[test]
     fn derive_without_git_falls_back_to_package_version() {
         let derived = derive_version(&inputs("0.2.0", None, None, None));
@@ -215,7 +213,7 @@ mod tests {
         assert_eq!(derived.git_sha, None);
     }
 
-    /// Açık override (CI/Docker) etiketten de `Cargo.toml`'dan da önceliklidir.
+    /// An explicit override (CI/Docker) takes precedence over both the tag and `Cargo.toml`.
     #[test]
     fn derive_override_wins_over_tag_and_package() {
         let derived = derive_version(&inputs(
@@ -224,28 +222,28 @@ mod tests {
             Some("v0.2.0-4-g8fc2692"),
             None,
         ));
-        assert_eq!(derived.semver, "0.3.0", "`v` öneki temizlenmeli");
+        assert_eq!(derived.semver, "0.3.0", "the `v` prefix must be stripped");
         assert_eq!(derived.commits_since_tag, Some(4));
     }
 
-    /// Git yokken override yalnızca `Cargo.toml` ile aynıysa yayın sayılır (sürüm senkronu).
+    /// Without git an override counts as a release only if it equals `Cargo.toml` (version sync).
     #[test]
     fn derive_override_without_git_requires_package_sync() {
         assert!(derive_version(&inputs("0.2.0", Some("v0.2.0"), None, None)).is_release);
         assert!(
             !derive_version(&inputs("0.1.0", Some("v0.2.0"), None, None)).is_release,
-            "Cargo.toml güncellenmemişse yayın sayılmamalı"
+            "must not count as a release if Cargo.toml was not updated"
         );
     }
 
-    /// `refs/tags/v1.2.3` gibi ham etiket girdisi de kabul edilir.
+    /// A raw tag input such as `refs/tags/v1.2.3` is accepted too.
     #[test]
     fn derive_normalizes_raw_tag_input() {
         let derived = derive_version(&inputs("0.0.0", Some("refs/tags/v1.2.3"), None, None));
         assert_eq!(derived.semver, "1.2.3");
     }
 
-    /// Geçersiz `Cargo.toml` sürümü güvenli tabana düşer (panik yok).
+    /// An invalid `Cargo.toml` version falls back to a safe base (no panic).
     #[test]
     fn derive_invalid_package_version_falls_back() {
         let derived = derive_version(&inputs("bilinmeyen", None, None, None));
@@ -253,7 +251,7 @@ mod tests {
         assert!(is_semver(&derived.semver));
     }
 
-    /// Ön sürümlü etiketler (`v1.0.0-rc.1`) bozulmadan geçer.
+    /// Prerelease tags (`v1.0.0-rc.1`) pass through unchanged.
     #[test]
     fn derive_keeps_prerelease_tags() {
         let derived = derive_version(&inputs("1.0.0", None, Some("v1.0.0-rc.1-2-g8fc2692"), None));
@@ -261,7 +259,7 @@ mod tests {
         assert_eq!(derived.display, "1.0.0-rc.1+2.g8fc2692");
     }
 
-    /// Zaman damgası çevirimi bilinen değerlerle doğrulanır (dış bağımlılık yok).
+    /// The timestamp conversion is checked against known values.
     #[test]
     fn format_unix_utc_matches_known_dates() {
         assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
@@ -274,50 +272,53 @@ mod tests {
 mod compiled {
     use super::*;
 
-    /// **Derleme ↔ çalışma zamanı tutarlılığı:** gömülen sabitler, ham girdilerden yeniden
-    /// çözülen değerlerle birebir aynı olmalı (kopya mantık ayrışmasını yakalar).
+    /// **Build ↔ runtime consistency:** the embedded constants must equal the values derived again
+    /// from the raw inputs.
     #[test]
     fn compiled_constants_match_runtime_provenance() {
         let derived = provenance();
         assert_eq!(
             SEMVER, derived.semver,
-            "gömülen semver çalışma zamanıyla ayrışık"
+            "the embedded semver differs from runtime"
         );
-        assert_eq!(DISPLAY, derived.display, "gömülen gösterim ayrışık");
-        assert_eq!(FULL, derived.full, "gömülen tam sürüm ayrışık");
-        assert_eq!(IS_RELEASE, derived.is_release, "yayın bayrağı ayrışık");
-        assert_eq!(IS_DIRTY, derived.is_dirty, "kirli ağaç bayrağı ayrışık");
+        assert_eq!(
+            DISPLAY, derived.display,
+            "the embedded display version differs"
+        );
+        assert_eq!(FULL, derived.full, "the embedded full version differs");
+        assert_eq!(IS_RELEASE, derived.is_release, "the release flag differs");
+        assert_eq!(IS_DIRTY, derived.is_dirty, "the dirty flag differs");
         assert_eq!(GIT_SHA, derived.git_sha.as_deref().unwrap_or("unknown"));
         assert_eq!(GIT_TAG, derived.tag.as_deref().unwrap_or(""));
     }
 
-    /// Gömülen değerlerin biçimi (etiket/sürüm güncellemesi bozmasın).
+    /// Format of the embedded values.
     #[test]
     fn compiled_constants_have_expected_shape() {
-        assert!(is_semver(SEMVER), "semver geçersiz: {SEMVER}");
+        assert!(is_semver(SEMVER), "invalid semver: {SEMVER}");
         assert!(
             DISPLAY.starts_with(SEMVER),
-            "gösterim semver ile başlamalı: {DISPLAY}"
+            "the display version must start with the semver: {DISPLAY}"
         );
         assert_eq!(FULL, format!("v{DISPLAY}"));
-        assert!(USER_AGENT.starts_with("Botgek/"), "UA biçimi: {USER_AGENT}");
+        assert!(USER_AGENT.starts_with("Botgek/"), "UA format: {USER_AGENT}");
         assert!(
             DISCORD_USER_AGENT.starts_with("DiscordBot (https://"),
-            "UA biçimi"
+            "UA format"
         );
         assert!(
             DISCORD_USER_AGENT.contains(SEMVER),
-            "Discord UA semver taşımalı"
+            "the Discord UA must contain the semver"
         );
         assert!(summary().contains(SEMVER));
         assert!(!BUILD_DATE.is_empty() && !TARGET.is_empty());
     }
 
-    /// Yayın sürümünde build metadata bulunmaz (temiz semver sözleşmesi).
+    /// A release version has no build metadata (clean semver contract).
     #[test]
     fn release_display_has_no_build_metadata() {
         if IS_RELEASE {
-            assert_eq!(DISPLAY, SEMVER, "yayın sürümünde metadata olmamalı");
+            assert_eq!(DISPLAY, SEMVER, "a release version must have no metadata");
         }
     }
 }

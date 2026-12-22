@@ -1,8 +1,8 @@
-//! Miniflux herkese açık paylaşım sayfaları (`{http|https}://{sunucu}[/alt/dizin]/share/{kod}`).
+//! Miniflux public share pages (`{http|https}://{host}[/sub/folder]/share/{code}`).
 //!
-//! Sayfada OpenGraph etiketi yoktur (Discord önizlemesi boş kalır); makale `entry-content`
-//! bölümünden okunur. Uzun makale kısaltılır, "Devamını oku" 3500 karakterlik sayfaları açar; butonlar
-//! mesajı yerinde günceller (bkz. [`toggle`]).
+//! The page has no OpenGraph tags (Discord's preview is empty), so the article is read from the
+//! `entry-content` section. A long article is shortened and "Devamını oku" opens pages of 3500
+//! characters; the buttons update the message in place (see [`toggle`]).
 
 use std::sync::LazyLock;
 
@@ -19,32 +19,35 @@ use super::{Author, BuiltinPost, CustomCard, render::escape_markdown, unescape_h
 use crate::converters::parser::{ParsedPost, Platform};
 use crate::utils::truncate_chars;
 
-/// Yerinde güncellenen bileşenlerin `id`'leri (bkz. `spotify::TRACK_LIST_COMPONENT_ID`).
+/// `id`s of the components updated in place (see `spotify::TRACK_LIST_COMPONENT_ID`).
 const BODY_COMPONENT_ID: u64 = 7401;
 const ROW_COMPONENT_ID: u64 = 7402;
-/// `miniflux:{more|less|pN}:{kod}:{taban}` (bkz. [`split_share_url`]); Discord `custom_id` sınırı 100 karakterdir.
+/// `miniflux:{more|less|pN}:{code}:{base}` (see [`split_share_url`]); Discord limits `custom_id` to
+/// 100 characters.
 pub const CUSTOM_ID_PREFIX: &str = "miniflux:";
 const CUSTOM_ID_LIMIT: usize = 100;
 
-/// "Devamını oku" ile açılan sayfa başına karakter. V2 mesajının toplam metin sınırı 4000'dir;
-/// 500 karakter başlık, kaynak satırı ve kullanıcı notuna ayrılır.
+/// Characters per page opened with "Devamını oku". A V2 message has a total text limit of 4000; 500
+/// characters are reserved for title, source line and user note.
 const PAGE_CHARS: usize = 3500;
-/// Bu uzunluğa kadar makale tam gösterilir; fazlası bu kadarına kısaltılır ve "Devamını oku" konur.
+/// An article up to this length is shown in full; a longer one is cut to it and gets "Devamını
+/// oku".
 const PREVIEW_CHARS: usize = 1000;
-/// Sayfadaki `datetime` saat dilimsizdir; Miniflux hesabının saat dilimindedir. Ofset
-/// `MINIFLUX_UTC_OFFSET` (`+03:00`, `-05:30`, `3`) ile verilir; varsayılan Türkiye saati (UTC+3).
+/// The page's `datetime` has no timezone; it is in the Miniflux account's timezone.
+/// `MINIFLUX_UTC_OFFSET` (`+03:00`, `-05:30`, `3`) sets the offset; the default is Turkish time
+/// (UTC+3).
 static PAGE_UTC_OFFSET_SECS: LazyLock<i64> = LazyLock::new(|| {
     let Ok(raw) = std::env::var("MINIFLUX_UTC_OFFSET") else {
         return DEFAULT_UTC_OFFSET_SECS;
     };
     parse_utc_offset(&raw).unwrap_or_else(|| {
-        tracing::warn!("MINIFLUX_UTC_OFFSET={raw:?} geçersiz; +03:00 kullanılıyor");
+        tracing::warn!("MINIFLUX_UTC_OFFSET={raw:?} is invalid; using +03:00");
         DEFAULT_UTC_OFFSET_SECS
     })
 });
 const DEFAULT_UTC_OFFSET_SECS: i64 = 3 * 3600;
 
-/// `+03:00` / `-05:30` / `3` → saniye; ±14 saat dışı reddedilir.
+/// `+03:00` / `-05:30` / `3` → seconds; anything beyond ±14 hours is rejected.
 fn parse_utc_offset(raw: &str) -> Option<i64> {
     let raw = raw.trim();
     let (sign, rest) = match raw.strip_prefix('-') {
@@ -59,39 +62,39 @@ fn parse_utc_offset(raw: &str) -> Option<i64> {
 
 static TITLE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<h1 id="page-header-title"[^>]*>\s*<a href="([^"]*)"[^>]*>(.*?)</a>"#)
-        .expect("geçerli Miniflux başlık regex")
+        .expect("valid Miniflux title regex")
 });
 static FEED_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<span class="entry-website">.*?<a href="[^"]*">(.*?)</a>"#)
-        .expect("geçerli Miniflux kaynak regex")
+        .expect("valid Miniflux source regex")
 });
 static AUTHOR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<span class="entry-author">\s*[–-]?\s*<em>(.*?)</em>"#)
-        .expect("geçerli Miniflux yazar regex")
+        .expect("valid Miniflux author regex")
 });
 static CONTENT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)<article class="entry-content[^"]*"[^>]*>(.*)</article>"#)
-        .expect("geçerli Miniflux içerik regex")
+        .expect("valid Miniflux content regex")
 });
 static DATE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"<time datetime="(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})""#)
-        .expect("geçerli Miniflux tarih regex")
+        .expect("valid Miniflux date regex")
 });
 static IMAGE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<img\s[^>]*?src="(https://[^"]+)""#).expect("geçerli Miniflux görsel regex")
+    Regex::new(r#"(?i)<img\s[^>]*?src="(https://[^"]+)""#).expect("valid Miniflux image regex")
 });
 static TOKEN_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<!--.*?-->|<(/?)([A-Za-z][A-Za-z0-9]*)([^>]*)>")
-        .expect("geçerli Miniflux etiket belirteci regex")
+        .expect("valid Miniflux tag token regex")
 });
 static ATTR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
-        .expect("geçerli Miniflux öznitelik regex")
+        .expect("valid Miniflux attribute regex")
 });
 static TAG_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").expect("geçerli Miniflux etiket regex"));
+    LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").expect("valid Miniflux tag regex"));
 static BLANK_LINES_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\n{3,}").expect("geçerli Miniflux boş satır regex"));
+    LazyLock::new(|| Regex::new(r"\n{3,}").expect("valid Miniflux blank line regex"));
 
 struct Article {
     title: String,
@@ -103,9 +106,9 @@ struct Article {
     text: String,
 }
 
-/// Paylaşım adresi → (taban, kod). Taban https için `sunucu[:port][/alt/dizin]`, http için başında
-/// `http://` taşır; böylece eski butonlardaki yalın sunucu adı geçerli kalır. Parser ile aynı
-/// kural: sunucu `miniflux.{alan}.{uzantı}` ya da yolda `miniflux` adlı bir dizin.
+/// Share address → (base, code). The base is `host[:port][/sub/folder]` for https and starts with
+/// `http://` for http, so the bare host names in old buttons stay valid. Same rule as the parser:
+/// the host is `miniflux.{domain}.{tld}` or the path has a folder named `miniflux`.
 fn split_share_url(raw: &str) -> Option<(String, String)> {
     let url = Url::parse(raw).ok()?;
     let (prefix, code) = url.path().rsplit_once("/share/")?;
@@ -149,7 +152,7 @@ fn share_url(base: &str, code: &str) -> String {
 }
 
 pub async fn fetch(parsed: &ParsedPost) -> Result<BuiltinPost, String> {
-    let (host, code) = split_share_url(&parsed.original_url).ok_or("geçersiz Miniflux adresi")?;
+    let (host, code) = split_share_url(&parsed.original_url).ok_or("invalid Miniflux address")?;
     let article = fetch_article(&parsed.original_url).await?;
 
     let mut post = BuiltinPost::new(
@@ -167,10 +170,10 @@ pub async fn fetch(parsed: &ParsedPost) -> Result<BuiltinPost, String> {
 
 async fn fetch_article(share_url: &str) -> Result<Article, String> {
     let (_, html) = super::safe_http::preview(share_url).await?;
-    parse_article(&html).ok_or_else(|| format!("Miniflux makalesi okunamadı: {share_url}"))
+    parse_article(&html).ok_or_else(|| format!("Miniflux article unreadable: {share_url}"))
 }
 
-/// `<time datetime="2026-10-30 11:37:32">` → Unix saniye.
+/// `<time datetime="2026-10-30 11:37:32">` → Unix seconds.
 fn page_timestamp(html: &str) -> Option<i64> {
     let caps = DATE_REGEX.captures(html)?;
     let n = |i: usize| caps[i].parse::<i64>().ok();
@@ -211,14 +214,14 @@ fn parse_article(html: &str) -> Option<Article> {
     })
 }
 
-/// Makale HTML'ini Discord markdown'ına çevirir: başlık/kalın/italik/kod/bağlantı/liste korunur,
-/// `blockquote` ve gömülü içerik (iframe, video, ses) `>` alıntısına dönüşür; mention söz dizimi
-/// etkisiz kılınır.
+/// Converts article HTML to Discord markdown: headings/bold/italics/code/links/lists are kept,
+/// `blockquote` and embedded content (iframe, video, audio) become `>` quotes, and mention syntax
+/// is neutralized.
 fn html_to_text(raw: &str) -> String {
     let mut md = Markdown::default();
     let mut last = 0;
     for caps in TOKEN_REGEX.captures_iter(raw) {
-        let whole = caps.get(0).expect("eşleşme");
+        let whole = caps.get(0).expect("match");
         md.text(&raw[last..whole.start()]);
         last = whole.end();
         if let Some(tag) = caps.get(2) {
@@ -245,7 +248,7 @@ fn attr(attrs: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Yalnızca http(s) adresleri; Markdown'u bozan karakterler yüzde-kodlanır.
+/// Only http(s) addresses; characters that break Markdown are percent-encoded.
 fn safe_link(raw: &str) -> Option<String> {
     let url = Url::parse(raw.trim()).ok()?;
     (matches!(url.scheme(), "http" | "https") && url.as_str().len() <= 1500)
@@ -255,15 +258,15 @@ fn safe_link(raw: &str) -> Option<String> {
 #[derive(Default)]
 struct Markdown {
     out: String,
-    /// İçinde bulunulan `blockquote`'ların üst tamponları.
+    /// Outer buffers of the enclosing `blockquote`s.
     quotes: Vec<String>,
     skip: usize,
     pre: bool,
     code: bool,
     media_embedded: bool,
-    /// `None`: madde işaretli liste, `Some(n)`: numaralı liste (son verilen numara).
+    /// `None`: bulleted list, `Some(n)`: numbered list (last number used).
     lists: Vec<Option<u32>>,
-    /// Açık bağlantılar: (`[`'nin konumu, adres).
+    /// Open links: (position of the `[`, address).
     links: Vec<(usize, Option<String>)>,
 }
 
@@ -278,7 +281,7 @@ impl Markdown {
         }
     }
 
-    /// Önceki içerikle arasına boş satır koyar.
+    /// Puts a blank line between the previous content and what follows.
     fn block(&mut self) {
         if self.out.is_empty() {
             return;
@@ -307,7 +310,7 @@ impl Markdown {
             return;
         }
         if self.line_start() {
-            // Satır başındaki `#`, `-` ve `1.` kartta başlık/liste oluşturmasın.
+            // A line-start `#`, `-` or `1.` must not create a heading/list on the card.
             let numbered = joined
                 .split_once(". ")
                 .is_some_and(|(n, _)| n.parse::<u8>().is_ok());
@@ -359,12 +362,13 @@ impl Markdown {
         self.block();
         if self.quotes.is_empty() {
             for line in inner.lines() {
-                // Boş alıntı satırı Discord'da alıntıyı bölmesin (`>` tek başına alıntı sayılmaz).
+                // A blank quote line must not split the quote in Discord (a lone `>` is not a
+                // quote).
                 let line = if line.is_empty() { "\u{200b}" } else { line };
                 self.out.push_str(&format!("> {line}\n"));
             }
         } else {
-            // Discord iç içe alıntıyı göstermez; dıştaki alıntıya düzleştirilir.
+            // Discord shows no nested quotes; they are flattened into the outer one.
             self.out.push_str(inner);
         }
         self.out.push_str("\n\n");
@@ -476,7 +480,8 @@ impl Markdown {
                     if label.is_empty() {
                         self.out.truncate(start);
                     } else if label.starts_with("http") {
-                        // Discord etiketi adres olan maskeli bağlantıyı kaçışlı ham metin gösterir.
+                        // Discord shows a masked link whose label is an address as escaped raw
+                        // text.
                         self.out.truncate(start);
                         self.out.push_str(&href);
                     } else {
@@ -512,17 +517,17 @@ impl Markdown {
     }
 }
 
-/// `id`: yerinde güncellenen bileşen.
+/// `id`: a component updated in place.
 fn with_id(mut component: Value, id: u64) -> Value {
     component["id"] = json!(id);
     component
 }
 
-/// Kartın gösterim durumu.
+/// Display state of the card.
 #[derive(Clone, Copy)]
 enum View {
     Collapsed,
-    /// 0 tabanlı sayfa.
+    /// 0-based page.
     Page(usize),
 }
 
@@ -534,11 +539,12 @@ fn nav_button(label: &str, action: &str, code: &str, host: &str, disabled: bool)
     )
 }
 
-/// Gövde bileşeni ve buton satırı. `PREVIEW_CHARS`'a kadar makale tam gösterilir ve yalnızca
-/// bağlantı butonu alır; daha uzunu önce kısaltılır, "Devamını oku" 3500 karakterlik sayfaları açar.
+/// Body component and button row. An article up to `PREVIEW_CHARS` is shown in full with only the
+/// link button; a longer one is shortened first and "Devamını oku" opens pages of 3500 characters.
 fn body_components(article: &Article, host: &str, code: &str, view: View) -> (Value, Value) {
     let pages = paginate(&article.text, PAGE_CHARS);
-    // Çok uzun sunucu adında `custom_id` 100 karakteri aşar; buton konmaz, ilk sayfa gösterilir.
+    // With a very long host name the `custom_id` exceeds 100 characters; the first page is shown
+    // without a button.
     let fits = format!("{CUSTOM_ID_PREFIX}p999:{code}:{host}").len() <= CUSTOM_ID_LIMIT;
     let expandable = article.text.chars().count() > PREVIEW_CHARS && fits;
     let mut buttons = Vec::new();
@@ -606,7 +612,8 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
     };
 
     let mut components = vec![head, separator(true, 1)];
-    // Tek sayfaya sığan makalenin devamı kapalı bölümde durur; sayfa düğmeleri gerekmez.
+    // The rest of an article that fits on one page sits in a collapsed section; no page buttons
+    // needed.
     if article.text.chars().count() <= PAGE_CHARS {
         let open = row(vec![link_button(
             "Makaleyi aç",
@@ -634,39 +641,39 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
     }
 }
 
-/// "Devamını oku" / sayfa / "Daralt" tıklaması: `components` mesajın mevcut bileşenleridir; yalnızca
-/// gövde metni ve buton satırı değiştirilir. Spoiler'lı kartta metin spoiler olarak kalır.
+/// Click on "Devamını oku" / a page / "Daralt": `components` are the message's current components;
+/// only the body text and button row change. On a spoiler card the text stays a spoiler.
 pub async fn toggle(custom_id: &str, components: &mut Value) -> Result<(), String> {
     let mut parts = custom_id
         .strip_prefix(CUSTOM_ID_PREFIX)
-        .ok_or("geçersiz kimlik")?
+        .ok_or("invalid id")?
         .splitn(3, ':');
     let (action, code, host) = (parts.next(), parts.next(), parts.next());
     let (Some(action), Some(code), Some(host)) = (action, code, host) else {
-        return Err("geçersiz Miniflux kimliği".into());
+        return Err("invalid Miniflux id".into());
     };
     let view = match action {
         "less" => View::Collapsed,
-        "more" => View::Page(0), // eski mesajlardaki buton
+        "more" => View::Page(0), // button in old messages
         _ => View::Page(
             action
                 .strip_prefix('p')
                 .and_then(|n| n.parse().ok())
                 .filter(|n| *n < 1000)
-                .ok_or("geçersiz sayfa")?,
+                .ok_or("invalid page")?,
         ),
     };
     let url = share_url(host, code);
-    // Kimlik doğrulaması: taban ve kod, adres ayrıştırıcısından aynen geri dönmeli.
+    // Validation of the id: base and code must survive a round trip through the address parser.
     if split_share_url(&url) != Some((host.to_string(), code.to_string())) {
-        return Err("geçersiz Miniflux adresi".into());
+        return Err("invalid Miniflux address".into());
     }
     let article = fetch_article(&url).await?;
     let (body, row) = body_components(&article, host, code, view);
     if replace_by_id(components, &body, Some(&row)) {
         Ok(())
     } else {
-        Err("makale gövdesi mesajda bulunamadı".into())
+        Err("article body not found in the message".into())
     }
 }
 
@@ -722,7 +729,7 @@ mod tests {
 
     #[test]
     fn page_time_is_read_in_the_account_time_zone() {
-        // Varsayılan UTC+3: 11:37 yerel saat 08:37 UTC'dir.
+        // Default UTC+3: 11:37 local time is 08:37 UTC.
         let html = r#"<time datetime="2026-10-30 11:37:32" title="x">"#;
         assert_eq!(page_timestamp(html), Some(1_793_349_452));
     }
@@ -758,7 +765,7 @@ mod tests {
 
     #[test]
     fn long_text_collapses_then_pages_in_place() {
-        let long = "kelime ".repeat(1300); // 9100 karakter
+        let long = "words ".repeat(1300); // 9100 characters
         let article = parse_article(&page(&format!("<p>{long}</p>"))).unwrap();
         let host = "miniflux.turta.us";
         let card = build_card(&article, host, CODE);
@@ -781,7 +788,7 @@ mod tests {
         assert_eq!(pager[3]["label"], "Daralt");
         let page = tree[2]["content"].as_str().unwrap().chars().count();
         assert!(page > PREVIEW_CHARS && page <= PAGE_CHARS);
-        // Son sayfadan ötesi son sayfaya sabitlenir.
+        // Anything past the last page is clamped to the last page.
         let (_, last) = body_components(&article, host, CODE, View::Page(99));
         assert_eq!(last["components"][1]["label"], "3/3");
         assert_eq!(last["components"][2]["disabled"], true);
@@ -789,7 +796,7 @@ mod tests {
 
     #[test]
     fn one_page_article_hides_its_rest_in_a_collapsible() {
-        let text = "kelime ".repeat(400); // 2800 karakter: tek sayfaya sığar
+        let text = "words ".repeat(400); // 2800 characters: fits on one page
         let article = parse_article(&page(&format!("<p>{text}</p>"))).unwrap();
         let card = build_card(&article, "miniflux.example.com", CODE);
         let first = card.components[2]["content"].as_str().unwrap();
@@ -803,7 +810,7 @@ mod tests {
             first.chars().count() + rest.chars().count() + 1,
             article.text.chars().count()
         );
-        // Sayfa düğmesi yok, yalnızca makale bağlantısı.
+        // No page button, only the article link.
         let buttons = card.components[4]["components"].as_array().unwrap();
         assert_eq!(buttons.len(), 1);
         assert_eq!(buttons[0]["label"], "Makaleyi aç");
@@ -811,7 +818,7 @@ mod tests {
 
     #[test]
     fn expanded_text_within_one_page_has_no_arrows() {
-        let text = "kelime ".repeat(200); // 1400 karakter: 1000'i aşar, tek sayfaya sığar
+        let text = "words ".repeat(200); // 1400 characters: more than 1000, fits on one page
         let article = parse_article(&page(&format!("<p>{text}</p>"))).unwrap();
         let (body, row) = body_components(&article, "miniflux.example.com", CODE, View::Page(0));
         assert_eq!(body["content"], article.text);
@@ -835,7 +842,7 @@ mod tests {
 
     #[test]
     fn short_text_is_shown_in_full_and_spoiler_is_kept() {
-        let text = "bir ".repeat(240); // 960 karakter: sayfa sınırının altında
+        let text = "bir ".repeat(240); // 960 characters: below the page limit
         let article = parse_article(&page(&format!("<p>{text}</p>"))).unwrap();
         let (body, row) = body_components(&article, "miniflux.example.com", CODE, View::Collapsed);
         assert_eq!(body["content"], article.text);
@@ -896,7 +903,7 @@ c</pre><script>x()</script><p><a href="javascript:x()">tehlikeli</a></p>"#,
             assert_eq!(split, Some((base.to_string(), CODE.to_string())), "{url}");
             assert_eq!(share_url(base, CODE), url);
         }
-        // Eski butonların yalın sunucu adlı kimliği aynı adrese döner.
+        // An old button's id with a bare host name resolves to the same address.
         assert_eq!(
             share_url("miniflux.example.com", CODE),
             format!("https://miniflux.example.com/share/{CODE}")

@@ -1,17 +1,16 @@
-//! Bot WebUI adresinde (`/mcp`) yayınlanan MCP sunucusu.
+//! MCP server on the bot's WebUI address (`/mcp`).
 //!
-//! Amaç, botun geliştirme/teşhis sürecinde ihtiyaç duyulan her şeye **aynı süreçten**
-//! erişmektir: sürüm ve readiness, metrikler, son loglar, ayarlar, Discord cache'i,
-//! kart veritabanı ve Discord'a göndermeden link önizleme. Endpoint WebUI ile aynı
-//! portta olduğu için SSH tüneli/ters proxy dışında ek bir servis gerekmez.
+//! Gives access, from **within the same process**, to everything needed to develop and diagnose the
+//! bot: version and readiness, metrics, recent logs, settings, Discord cache, card database and
+//! link previews without sending to Discord. It shares the WebUI's port, so an SSH tunnel/reverse
+//! proxy is all it needs.
 //!
-//! Taşıma: MCP Streamable HTTP (tek `POST` uç noktası, `application/json` yanıt).
-//! Hem 2026-07-28 (`server/discover`, oturumsuz) hem de eski `initialize` akışı
-//! desteklenir; DSH istemcisi hangi sürümü seçerse çalışır.
+//! Transport: MCP Streamable HTTP (a single `POST` endpoint, `application/json` responses). Both
+//! 2026-07-28 (`server/discover`, sessionless) and the old `initialize` flow are supported.
 //!
-//! Kimlik doğrulama: `Authorization: Bearer <MCP_TOKEN>`. Token yoksa endpoint kapalıdır
-//! (503); WebUI girişi etkilenmez. Token sabit zamanlı karşılaştırılır ve yanıtlarda
-//! asla yankılanmaz.
+//! Authentication: `Authorization: Bearer <MCP_TOKEN>`. Without a token the endpoint is closed
+//! (503); the WebUI login is unaffected. The token is compared in constant time and never echoed in
+//! responses.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,11 +30,11 @@ use crate::converters::parser;
 use crate::store;
 use crate::web::WebState;
 
-/// Modern (oturumsuz) MCP revizyonu.
+/// Modern (sessionless) MCP revision.
 const MODERN_VERSION: &str = "2026-07-28";
-/// Kabul edilen eski revizyonlar (`initialize` akışı).
+/// Accepted old revisions (`initialize` flow).
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-/// `server/discover` / `tools/*` yanıtlarında dönen önbellek ömrü.
+/// Cache lifetime returned in `server/discover` / `tools/*` responses.
 const CACHE_TTL_MS: u64 = 600_000;
 
 const INSTRUCTIONS: &str = "Botgek runtime debug server for the Discord link converter. \
@@ -44,7 +43,7 @@ settings_get/settings_patch for runtime settings, discord_overview for cached gu
 db_stats/db_query for the read-only card store, and convert_preview to fetch and inspect \
 a link without posting to Discord. Mutations affect the running bot immediately.";
 
-/// MCP Bearer tokenı. Token yalnızca bu yapıda tutulur; `Debug`/`Serialize` yoktur.
+/// The MCP Bearer token. Kept only in this struct, which has no `Debug`/`Serialize`.
 pub struct Auth {
     token: String,
 }
@@ -53,22 +52,22 @@ impl Auth {
     pub fn new(token: String) -> Result<Arc<Self>, &'static str> {
         if !crate::utils::valid_secret(&token) {
             return Err(
-                "MCP_TOKEN en az 32, en fazla 512 karakter olmalı ve baş/son boşluk içermemeli",
+                "MCP_TOKEN must have 32 to 512 characters and no leading/trailing whitespace",
             );
         }
         Ok(Arc::new(Self { token }))
     }
 
-    /// Uzunluk ve içerikten bağımsız sabit zamanlı karşılaştırma.
+    /// Constant-time comparison, independent of length and content.
     fn verify(&self, candidate: &str) -> bool {
         crate::utils::secret_matches(&self.token, candidate)
     }
 }
 
-/// `MCP_TOKEN` ortam değişkeninden kimlik doğrulamayı kurar.
+/// Builds the authentication from the `MCP_TOKEN` environment variable.
 ///
-/// Tanımsızsa `None` (endpoint kapalı). Tanımlı ama geçersizse uyarı loglanır ve
-/// endpoint yine kapalı kalır: zayıf bir sırla yanlışlıkla açılmaz.
+/// `None` if unset (endpoint closed). A set but invalid token logs a warning and the endpoint stays
+/// closed, so a weak secret never opens it by accident.
 pub fn auth_from_env() -> Option<Arc<Auth>> {
     let raw = std::env::var("MCP_TOKEN").ok()?;
     if raw.trim().is_empty() {
@@ -78,7 +77,7 @@ pub fn auth_from_env() -> Option<Arc<Auth>> {
         Ok(auth) => {
             if std::env::var("ADMIN_TOKEN").ok().as_deref() == Some(auth.token.as_str()) {
                 warn!(
-                    "MCP_TOKEN ADMIN_TOKEN ile aynı: ayrı bir token kullanın (WebUI oturumu ile MCP erişimi ayrı sırlar olmalı)."
+                    "MCP_TOKEN equals ADMIN_TOKEN: use a separate token (WebUI login and MCP access must be different secrets)."
                 );
             }
             Some(auth)
@@ -90,7 +89,7 @@ pub fn auth_from_env() -> Option<Arc<Auth>> {
     }
 }
 
-/// MCP endpoint'i (POST). Diğer metotlar [`method_not_allowed`] ile reddedilir.
+/// The MCP endpoint (POST). Other methods are rejected with [`method_not_allowed`].
 pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(response) = authorize(&state, &headers) {
         return response;
@@ -100,7 +99,7 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
             StatusCode::FORBIDDEN,
             Value::Null,
             -32600,
-            "Origin doğrulanamadı (DNS rebinding koruması)",
+            "Origin could not be verified (DNS rebinding protection)",
         );
     }
 
@@ -111,7 +110,7 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
                 StatusCode::BAD_REQUEST,
                 Value::Null,
                 -32700,
-                &format!("JSON çözümlenemedi: {error}"),
+                &format!("JSON parsing failed: {error}"),
             );
         }
     };
@@ -120,17 +119,18 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
             StatusCode::BAD_REQUEST,
             Value::Null,
             -32600,
-            "Tek bir JSON-RPC nesnesi gönderin",
+            "Send a single JSON-RPC object",
         );
     };
 
     let id = object.get("id").cloned().unwrap_or(Value::Null);
     let Some(method) = object.get("method").and_then(Value::as_str) else {
-        return json_error_response(StatusCode::BAD_REQUEST, id, -32600, "method alanı eksik");
+        return json_error_response(StatusCode::BAD_REQUEST, id, -32600, "method field missing");
     };
     let params = object.get("params").cloned().unwrap_or(Value::Null);
 
-    // Sürüm başlığı ile gövdedeki `_meta` alanı çelişmemeli (2026-07-28 sözleşmesi).
+    // The version header and the `_meta` field in the body must not contradict each other
+    // (2026-07-28 contract).
     let version_header = headers
         .get("mcp-protocol-version")
         .and_then(|value| value.to_str().ok())
@@ -146,7 +146,7 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
             StatusCode::BAD_REQUEST,
             id,
             -32600,
-            "MCP-Protocol-Version başlığı gövdedeki protocolVersion ile uyuşmuyor",
+            "The MCP-Protocol-Version header does not match protocolVersion in the body",
         );
     }
     if let Some(version) = version_header.as_deref()
@@ -157,13 +157,13 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
             StatusCode::BAD_REQUEST,
             id,
             -32001,
-            &format!("Desteklenmeyen MCP sürümü: {version}"),
+            &format!("Unsupported MCP version: {version}"),
         );
     }
     let modern = version_header.as_deref() == Some(MODERN_VERSION)
         || body_version.as_deref() == Some(MODERN_VERSION);
 
-    // Bildirimler yanıt taşımaz.
+    // Notifications get no response.
     if method.starts_with("notifications/") || object.get("id").is_none() {
         return StatusCode::ACCEPTED.into_response();
     }
@@ -171,13 +171,15 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
     match method {
         "server/discover" => rpc_result(id, discover_result(), modern),
         "initialize" => rpc_result(id, initialize_result(&params), modern),
-        // `logging/setLevel` bir istektir (`id` taşır): yanıtsız 202 istemciyi zaman aşımına
-        // kadar bekletirdi. Log seviyesi `bot_logs` aracıyla seçildiği için kabul edilip yok sayılır.
+        // `logging/setLevel` is a request (it has an `id`): a 202 without a result would keep the
+        // client waiting until its timeout. The log level is chosen with the `bot_logs` tool, so
+        // this is accepted and ignored.
         "ping" | "logging/setLevel" => rpc_result(id, json!({}), modern),
         "tools/list" => rpc_result(id, tools_list_result(), modern),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            // Şartname: bilinmeyen araç bir araç sonucu değil, protokol hatasıdır (-32602).
+            // Per the specification an unknown tool is a protocol error (-32602), not a tool
+            // result.
             if !tool_definitions()
                 .iter()
                 .any(|tool| tool["name"].as_str() == Some(name))
@@ -186,7 +188,7 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
                     StatusCode::OK,
                     id,
                     -32602,
-                    &format!("Bilinmeyen araç: {name}"),
+                    &format!("Unknown tool: {name}"),
                 );
             }
             let arguments = params
@@ -204,12 +206,12 @@ pub async fn handle(State(state): State<WebState>, headers: HeaderMap, body: Byt
             },
             id,
             -32601,
-            &format!("Bilinmeyen MCP metodu: {other}"),
+            &format!("Unknown MCP method: {other}"),
         ),
     }
 }
 
-/// `/mcp` üzerinde POST dışındaki metotlar (GET SSE akışı bu sunucuda yoktur).
+/// Methods other than POST on `/mcp` (this server has no GET SSE stream).
 pub async fn method_not_allowed(State(state): State<WebState>, headers: HeaderMap) -> Response {
     if let Some(response) = authorize(&state, &headers) {
         return response;
@@ -219,7 +221,7 @@ pub async fn method_not_allowed(State(state): State<WebState>, headers: HeaderMa
         Json(json!({
             "jsonrpc": "2.0",
             "id": null,
-            "error": {"code": -32600, "message": "Yalnızca POST desteklenir"}
+            "error": {"code": -32600, "message": "Only POST is supported"}
         })),
     )
         .into_response();
@@ -229,7 +231,8 @@ pub async fn method_not_allowed(State(state): State<WebState>, headers: HeaderMa
     response
 }
 
-/// Origin varsa isteğin kendi Host'uyla aynı olmalıdır; yoksa (yerel istemci) kabul.
+/// An Origin, if present, must equal the request's own Host; without one (local client) the request
+/// is accepted.
 fn origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = headers
         .get(header::ORIGIN)
@@ -255,7 +258,7 @@ fn authorize(state: &WebState, headers: &HeaderMap) -> Option<Response> {
             Json(json!({
                 "jsonrpc": "2.0",
                 "id": null,
-                "error": {"code": -32002, "message": "MCP endpoint kapalı: MCP_TOKEN yapılandırılmadı"}
+                "error": {"code": -32002, "message": "MCP endpoint closed: MCP_TOKEN is not configured"}
             })),
         )
             .into_response());
@@ -275,7 +278,7 @@ fn authorize(state: &WebState, headers: &HeaderMap) -> Option<Response> {
             Json(json!({
                 "jsonrpc": "2.0",
                 "id": null,
-                "error": {"code": -32001, "message": "Yetkisiz: geçerli Bearer token gerekli"}
+                "error": {"code": -32001, "message": "Unauthorized: a valid Bearer token is required"}
             })),
         )
             .into_response(),
@@ -348,19 +351,19 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "bot_status",
             "title": "Bot status",
-            "description": "Sürüm, çalışma süresi, Discord readiness, veritabanı/settings durumu ve sır içermeyen yapılandırma özeti.",
+            "description": "Version, uptime, Discord readiness, database/settings state and a configuration summary without secrets.",
             "inputSchema": {"type": "object", "additionalProperties": false}
         }),
         json!({
             "name": "bot_metrics",
             "title": "Bot metrics",
-            "description": "Süreç içi telemetri: dönüşüm kuyruğu, platform bazlı başarı/hata ve gecikme kovaları.",
+            "description": "In-process telemetry: conversion queue, success/error per platform and latency buckets.",
             "inputSchema": {"type": "object", "additionalProperties": false}
         }),
         json!({
             "name": "bot_diagnostics",
             "title": "Detailed diagnostics",
-            "description": "Ayrıntılı telemetri: Discord REST rota/status/429/retry, dönüşüm fazları, upstream HTTP hostları, önbellekler, SQLite işlemleri, gateway ve süreç/kaynak metrikleri.",
+            "description": "Detailed telemetry: Discord REST route/status/429/retry, conversion phases, upstream HTTP hosts, caches, SQLite operations, gateway and process/resource metrics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -376,7 +379,7 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "bot_logs",
             "title": "Recent logs",
-            "description": "Bellekteki son tracing loglarını döner (en yeniden eskiye, süreç ömrüyle sınırlı).",
+            "description": "Returns the latest tracing logs in memory (newest first, limited to the process lifetime).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -389,18 +392,18 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "settings_get",
             "title": "Get settings",
-            "description": "Etkin ayar dosyasını ve içerik revizyonunu döner (WebUI ile aynı model).",
+            "description": "Returns the active settings file and its content revision (same model as the WebUI).",
             "inputSchema": {"type": "object", "additionalProperties": false}
         }),
         json!({
             "name": "settings_patch",
             "title": "Patch settings",
-            "description": "Ayarlara JSON merge patch uygular, aynı normalizasyonla diske yazar ve belleği günceller. Değişiklik botu anında etkiler.",
+            "description": "Applies a JSON merge patch to the settings, writes them to disk with the same normalization and updates memory. The change affects the bot immediately.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "patch": {"type": "object", "description": "Birleştirilecek JSON nesnesi; null bir alanı siler."},
-                    "expected_revision": {"type": "string", "description": "Verilirse mevcut revizyon eşleşmezse yazma reddedilir."}
+                    "patch": {"type": "object", "description": "JSON object to merge; null removes a field."},
+                    "expected_revision": {"type": "string", "description": "If given, the write is rejected unless the current revision matches."}
                 },
                 "required": ["patch"],
                 "additionalProperties": false
@@ -409,23 +412,23 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "discord_overview",
             "title": "Discord overview",
-            "description": "Serenity cache'inde bulunan sunucuları, kanalları ve rolleri döner (Discord'a istek atmaz).",
+            "description": "Returns the servers, channels and roles in the Serenity cache (no request to Discord).",
             "inputSchema": {"type": "object", "additionalProperties": false}
         }),
         json!({
             "name": "db_stats",
             "title": "Database stats",
-            "description": "Kart kayıt veritabanının durumu: yol, kayıt sayısı ve dosya boyutu.",
+            "description": "State of the card record database: path, number of records and file size.",
             "inputSchema": {"type": "object", "additionalProperties": false}
         }),
         json!({
             "name": "db_query",
             "title": "Read-only SQL",
-            "description": "Kart kayıt veritabanında salt okunur tek bir SELECT/WITH çalıştırır.",
+            "description": "Runs a single read-only SELECT/WITH on the card record database.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sql": {"type": "string", "description": "Tek bir salt okunur SQLite sorgusu."},
+                    "sql": {"type": "string", "description": "A single read-only SQLite query."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}
                 },
                 "required": ["sql"],
@@ -435,15 +438,15 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "discord_test_card",
             "title": "Send test card",
-            "description": "Belirtilen test sunucusundaki kanala gerçek bir Components V2 kartı gönderir; varsayılan olarak hemen siler. Discord REST, medya ve faz telemetrisini test etmek içindir.",
+            "description": "Sends a real Components V2 card to a channel of the given test server and, by default, deletes it right away. For testing Discord REST, media and phase telemetry.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Dönüştürülecek desteklenen bağlantı."},
-                    "channel_id": {"type": "string", "description": "Test kartının gönderileceği kanal kimliği."},
-                    "guild_id": {"type": "string", "description": "Kanalın ait olması gereken sunucu kimliği (yanlış sunucuya gönderimi engeller)."},
-                    "delete": {"type": "boolean", "default": true, "description": "Gönderimden sonra test mesajını sil."},
-                    "spoiler": {"type": "boolean", "default": false, "description": "Kartı spoiler olarak gönder."}
+                    "url": {"type": "string", "description": "Supported link to convert."},
+                    "channel_id": {"type": "string", "description": "Id of the channel that receives the test card."},
+                    "guild_id": {"type": "string", "description": "Id of the server the channel must belong to (prevents sending to the wrong server)."},
+                    "delete": {"type": "boolean", "default": true, "description": "Delete the test message after sending."},
+                    "spoiler": {"type": "boolean", "default": false, "description": "Send the card as a spoiler."}
                 },
                 "required": ["url", "channel_id", "guild_id"],
                 "additionalProperties": false
@@ -452,13 +455,13 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "convert_preview",
             "title": "Preview conversion",
-            "description": "Bir bağlantıyı çözümleyip verisini çeker ve render planını döner; Discord'a hiçbir mesaj göndermez.",
+            "description": "Resolves a link, fetches its data and returns the render plan; sends nothing to Discord.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Dönüştürülecek desteklenen bağlantı."},
-                    "spoiler": {"type": "boolean", "default": false, "description": "Kullanıcı ||spoiler|| işaretlemesi gibi davran."},
-                    "channel_nsfw": {"type": "boolean", "description": "Kanal NSFW mi (hassas içerik görünürlüğü için)."}
+                    "url": {"type": "string", "description": "Supported link to convert."},
+                    "spoiler": {"type": "boolean", "default": false, "description": "Act as if the user had marked it ||spoiler||."},
+                    "channel_nsfw": {"type": "boolean", "description": "Is the channel NSFW (for the visibility of sensitive content)?"}
                 },
                 "required": ["url"],
                 "additionalProperties": false
@@ -508,12 +511,12 @@ async fn call_tool(state: &WebState, name: &str, args: &Value) -> Result<Value, 
         }
         "convert_preview" => convert_preview(state, args).await,
         "discord_test_card" => discord_test_card(state, args).await,
-        other => Err(format!("Bilinmeyen araç: {other}")),
+        other => Err(format!("Unknown tool: {other}")),
     }
 }
 
 async fn tool_bot_status(state: &WebState) -> Value {
-    // Ayar kilidi alınmadan önce: SQLite turu kilidi tutmasın.
+    // Before taking the settings lock, so the SQLite round trip does not hold it.
     let database = db_summary().await;
     let settings = state.settings.read().await;
     json!({
@@ -558,9 +561,9 @@ async fn tool_bot_status(state: &WebState) -> Value {
 async fn tool_settings_patch(state: &WebState, args: &Value) -> Result<Value, String> {
     let patch = args
         .get("patch")
-        .ok_or_else(|| "patch alanı gerekli".to_string())?;
+        .ok_or_else(|| "patch field required".to_string())?;
     if !patch.is_object() {
-        return Err("patch bir JSON nesnesi olmalı".to_string());
+        return Err("patch must be a JSON object".to_string());
     }
     let expected_revision = args
         .get("expected_revision")
@@ -571,15 +574,17 @@ async fn tool_settings_patch(state: &WebState, args: &Value) -> Result<Value, St
     let next = crate::web::commit_settings(state.clone(), expected_revision, move |current| {
         let mut merged = serde_json::to_value(current).map_err(|error| error.to_string())?;
         merge_json(&mut merged, &patch);
-        serde_json::from_value(merged).map_err(|error| format!("geçersiz ayar gövdesi: {error}"))
+        serde_json::from_value(merged).map_err(|error| format!("invalid settings body: {error}"))
     })
     .await
     .map_err(|failure| match failure {
         crate::web::SaveFailure::Conflict => {
-            "revizyon çakışması: ayarlar bu arada değişti".to_string()
+            "revision conflict: the settings changed in the meantime".to_string()
         }
         crate::web::SaveFailure::Invalid(reason) => reason,
-        crate::web::SaveFailure::Write(reason) => format!("ayarlar yazılamadı: {reason}"),
+        crate::web::SaveFailure::Write(reason) => {
+            format!("settings could not be written: {reason}")
+        }
     })?;
     Ok(json!({
         "revision": crate::web::settings_revision(&next),
@@ -653,8 +658,9 @@ fn discord_overview(state: &WebState) -> Value {
     json!({"guilds": guilds, "guild_count": guilds.len()})
 }
 
-/// Veritabanı özeti. SQLite çağrıları async işçide değil `store::blocking`'te koşar
-/// (`/api/ready` ile aynı yol): sürmekte olan bir `db_query` işçiyi bekletmez.
+/// Database summary. SQLite calls run in `store::blocking`, not on the async worker (same path as
+/// `/api/ready`):
+/// a running `db_query` does not block the worker.
 async fn db_summary() -> Value {
     store::blocking(|| {
         json!({
@@ -671,11 +677,11 @@ async fn db_summary() -> Value {
 
 async fn db_stats() -> Value {
     let mut stats = db_summary().await;
-    stats["note"] = json!("SQLite WAL; kayıtlar mesaj → paylaşan kullanıcı eşlemesidir.");
+    stats["note"] = json!("SQLite WAL; the records map message → sharing user.");
     stats
 }
 
-/// `bot_diagnostics` bölüm filtresi: anlık görüntünün üst düzey anahtarlarından biri.
+/// Section filter of `bot_diagnostics`: one of the top-level keys of the snapshot.
 fn diagnostics_snapshot(section: &str) -> Result<Value, String> {
     let mut full = crate::telemetry::snapshot();
     if section == "all" {
@@ -683,11 +689,11 @@ fn diagnostics_snapshot(section: &str) -> Result<Value, String> {
     }
     if !DIAGNOSTIC_SECTIONS.contains(&section) {
         return Err(format!(
-            "bilinmeyen bölüm: {section}; {}",
+            "unknown section: {section}; {}",
             DIAGNOSTIC_SECTIONS.join("/")
         ));
     }
-    // Henüz gözlem olmayan aile anlık görüntüde yoktur.
+    // A family without observations is missing from the snapshot.
     let value = full.get_mut(section).map_or_else(|| json!({}), Value::take);
     Ok(json!({ section: value }))
 }
@@ -718,7 +724,7 @@ async fn convert_preview(state: &WebState, args: &Value) -> Result<Value, String
     let settings = state.settings.read().await.clone();
     let engine = settings.get_guild_settings(None).engine;
     let parsed = parser::parse_message(&url)
-        .ok_or_else(|| "desteklenen bir bağlantı bulunamadı (X, TikTok, Instagram, Reddit, Bluesky, Spotify, Twitch, Kick, Pixiv, ArtStation, Tumblr, Facebook, YouTube, Letterboxd, Miniflux)".to_string())?;
+        .ok_or_else(|| "no supported link found (X, TikTok, Instagram, Reddit, Bluesky, Spotify, Twitch, Kick, Pixiv, ArtStation, Tumblr, Facebook, YouTube, Letterboxd, Miniflux)".to_string())?;
 
     let started = Instant::now();
     let fetched = tokio::time::timeout(
@@ -726,8 +732,8 @@ async fn convert_preview(state: &WebState, args: &Value) -> Result<Value, String
         builtin::fetch(&state.client, &parsed, &engine, &state.config),
     )
     .await
-    .map_err(|_| "veri çekme 20 saniyede tamamlanmadı".to_string())?
-    .map_err(|error| format!("veri alınamadı: {error}"))?;
+    .map_err(|_| "fetching did not finish within 20 seconds".to_string())?
+    .map_err(|error| format!("data could not be fetched: {error}"))?;
     let fetch_ms = started.elapsed().as_millis();
 
     let options = builtin::render::RenderOptions::from_engine(
@@ -758,25 +764,25 @@ async fn convert_preview(state: &WebState, args: &Value) -> Result<Value, String
         },
         "effective_hidden": visible.sensitive,
         "post": post_json(&visible, 0),
-        "note": "Discord'a hiçbir mesaj gönderilmedi; yalnızca veri çekme ve render planı."
+        "note": "Nothing was sent to Discord; only fetching and the render plan."
     }))
 }
 
-/// Gerçek bir Components V2 kartını test kanalına gönderir (isteğe bağlı hemen siler).
+/// Sends a real Components V2 card to a test channel (and optionally deletes it right away).
 ///
-/// Üretim kullanıcı akışından farkı: kaynak Discord mesajı yoktur, taklit/webhook
-/// kullanılmaz ve kart DB'ye kaydedilmez. Amaç Discord REST gönderim/silme, medya
-/// çözümleme ve faz telemetrisini gerçek bir kanalda doğrulamaktır.
+/// Unlike the production flow there is no source message, no impersonation/webhook and no database
+/// record. It verifies Discord REST send/delete, media resolution and phase telemetry in a real
+/// channel.
 async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, String> {
     use serenity::all::{ChannelId, ChannelType, GuildId};
 
     let url = string_arg(args, "url")?;
     let channel_id: u64 = string_arg(args, "channel_id")?
         .parse()
-        .map_err(|_| "channel_id sayısal bir Discord kimliği olmalı".to_string())?;
+        .map_err(|_| "channel_id must be a numeric Discord id".to_string())?;
     let guild_id: u64 = string_arg(args, "guild_id")?
         .parse()
-        .map_err(|_| "guild_id sayısal bir Discord kimliği olmalı".to_string())?;
+        .map_err(|_| "guild_id must be a numeric Discord id".to_string())?;
     let delete = args.get("delete").and_then(Value::as_bool).unwrap_or(true);
     let spoiler = args
         .get("spoiler")
@@ -797,7 +803,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
                     | ChannelType::NewsThread
             ) {
                 return Err(format!(
-                    "kanal türü test kartı için uygun değil: {:?}",
+                    "the channel type is not suitable for a test card: {:?}",
                     channel_data.kind
                 ));
             }
@@ -812,7 +818,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
     }
     let Some((guild_name, channel_name)) = found else {
         return Err(
-            "kanal verilen sunucuda Serenity cache'inde bulunamadı; guild_id/channel_id ve bot erişimini kontrol edin"
+            "the channel was not found in the given server in the Serenity cache; check guild_id/channel_id and the bot's access"
                 .to_string(),
         );
     };
@@ -820,8 +826,8 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
     let _total = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::Total);
     let settings = state.settings.read().await.clone();
     let engine = settings.get_guild_settings(Some(guild)).engine;
-    let parsed = parser::parse_message(&url)
-        .ok_or_else(|| "desteklenen bir bağlantı bulunamadı".to_string())?;
+    let parsed =
+        parser::parse_message(&url).ok_or_else(|| "no supported link found".to_string())?;
 
     let fetch_started = Instant::now();
     let fetched = tokio::time::timeout(
@@ -829,8 +835,8 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
         builtin::fetch(&state.client, &parsed, &engine, &state.config),
     )
     .await
-    .map_err(|_| "veri çekme 20 saniyede tamamlanmadı".to_string())?
-    .map_err(|error| format!("veri alınamadı: {error}"))?;
+    .map_err(|_| "fetching did not finish within 20 seconds".to_string())?
+    .map_err(|error| format!("data could not be fetched: {error}"))?;
     crate::telemetry::record_phase(crate::telemetry::Phase::Fetch, fetch_started.elapsed());
     let fetch_ms = fetch_started.elapsed().as_millis();
 
@@ -838,7 +844,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
         &engine,
         builtin::platform_key(parsed.platform),
     );
-    // Gerçek dönüşümdeki gibi sunucunun takviye seviyesine göre yükleme sınırı.
+    // Upload limit by the server's boost level, as in a real conversion.
     options.file_limit = state
         .cache
         .guild(guild)
@@ -876,7 +882,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
         &resolved.attachments,
     )
     .await
-    .map_err(|error| format!("test kartı gönderilemedi: {error}"))?;
+    .map_err(|error| format!("the test card could not be sent: {error}"))?;
     let send_ms = send_started.elapsed().as_millis();
     crate::telemetry::record_phase(crate::telemetry::Phase::Send, send_started.elapsed());
 
@@ -888,7 +894,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
             Err(error) => warn!(
                 channel_id,
                 message_id = message_id.get(),
-                "Test kartı silinemedi: {error}"
+                "Test card could not be deleted: {error}"
             ),
         }
         crate::telemetry::record_phase(crate::telemetry::Phase::Delete, delete_started.elapsed());
@@ -909,7 +915,7 @@ async fn discord_test_card(state: &WebState, args: &Value) -> Result<Value, Stri
     }))
 }
 
-/// `BuiltinPost` için JSON görünümü (kaynak modelde serde türevi yok).
+/// JSON view of a `BuiltinPost` (the source model has no serde derive).
 fn post_json(post: &BuiltinPost, depth: usize) -> Value {
     let media: Vec<Value> = post
         .media
@@ -994,14 +1000,14 @@ fn string_arg(args: &Value, name: &str) -> Result<String, String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| format!("{name} alanı gerekli"))
+        .ok_or_else(|| format!("field {name} required"))
 }
 
 fn integer_arg(args: &Value, name: &str) -> Option<u64> {
     args.get(name).and_then(Value::as_u64)
 }
 
-/// RFC 7386 benzeri JSON merge patch: nesneler özyinelemeli birleşir, `null` anahtarı siler.
+/// JSON merge patch similar to RFC 7386: objects merge recursively, `null` deletes a key.
 fn merge_json(base: &mut Value, patch: &Value) {
     match (base, patch) {
         (Value::Object(base_map), Value::Object(patch_map)) => {
@@ -1032,7 +1038,7 @@ mod tests {
     #[test]
     fn token_comparison_is_exact() {
         let token = "a".repeat(32);
-        let auth = Auth::new(token.clone()).expect("geçerli token");
+        let auth = Auth::new(token.clone()).expect("valid token");
         assert!(auth.verify(&token));
         assert!(!auth.verify(&"a".repeat(31)));
         assert!(!auth.verify(&format!("{}b", "a".repeat(31))));
@@ -1056,7 +1062,7 @@ mod tests {
         );
         let legacy = initialize_result(&json!({"protocolVersion": "2024-11-05"}));
         assert_eq!(legacy["protocolVersion"], "2024-11-05");
-        let unknown = initialize_result(&json!({"protocolVersion": "gelecek"}));
+        let unknown = initialize_result(&json!({"protocolVersion": "future"}));
         assert_eq!(unknown["protocolVersion"], "2025-06-18");
     }
 
@@ -1065,12 +1071,12 @@ mod tests {
         let tools = tool_definitions();
         let mut names = std::collections::BTreeSet::new();
         for tool in &tools {
-            let name = tool["name"].as_str().expect("araç adı");
-            assert!(names.insert(name.to_string()), "yinelenen araç: {name}");
+            let name = tool["name"].as_str().expect("tool name");
+            assert!(names.insert(name.to_string()), "duplicate tool: {name}");
             assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
             assert!(
                 !tool["description"].as_str().unwrap_or("").is_empty(),
-                "{name} açıklaması boş"
+                "{name} has an empty description"
             );
         }
         assert!(names.contains("convert_preview"));
@@ -1082,11 +1088,12 @@ mod tests {
         assert!(diagnostics_snapshot("bilinmeyen").is_err());
     }
 
-    /// Canlı Discord testi: yetkili test kanalına gerçek bir Components V2 kartı gönderir,
-    /// REST telemetrisinin arttığını doğrular ve mesajı siler.
+    /// Live Discord test: sends a real Components V2 card to the authorized test channel, checks
+    /// that the REST telemetry increased and deletes the message.
     ///
-    /// Gerekli ortam: `DISCORD_TOKEN`, `BOTGEK_TEST_CHANNEL_ID`, `BOTGEK_TEST_GUILD_ID`.
-    /// İsteğe bağlı: `BOTGEK_TEST_URL`.
+    /// Required environment: `DISCORD_TOKEN`, `BOTGEK_TEST_CHANNEL_ID`, `BOTGEK_TEST_GUILD_ID`.
+    /// Optional:
+    /// `BOTGEK_TEST_URL`.
     #[tokio::test]
     #[ignore = "live Discord test: posts and deletes a real card"]
     async fn live_discord_test_card_records_rest_metrics() {

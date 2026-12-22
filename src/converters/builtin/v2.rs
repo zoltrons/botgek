@@ -1,33 +1,31 @@
-//! Modern bileşen düzeni (Components V2) ile native kart üretimi.
+//! Native cards in the modern layout (Components V2).
 //!
-//! Klasik embed'lerde Discord `video` alanını bot/webhook mesajlarında göstermez; bu yüzden
-//! indirilen video mesajın dışında ayrı bir oynatıcı olarak belirir. Components V2
-//! (`1 << 15`) ile gelen **Media Gallery** bileşeni hem videoyu hem görselleri kartın
-//! içinde gösterir. Kart, X'in kendi embed'ine benzeyecek şekilde kurulur:
+//! Discord ignores the `video` field of classic embeds in bot/webhook messages, so a downloaded
+//! video would show up as a separate player outside the card. The **Media Gallery** component of
+//! Components V2 (`1 << 15`) shows both videos and images inside the card. The layout follows X's
+//! own embed:
 //!
 //! ```text
-//! kullanıcının yazdığı metin                                     ← kartın DIŞINDA (üstünde)
+//! text typed by the user                                         ← OUTSIDE the card (above it)
 //! ┌────────────────────────────────────────────────────────────┐
-//! │ **Ad <:verified:...> ([@kullanici](https://x.com/kullanici))**   ← kalın yazar satırı
-//! │    (alıntı varsa ` · <t:…:R>` burada; alt bilgide tekrarlanmaz)
-//! │    (Reddit: `**[r/alt](subreddit)** • flair • Posted by [u/kullanici](profil)`)   ← profil resmi yok
-//! │ gönderi metni
-//! │ ────────────────────── (varsa) ince ayraç çizgisi ─────────
-//! │ > **Ad** [@kullanici](alıntı linki) · <t:…:R>   ← yanında (varsa) küçük görsel
-//! │ > alıntılanan metin            ← başlıkla aynı hizada (blok alıntı)
-//! │ (alıntının topluluk notu) ve çizgisiz küçük boşluk
+//! │ **Name <:verified:...> ([@user](https://x.com/user))**     ← bold author line
+//! │    (with a quote, ` · <t:…:R>` goes here and is not repeated in the footer)
+//! │    (Reddit: `**[r/sub](subreddit)** • flair • Posted by [u/user](profile)`)   ← no avatar
+//! │ post text
+//! │ ────────────────────── thin divider (if quoting) ──────────
+//! │ > **Name** [@user](quote link) · <t:…:R>   ← small image beside it (if any)
+//! │ > quoted text                  ← aligned with the header (block quote)
+//! │ (the quote's community note) and a small gap without a line
 //! │ -# <:comment:...> 6  <:rt:...> 27  <:like:...> 386  <:metric:...> 12.3K
-//! │ -# <:twitter:...> • <t:1714998896:R> • [Link](https://x.com/kullanici/status/1)
+//! │ -# <:twitter:...> • <t:1714998896:R> • [Link](https://x.com/user/status/1)
 //! └────────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! Kullanıcının linkle birlikte yazdığı metin kartın **içine konmaz**: bileşenlerin en
-//! üstünde düz metin (`Text Display`) olarak gönderilir, böylece taklit (webhook) açıkken
-//! mesaj kullanıcının kendi adıyla gittiği için tam olarak "kullanıcı yazmış gibi" görünür.
-//! Components V2 bayrağı `content` alanını yasakladığı için mesaj metninin yerini bu
-//! bileşen alır.
+//! Text the user typed next to the link is **not put inside** the card. It is sent as plain text
+//! (`Text Display`) above everything else, so with impersonation (webhook) on it looks exactly like
+//! the user's own message. The Components V2 flag forbids `content`; this component replaces it.
 //!
-//! Sol kenarda renkli çubuk (container `accent_color`) kullanılmaz.
+//! The colored bar on the left edge (container `accent_color`) is not used.
 
 use serde_json::{Value, json};
 use serenity::all::UserId;
@@ -40,56 +38,56 @@ use crate::converters::parser::Platform;
 use crate::settings::EmojiSettings;
 use crate::utils::truncate_chars;
 
-/// Discord'un Components V2 bayrağı (`1 << 15`). Mesajdaki `content`/`embeds` alanları
-/// yerine bileşenler kullanılır.
+/// Discord's Components V2 flag (`1 << 15`): components replace the `content`/`embeds` fields.
 pub const COMPONENTS_V2_FLAG: u64 = 1 << 15;
-/// Tek bir `Text Display` bileşeninin Discord sınırı.
+/// Discord's limit for a single `Text Display` component.
 pub const TEXT_DISPLAY_LIMIT: usize = 4000;
-/// Tüm bileşenler genelinde toplam kümülatif metin sınırı (Discord Developer Docs: max 4,000 chars across all components).
+/// Discord's cumulative text limit across all components of a message.
 pub const CUMULATIVE_TEXT_LIMIT: usize = 4000;
-/// Bu uzunluğa kadar kullanıcı notu kartta hiç kesilmez: önce kartın kendi metinleri kısalır ve
-/// kalan pay onlara yeter. Daha uzun notta özgün mesaj silinmez (bkz. `should_delete_original`).
+/// A user note up to this length is never cut: the card's own texts shrink first and the remaining
+/// budget is enough for them. With a longer note the original message is not deleted (see
+/// `should_delete_original`).
 pub const NOTE_SAFE_LIMIT: usize = 3000;
-/// Mesaj metni (`content`) sınırı.
+/// Limit of the message text (`content`).
 const MESSAGE_CONTENT_LIMIT: usize = 2000;
-/// Embed açıklaması sınırı.
+/// Limit of an embed description.
 const EMBED_DESCRIPTION_LIMIT: usize = 4096;
-/// `Media Gallery` bileşeni en fazla 10 öğe alır.
+/// A `Media Gallery` holds at most 10 items.
 pub const MEDIA_GALLERY_LIMIT: usize = 10;
-/// Kart (Container) içindeki üst düzey bileşen sayısı. Discord kapsayıcı başına sınırı Nisan 2025'te
-/// kaldırdı; mesaj başına **toplam 40 bileşen** (iç içe olanlar dahil) sınırı geçerlidir. Kalan pay
-/// kapsayıcının kendisi, kullanıcı notu, bölüm içi metinler ve sayfalama butonları içindir.
+/// Top-level components inside the card (Container). Discord dropped the per-container limit in
+/// April 2025; the **40 components per message** limit (nested ones included) still applies. The
+/// rest is reserved for the container itself, the user note, texts inside sections and the pager
+/// buttons.
 const MAX_CONTAINER_CHILDREN: usize = 30;
 
-// Bileşen türleri
+// Component types
 
-/// Kartı oluşturmak için gereken tüm girdiler.
+/// Everything needed to build a card.
 pub struct V2Card<'a> {
     pub post: &'a BuiltinPost,
     pub options: &'a RenderOptions,
     pub resolved: &'a ResolvedMedia,
-    /// Modern kartta kullanılacak özel emoji seti.
+    /// Custom emoji set used by the modern card.
     pub emojis: &'a EmojiSettings,
-    /// Kullanıcı linki `||spoiler||` içine aldı mı? (kart içeriğini gizler)
+    /// Did the user wrap the link in `||spoiler||`? (hides the card content)
     pub spoiler: bool,
-    /// Kart bot adına gönderiliyor (yanıtta taklit kapalı) ve kartın üstüne paylaşanın
-    /// etiketi konacaksa o kullanıcı. Etiket ping atmaz: `allowed_mentions` listesinde
-    /// bulunmadığı için düz `@kullanıcı` metni olarak görünür.
+    /// The user to credit on a card sent as the bot (a reply, where impersonation is off). The
+    /// mention does not ping: it is missing from `allowed_mentions`, so it renders as plain `@user`
+    /// text.
     pub sender: Option<UserId>,
-    /// Kullanıcının linkin altına yazdığı ek metin (varsa).
+    /// Extra text the user wrote with the link (if any).
     pub user_comment: Option<&'a str>,
-    /// Taklit (webhook) kimliği; `None` ise mesaj bot adına gider.
+    /// Impersonation (webhook) identity; with `None` the message is sent as the bot.
     pub impersonation: Option<&'a Impersonation>,
-    /// Discord `allowed_mentions` gövdesi (serde ile üretilir).
+    /// Discord `allowed_mentions` body (built with serde).
     pub allowed_mentions: Option<Value>,
 }
 
-/// Discord `POST /channels/{id}/messages` (veya webhook) gövdesini üretir.
+/// Builds the body of Discord's `POST /channels/{id}/messages` (or webhook) request.
 ///
-/// Yapı: `components[0]` = (varsa) kullanıcının yazdığı metin, `components[1]` = kart
-/// (`Container`). Kullanıcı metni kartın **içinde** değil **üstünde**, düz mesaj metni
-/// olarak durur; taklit (webhook) açıkken mesaj kullanıcının adıyla gittiği için tam
-/// olarak kullanıcı yazmış gibi görünür.
+/// `components[0]` is the user's text (if any), `components[1]` is the card (`Container`). The
+/// user's text sits **above** the card, not inside it, so an impersonated message looks
+/// user-written.
 fn sum_text_displays(top: &[Value], children: &[Value], measure: fn(&str) -> usize) -> usize {
     fn sum(comp: &Value, measure: fn(&str) -> usize) -> usize {
         match comp["type"].as_u64() {
@@ -112,8 +110,8 @@ fn sum_text_displays(top: &[Value], children: &[Value], measure: fn(&str) -> usi
         .sum()
 }
 
-/// Kartın tüm metin bileşenleri: üst düzey, Section içi ve açılır bölüm (Collapsible) içi.
-/// Discord'un 4000 karakterlik toplam sınırı hepsini sayar (bkz. [`sum_text_displays`]).
+/// Every text component of the card: top level, inside Sections and inside Collapsibles. All of
+/// them count toward Discord's 4000 character total (see [`sum_text_displays`]).
 fn text_displays_mut<'a>(top: &'a mut [Value], children: &'a mut [Value]) -> Vec<&'a mut Value> {
     fn collect<'a>(comp: &'a mut Value, out: &mut Vec<&'a mut Value>) {
         match comp["type"].as_u64() {
@@ -144,10 +142,11 @@ fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
     sum_text_displays(top, children, |s| s.chars().count())
 }
 
-/// Toplam metni sınıra indirir. Önce kartın metinleri (`children`) kısalır; kullanıcının notu
-/// (`top`) ancak kart daha fazla kısalamıyorsa kesilir, çünkü özgün mesaj silinince geri gelmez.
+/// Brings the total text under the limit. The card's texts (`children`) shrink first; the user's
+/// note (`top`) is cut only when the card cannot shrink further, because it is lost once the
+/// original message is deleted.
 fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
-    // Hızlı yol: toplam bayt sayısı sınırı aşmıyorsa karakter sayısı da aşamaz (chars <= bytes).
+    // Fast path: if the byte count fits, the character count fits too (chars <= bytes).
     if sum_text_displays(top, children, str::len) <= CUMULATIVE_TEXT_LIMIT {
         return;
     }
@@ -166,7 +165,7 @@ fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
     shrink_longest(note, total);
 }
 
-/// En uzun metinden başlayarak `total` sınıra inene dek kısaltır; kalan toplamı döner.
+/// Shortens texts, longest first, until `total` fits the limit; returns the remaining total.
 fn shrink_longest(displays: &mut [(usize, &mut Value)], mut total: usize) -> usize {
     while total > CUMULATIVE_TEXT_LIMIT {
         let overflow = total - CUMULATIVE_TEXT_LIMIT;
@@ -179,7 +178,7 @@ fn shrink_longest(displays: &mut [(usize, &mut Value)], mut total: usize) -> usi
             break;
         }
         let current = displays[idx].1["content"].as_str().unwrap_or_default();
-        // Discord boş metin bileşenini reddeder: en kısa hâli spoiler + `…` sığacak kadardır.
+        // Discord rejects an empty text component: the shortest form still fits a spoiler plus `…`.
         let new_len = current_len.saturating_sub(overflow).max(5);
         let shortened = truncate_display(current, new_len);
         let shortened_len = shortened.chars().count();
@@ -204,7 +203,7 @@ pub fn build_payload(card: &V2Card<'_>) -> Value {
         payload["allowed_mentions"] = allowed_mentions.clone();
     }
 
-    // Taklit: mesaj kullanıcının adı/avatarı ile gönderilir.
+    // Impersonation: the message is sent with the user's name and avatar.
     if let Some(identity) = card.impersonation {
         payload["username"] = json!(identity.username);
         if let Some(avatar) = &identity.avatar_url {
@@ -215,7 +214,8 @@ pub fn build_payload(card: &V2Card<'_>) -> Value {
     payload
 }
 
-/// Klasik embed'li kart: kullanıcı notu mesaj metni, kart embed, buton satırı embed'in altında.
+/// Classic embed card: the user note is the message text, the card is an embed with a button row
+/// below.
 fn embed_payload(card: &V2Card<'_>, custom: &super::CustomCard, embed: &Value) -> Value {
     let mut embed = embed.clone();
     if hidden(card) {
@@ -224,8 +224,8 @@ fn embed_payload(card: &V2Card<'_>, custom: &super::CustomCard, embed: &Value) -
     let mut embeds = vec![embed];
     let mut content = None;
     if let Some(comment) = card.user_comment.map(str::trim).filter(|c| !c.is_empty()) {
-        // Mesaj metni en çok 2000 karakter; asıl mesaj silindiği için uzun not kesilmez, kartın
-        // üstünde yalnız açıklamalı bir embed'e (4096) taşınır.
+        // Message text is limited to 2000 characters. The original message gets deleted, so a
+        // longer note is not cut but moved to a description-only embed (4096) above the card.
         if comment.chars().count() <= MESSAGE_CONTENT_LIMIT {
             content = Some(comment.to_string());
         } else {
@@ -244,9 +244,10 @@ fn embed_payload(card: &V2Card<'_>, custom: &super::CustomCard, embed: &Value) -
     payload
 }
 
-/// Embed'de spoiler: görsel, yazar satırı (mağaza · marka) ve alt bilgi (satıcı) gizlenemediği
-/// için atılır; başlık, açıklama ve künye tek `||…||` bloğuna düz satır olarak konur. Başlık
-/// işaretleri (`#`, `-#`) atılır: satır başı başlığı spoiler'ın içinde açık görünebilir.
+/// Spoiler in an embed: the image, author line (shop · brand) and footer (seller) cannot be hidden,
+/// so they are dropped; title, description and details become plain lines in one `||…||` block.
+/// Heading marks (`#`, `-#`) are dropped too: a line-start heading could stay visible inside the
+/// spoiler.
 fn spoil_embed(embed: &mut Value) {
     const EMBED_DESC_LIMIT: usize = 4096;
     let Some(map) = embed.as_object_mut() else {
@@ -295,7 +296,7 @@ fn spoil_embed(embed: &mut Value) {
 }
 
 fn components_payload(card: &V2Card<'_>) -> Value {
-    // Kullanıcı notu kartın dışına çıkar: alıntı bloğuna (`>`) çevrilmez, olduğu gibi yazılır.
+    // The user note stays outside the card, as written: it is not turned into a quote (`>`).
     let mut top: Vec<Value> = card
         .user_comment
         .map(str::trim)
@@ -304,9 +305,8 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         .into_iter()
         .collect();
 
-    // Gönderen etiketi üstte ayrı bir bileşen olarak **konmaz**: kart bot adına gönderildiğinde
-    // paylaşanın adı en alt satırda `Gönderen: @kullanıcı` olarak görünür (bkz. [`meta_line`]
-    // ve [`V2Card::sender`]).
+    // The sender is **not** a separate component on top: on a card sent as the bot the name appears
+    // in the last line as `Gönderen: @user` (see [`meta_line`] and [`V2Card::sender`]).
 
     let accent = card
         .post
@@ -315,7 +315,8 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         .and_then(|custom| custom.accent_color);
 
     let mut children: Vec<Value> = match &card.post.custom_card {
-        // Platforma özel kart (ör. Spotify): çocuk bileşenler platform modülünde hazır üretilir.
+        // Platform-specific card (e.g. Spotify): the platform module supplies ready-made child
+        // components.
         Some(custom) => custom_children(custom, card.resolved, card.post.platform),
         None => generic_children(card),
     };
@@ -327,9 +328,9 @@ fn components_payload(card: &V2Card<'_>) -> Value {
 
     enforce_cumulative_text_limit(&mut top, &mut children);
 
-    // Kart her zaman son bileşendir: kullanıcı metni (varsa) onun üstünde durur.
+    // The card is always the last component; the user's text (if any) sits above it.
     top.push(components::container(accent, children));
-    // Platformun bağlantı butonları kartın dışında, hemen altında durur.
+    // The platform's link buttons sit right below the card.
     if let Some(custom) = &card.post.custom_card {
         top.extend(custom.buttons.iter().cloned());
     }
@@ -341,11 +342,11 @@ fn components_payload(card: &V2Card<'_>) -> Value {
     })
 }
 
-/// Platforma özel kartın bileşenleri. Gönderimde ek olarak üretilen video (Spotify: kapak +
-/// 30 sn önizleme) ilk bileşenin hemen altında galeri olarak oynar; kart bu durum için ayrı bir
-/// düzen verdiyse (`video_components`) o kullanılır. Spotify'da yalnızca **ek** kullanılır
-/// (uzak bağlantı MP3'tür, galeride oynamaz); Twitch ve Kick klibi dosya
-/// eklenene dek uzak MP4 adresiyle oynar. Spoiler, ardından ağaç genelinde uygulanır.
+/// Components of a platform-specific card. A video produced for sending (Spotify: cover + 30 s
+/// preview) plays in a gallery right below the first component, or in the card's own video layout
+/// (`video_components`) when it has one. Spotify uses only the **attachment** (its remote link is
+/// an MP3, which a gallery cannot play); Twitch and Kick clips play from the remote MP4 until the
+/// file is attached. The spoiler is then applied to the whole tree.
 fn custom_children(
     custom: &super::CustomCard,
     resolved: &ResolvedMedia,
@@ -358,7 +359,7 @@ fn custom_children(
     let Some(reference) = resolved.attached_video.as_ref().or(remote) else {
         return custom.components.clone();
     };
-    // Video varken platformun kompakt düzeni (varsa) kullanılır.
+    // With a video, the platform's compact layout (if any) is used.
     let mut children = custom
         .video_components
         .clone()
@@ -371,11 +372,11 @@ fn custom_children(
     children
 }
 
-/// Gönderinin içindeki harici bağlantının önizlemesi (X'in "link kartı").
+/// Preview of an external link in the post (X's "link card").
 ///
-/// X'in arayüzünde linkin altında görünen başlık (bağlantılı), açıklama ve site adı kartın
-/// içinde tek bir metin bloğu olarak durur; önizleme görseli medya galerisinde büyük olarak
-/// gösterilir (bkz. [`super::render::plan_media`]). Hiçbir şey indirilmez.
+/// The title (linked), description and site name form a single text block in the card, as X shows
+/// them below the link. The preview image goes large into the media gallery (see
+/// [`super::render::plan_media`]). Nothing is downloaded.
 fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
     let preview = card
         .post
@@ -383,8 +384,8 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
         .as_ref()
         .filter(|preview| !preview.is_empty())?;
 
-    // Reddit: Discord'un yerleşik önizlemesi dış bağlantıyı kartın ortasında **tek satırda**
-    // `Site | Başlık` olarak gösterir (açıklama/görsel/görsel yuvası yok).
+    // Reddit: like Discord's built-in preview, the external link is a **single** `Site | Title`
+    // line in the middle of the card, without description or image.
     if card.post.platform == Platform::Reddit {
         let site = preview
             .site_name
@@ -396,7 +397,8 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
             .as_deref()
             .map(str::trim)
             .filter(|title| !title.is_empty());
-        // Parçalar ayrı ayrı kaçırılır; ayırıcı ` | ` düz kalır (kaçış kartta ters bölü gösterir).
+        // The parts are escaped separately; the ` | ` separator stays raw (an escape would show a
+        // backslash).
         let label = match (site, title) {
             (Some(site), Some(title)) if site != title => {
                 format!("{} | {}", escape_markdown(site), escape_markdown(title))
@@ -409,12 +411,12 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
         return Some(text(line));
     }
 
-    // Yalnızca OG verisi olan gönderide önizleme gönderinin kendisidir: başlık düz kalın yazılır,
-    // bağlantı ve site adı alt bilgide zaten var.
+    // For an OG-only post the preview is the post itself: the title is plain bold, because the
+    // footer already has the link and site name.
     let own = preview.url == card.post.url;
     let mut lines: Vec<String> = Vec::new();
     match preview.title.as_deref() {
-        // Başlık yalnızca yazar adını tekrarlıyorsa (ör. Tumblr blog adı) atlanır.
+        // Skipped when the title only repeats the author name (e.g. a Tumblr blog name).
         Some(title) if own && title.trim() != card.post.author.name.trim() => {
             lines.push(format!("**{}**", escape_markdown(title)));
         }
@@ -426,7 +428,7 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
         )),
     }
     if let Some(description) = preview.description.as_deref() {
-        // Önizleme kartın gövdesini bastırmasın: açıklama kısa tutulur.
+        // The description stays short so the preview does not overpower the card body.
         let description = truncate_chars(description.trim(), 200);
         for line in description
             .lines()
@@ -447,10 +449,8 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
     Some(text(lines.join("\n")))
 }
 
-/// Genel kart düzeni: yazar satırı, (Reddit için) başlık, gövde metni,
-/// (varsa) topluluk notu, alıntı(lar),
-/// medya galerisi, metrikler ve alt bilgi. Platforma özel kartı olmayan tüm gönderiler
-/// bu yolu kullanır.
+/// Generic card layout: author line, title (Reddit), body text, community note, quotes, media
+/// gallery, metrics and footer. Used by every post without a platform-specific card.
 fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     let mut children: Vec<Value> = Vec::new();
     let hidden = hidden(card);
@@ -463,7 +463,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         children.push(text(header));
     }
 
-    // Başlık, gövde ve (gizliyken) alıntı metni tek metin bileşeninde, tek spoiler içinde durur.
+    // Title, body and (when hidden) quote text share one text component and one spoiler.
     let mut body: Vec<String> = Vec::new();
     let titled = card.post.platform == Platform::Reddit;
     if titled
@@ -474,8 +474,9 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             .map(str::trim)
             .filter(|t| !t.is_empty())
     {
-        // Başlık gövdeden büyük, üst satırdan (küçük gri) belirgin: Reddit'in kendi hiyerarşisi.
-        // Spoiler içinde başlık işareti çalışmaz; gizliyken kalın yazılır.
+        // The title is larger than the body and stands out from the small gray top line: Reddit's
+        // own hierarchy. Heading marks do not work inside a spoiler, so a hidden title is bold
+        // instead.
         let title = escape_markdown(title);
         body.push(if hidden {
             format!("**{title}**")
@@ -484,7 +485,8 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         });
     }
     let post_text = card.post.text.trim();
-    // Reddit gövdesi kartın geri kalanı kurulduktan sonra, kalan yere göre kısaltılır (aşağıda).
+    // The Reddit body is shortened to the remaining budget once the rest of the card is built
+    // (below).
     let reddit_body = card.post.platform == Platform::Reddit && !post_text.is_empty();
     let body_index = body.len();
     if !post_text.is_empty() && !reddit_body {
@@ -508,7 +510,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         }
         children.push(preview);
     }
-    // Gönderinin kendi medyası alıntının üstünde durur (X düzeni); alıntının medyası altında kalır.
+    // The post's own media sits above the quote (X layout); the quote's media stays below it.
     let mut quote_start = children.len();
     let QuoteLayout {
         nested_has_thumbnail,
@@ -517,8 +519,9 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     } = append_quote(card, &mut children, hidden);
     let mut after_body = None;
     if reddit_body {
-        // Kullanıcı notu, alıntı ve önizleme de aynı 4000 karakterlik sınıra sayılır. Sınır aşılırsa
-        // en uzun metin düğmesiz kesilirdi (not geri gelmez); gövde kalan yere sığacak kadar kısalır.
+        // The user note, quote and preview count toward the same 4000 character limit. Past the
+        // limit the longest text would be cut without a button, so the body shrinks to the
+        // remaining space instead.
         let used = card.user_comment.map_or(0, |c| c.trim().chars().count())
             + total_text_chars(&[], &children)
             + body.iter().map(|part| part.chars().count()).sum::<usize>();
@@ -527,7 +530,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         after_body = after;
     }
     if !body.is_empty() {
-        // Reddit başlığı bir başlık satırıdır; altındaki metinle arasına boş satır gerekmez.
+        // The Reddit title is a heading line; no blank line is needed before the text below it.
         let joined = match body.split_first() {
             Some((title, rest)) if title.starts_with("### ") && !rest.is_empty() => {
                 format!("{title}\n{}", rest.join("\n\n"))
@@ -554,7 +557,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             quote_start
         };
         children.insert(at, gallery);
-        // Yalnızca uzak URL'li görseller sayfalanır (indirilen `attachment://` dosyalar değil).
+        // Only images with a remote URL are paged (not downloaded `attachment://` files).
         if !nested_has_thumbnail
             && card
                 .resolved
@@ -568,7 +571,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         }
     }
     children.extend(quote_note);
-    // Alıntıdan sonra çizgisiz küçük boşluk: metrik satırı alıntının metriği gibi okunmasın.
+    // Small gap without a line after the quote, so the metrics do not read as the quote's metrics.
     if quote_shown {
         children.push(components::separator(false, 1));
     }
@@ -601,17 +604,17 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
     if card.options.show_quote
         && let Some(quote) = card.post.quote.as_deref()
     {
-        // Gönderiye **medya eklenmemişse** alıntının alıntısı da gösterilir: X'in kendi
-        // kartı medyasız zincirlerde üç gönderiyi (ana + alıntı + alıntının alıntısı)
-        // birlikte gösterir. Medya varsa kart medyaya odaklanır, zincir iki seviyede kalır.
+        // If the post has **no media**, the quote's own quote is shown too: X's card shows three
+        // posts (main + quote + nested quote) in chains without media. With media the card focuses
+        // on it and the chain stays at two levels.
         let nested = if card.post.media.is_empty() {
             quote.quote.as_deref()
         } else {
             None
         };
 
-        // Alıntının tek görseli (gönderinin kendi medyası yokken) alıntı metninin yanında küçük
-        // görsel olur: büyük galeride ana gönderiye aitmiş gibi görünüyordu.
+        // A quote's single image (when the post has no media) becomes a thumbnail beside the quote
+        // text: in the large gallery it looked like it belonged to the main post.
         let quote_hidden = quote.sensitive;
         let quote_image = (!hidden
             && !quote_hidden
@@ -623,13 +626,14 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
             && card.resolved.images.len() == 1)
             .then(|| card.resolved.images.first())
             .flatten();
-        // Gönderinin kendi medyası galeriyi doldurduğunda alıntının medyası galeriye girmez; X gibi
-        // alıntının yanında küçük görsel (videoda kapak) ve altında soluk tür/süre etiketi olur.
+        // When the post's own media fills the gallery, the quote's media stays out of it: like on X
+        // it becomes a thumbnail beside the quote (cover for a video) with a dimmed type/duration
+        // label below.
         let quote_preview = (!hidden && !quote_hidden && !card.post.media.is_empty())
             .then(|| quote_media_preview(quote))
             .flatten();
-        // Gizli kartta da alıntı ayrı blok kalır: gövdeye katılınca başlığı ikinci bir yazar
-        // satırı gibi okunuyordu.
+        // The quote stays a separate block on a hidden card too: merged into the body, its header
+        // read like a second author line.
         if let Some(component) = quote_component(
             quote,
             card.emojis,
@@ -637,8 +641,8 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
             hidden || quote_hidden,
             !hidden && !quote_hidden,
         ) {
-            // Hiyerarşi: alıntı bloğundan önce ince bir ayraç çizgisi ve büyük bir dikey
-            // boşluk bırakılır, böylece alıntı kartın gövdesinden ayrı okunur.
+            // A thin divider with a large vertical gap before the quote separates it from the card
+            // body.
             children.push(separator());
             quote_shown = true;
             nested_has_thumbnail = quote_image.is_some();
@@ -649,7 +653,8 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
                 quote,
             ));
         }
-        // Alıntının topluluk notu alıntıya (ve galerideki medyasına) aittir: galeri yerleştikten sonra eklenir.
+        // The quote's community note belongs to the quote (and its media in the gallery): it goes
+        // in after the gallery.
         if card.options.show_community_note
             && let Some(note) = quote
                 .community_note
@@ -675,15 +680,15 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
                 !hidden && !quote_hidden && !nested.sensitive,
             )
         {
-            // İç içe alıntı kendi ayracıyla ayrılır: iki farklı gönderi olduğu
-            // başlık satırından (`**Ad** [@kullanıcı](link)`) anlaşılır.
+            // A nested quote gets its own divider; its header line (`**Name** [@user](link)`) shows
+            // that it is a different post.
             children.push(separator());
 
-            // 3'lü alıntıda medya en alttaki orijinal tweete ait tek bir görselse
-            // ayrı bir büyük galeri yerine alıntı metninin yanında küçük görsel (Section
-            // Thumbnail aksesuarı) olarak gösterilir (X'in arayüz düzeni).
+            // In a three-post chain, when the only media is a single image of the innermost tweet,
+            // it is shown as a thumbnail beside the quote text (Section accessory) instead of a
+            // large gallery, like X does.
             if is_nested_image && let Some(image_url) = card.resolved.images.first() {
-                // Gizli kartta alt metin içeriği açığa verir.
+                // On a hidden card the alt text would reveal the content.
                 let alt_source = (!hidden).then_some(card.post);
                 let accessory = with_alt(thumbnail(image_url, hidden), alt_source, image_url);
                 children.push(section(vec![component], accessory));
@@ -700,24 +705,26 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
     }
 }
 
-/// Reddit metin gönderisinin kartta gösterilen en uzun gövdesi; devamı "Devamını oku" düğmesiyle okunur.
+/// Longest body shown for a Reddit text post; the rest is read with the "Devamını oku" button.
 const REDDIT_BODY_LIMIT: usize = 2500;
-/// Uzun kullanıcı notunda gövde en az bu kadar gösterilir (eski varsayılan).
+/// Minimum body shown when the user note is long (the old default).
 const REDDIT_BODY_MIN: usize = 700;
-/// Gövdeden sonra eklenen metrik ve alt bilgi satırları için ayrılan pay.
+/// Reserved for the metrics and footer lines added after the body.
 const REDDIT_FOOTER_RESERVE: usize = 400;
-/// Yanıt bağlamında üst gönderiden gösterilen en fazla satır ve karakter.
+/// Maximum lines and characters of the parent post shown as reply context.
 const REPLY_CONTEXT_LINES: usize = 3;
 const REPLY_CONTEXT_CHARS: usize = 220;
-/// Alıntı bloğunda gösterilen en fazla dolu satır.
+/// Maximum non-empty lines shown in a quote block.
 const QUOTE_LINES: usize = 6;
 
-/// Yanıtlanan gönderinin bağlamı: kartın en üstünde küçük gri (`-#`) satırlar ve ince bir ayraç.
+/// Context of the replied-to post: small gray (`-#`) lines and a thin divider at the top of the
+/// card.
 ///
-/// Başkasına yanıtsa `╭ Yanıtlanan: Ad @kullanıcı` yazılır (`╭` Discord'un yanıt çizgisi gibi aşağıdaki yanıtı gösterir); bağlantı üst gönderiyi açar.
-/// Platform üst gönderinin metnini verdiyse (Bluesky) ilk birkaç satırı altında küçük yazıyla durur.
-/// Gizli kartta metin gösterilmez. Yazarın kendi ipliğinin devamında `╭ Thread'in devamı` yazılır;
-/// konum ayrıca alt bilgide `🧵 2/4` olarak görünür (bkz. [`meta_line`]).
+/// For a reply to someone else it reads `╭ Yanıtlanan: Name @user` (`╭` points at the reply below,
+/// like Discord's own reply line) and links to the parent post. If the platform supplied the
+/// parent's text (Bluesky), its first few lines follow in small print; a hidden card omits them.
+/// For the author's own thread it reads `╭ Thread'in devamı`; the position also appears in the
+/// footer as `🧵 2/4` (see [`meta_line`]).
 fn reply_context(post: &BuiltinPost, hidden: bool) -> Vec<Value> {
     let Some(parent) = post.reply_to.as_deref() else {
         return Vec::new();
@@ -777,9 +784,9 @@ fn reply_context(post: &BuiltinPost, hidden: bool) -> Vec<Value> {
     vec![text(lines.join("\n")), components::separator(true, 1)]
 }
 
-/// Düz metin kaynaklarında (X, Bluesky, Instagram, TikTok) satır başındaki `>`, `#` ve `-#`
-/// Discord'da alıntı/başlık/alt yazıya dönüşürdü; kaçırılarak yazıldığı gibi gösterilir. Reddit'in
-/// kendi markdown'ı bilinçli kullanıldığı için çağıran onu atlar.
+/// In plain-text sources (X, Bluesky, Instagram, TikTok) a line-start `>`, `#` or `-#` would become
+/// a quote/heading/subtext in Discord, so it is escaped. Reddit's own markdown is intentional; the
+/// caller skips this for it.
 fn escape_block_markers(text: &str) -> String {
     text.lines()
         .map(|line| {
@@ -799,10 +806,12 @@ fn escape_block_markers(text: &str) -> String {
         .join("\n")
 }
 
-/// Reddit gövdesinin görünen kısmı ve altına gelen bileşen. `used`: kartın geri kalanının metni.
+/// Visible part of the Reddit body and the component below it. `used`: text of the rest of the
+/// card.
 ///
-/// Açık kartta devamı kapalı bölümde durur, kart kısa kalır; tüm metin bütçesi kullanılır. Bütçeye
-/// de sığmayan gövdenin "Devamını oku" düğmesi bölümün sonundadır. Gizli kartta bölüm yoktur.
+/// On an open card the rest sits in a collapsed section, so the card stays short while the whole
+/// text budget is used. A body that exceeds even the budget gets a "Devamını oku" button at the end
+/// of the section. A hidden card has no section.
 fn reddit_body_parts(post: &BuiltinPost, used: usize, hidden: bool) -> (String, Option<Value>) {
     let text_body = post.text.trim();
     let budget = CUMULATIVE_TEXT_LIMIT.saturating_sub(used + REDDIT_FOOTER_RESERVE);
@@ -829,11 +838,11 @@ fn reddit_body_parts(post: &BuiltinPost, used: usize, hidden: bool) -> (String, 
     }
 }
 
-/// Açık kartta gövdenin ilk bu kadar karakteri görünür; devamı açılır bölümdedir.
+/// Characters of the body visible on an open card; the rest is in the collapsible section.
 const REDDIT_PREVIEW_CHARS: usize = 600;
 
-/// Uzun gövdeyi kısaltır; devamı kartın altındaki düğmeyle Discord'da okunur, düğme kurulamazsa
-/// sona `Devamını oku` bağlantısı (`url`) eklenir. Mümkünse paragraf sonunda kesilir.
+/// Shortens a long body, at a paragraph end when possible. The rest is read in Discord with the
+/// button below the card; if no button can be built, a `Devamını oku` link (`url`) is appended.
 fn clamp_body(text: &str, max: usize, url: Option<&str>) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -845,19 +854,18 @@ fn clamp_body(text: &str, max: usize, url: Option<&str>) -> String {
     };
     let ellipsis = if cut.ends_with('…') { "" } else { "…" };
     match url {
-        // Satır içi kalır: `-#` satırı spoiler (`||…||`) içinde çalışmazdı.
+        // Stays inline: a `-#` line would not work inside a spoiler (`||…||`).
         Some(url) => format!("{cut}{ellipsis} [Devamını oku]({url})"),
         None => format!("{cut}{ellipsis}"),
     }
 }
 
-/// X'in "Readers added context" bloğu (topluluk notu).
+/// X's "Readers added context" block (community note).
 ///
-/// Notun tamamı **tek blok alıntı** içinde durur ve her satır `> ` ile üretilir. **Hiçbir
-/// satır çıplak `>` ya da boş alıntı satırı olmaz**: Discord bunları kartta ayrı/boş bir şerit
-/// — kullanıcının gördüğü fazladan `>` işareti — olarak çiziyor (aynı gerekçeyle
-/// `quote_component` başlıktan sonra boş alıntı satırı eklemez). Notun kendi boş satırları
-/// paragraf aralığı olarak değil, süzülerek atlanır (bkz. `link_preview_component`).
+/// The whole note is **one block quote** with every line prefixed `> `. A bare `>` or an empty
+/// quote line is never produced: Discord draws those as a separate empty strip, i.e. a stray `>`
+/// (same reason as in `quote_component`). The note's own blank lines are dropped (see
+/// `link_preview_component`).
 fn community_note_content(platform: Platform, note: &str) -> String {
     if platform != Platform::Twitter {
         return format!("-# 🔎 Topluluk Notu\n{note}");
@@ -873,10 +881,10 @@ fn community_note_content(platform: Platform, note: &str) -> String {
     lines.join("\n")
 }
 
-/// `{"type": 10, "content": ...}` — markdown destekli metin bileşeni.
+/// `{"type": 10, "content": ...}`: a text component with markdown support.
 ///
-/// Sınıra sığan içerik **kopyalanmaz** (kart başına onlarca bileşen üretildiği için ikinci
-/// ayırmadan kaçınılır); yalnızca gerçekten uzun içerik kısaltılır.
+/// Content within the limit is **not copied** (a card has dozens of components); only content that
+/// is really too long is shortened.
 fn text(content: impl Into<String>) -> Value {
     let content = content.into();
     let content = if content.len() <= TEXT_DISPLAY_LIMIT {
@@ -887,24 +895,24 @@ fn text(content: impl Into<String>) -> Value {
     components::text(content)
 }
 
-/// Kartın **üst satırı** (yazar/kimlik satırı).
+/// The card's **top line** (author/identity).
 ///
-/// Kullanıcı adı **kalın ve büyük** gösterilir (önceki tasarım): X'te
-/// `**Ad <:verified:> ([@kullanıcı](profil))**`, Reddit'te
-/// `**[r/alt](subreddit)** • flair • Posted by [u/kullanıcı](profil)`. Dolgu/alt bilgi satırları
-/// (`-# `) yalnızca metrik, çeviri notu ve link için kullanılır.
+/// The name is bold: `**Name <:verified:> ([@user](profile))**` on X and `**[r/sub](subreddit)** •
+/// flair • Posted by [u/user](profile)` on Reddit. Dimmed lines (`-# `) are only for metrics, the
+/// translation note and the link.
 ///
-/// Profil resmi Thumbnail olarak gösterilmez (sağ üstte büyük bir yuva açar). X'te avatar,
-/// önbellekte varsa adın önünde emoji boyutunda durur (bkz. `avatar_emoji`).
+/// The avatar is not a Thumbnail (that opens a large slot at the top right). On X a cached avatar
+/// sits before the name at emoji size (see `avatar_emoji`).
 fn header_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
-    // Kimliği bilinmeyen (yalnızca OG) gönderide yazar platform adıdır; alt bilgi bunu zaten söyler.
+    // For a post without a known identity (OG only) the author is the platform name, which the
+    // footer already shows.
     if post.author.handle.trim().is_empty()
         && post.author.name.trim() == post.platform.display_name()
     {
         return String::new();
     }
     if post.platform == Platform::Reddit {
-        // Topluluk ve yazar küçük gri satırdadır; başlık altta büyük durur.
+        // Community and author are on the small gray line; the title below stays large.
         let body = reddit_header_body(post);
         return if body.trim().is_empty() {
             body
@@ -915,11 +923,11 @@ fn header_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
     author_line(post, emojis)
 }
 
-/// Reddit üst satırının gövdesi:
-/// `[r/alt](subreddit) • <flair> • Posted by [u/kullanici](profil)` (yerleşik Reddit önizlemesi düzeni).
+/// Body of the Reddit top line, following Reddit's built-in preview:
+/// `[r/sub](subreddit) • <flair> • Posted by [u/user](profile)`.
 ///
-/// Topluluk etiketi (`extra_label`) ve flair **burada** gösterilir; bu yüzden alt bilgide
-/// tekrarlanmaz. Profil bağlantısı biliniyorsa `u/kullanici` tıklanabilir olur.
+/// The community label (`extra_label`) and flair are shown **here**, so the footer does not repeat
+/// them. `u/user` is clickable when the profile link is known.
 fn reddit_header_body(post: &BuiltinPost) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(label) = post
@@ -928,8 +936,9 @@ fn reddit_header_body(post: &BuiltinPost) -> String {
         .map(str::trim)
         .filter(|label| !label.is_empty())
     {
-        // İlk parça topluluktur (`r/alt`), kalın ve subreddit'e bağlantılı yazılır; flair gibi
-        // kalanlar düz kalır. Yanıt kartında ilk parça `Yanıt`tır, bağlantı almaz.
+        // The first part is the community (`r/sub`): bold and linked to the subreddit. The rest,
+        // like the flair, stays plain. On a reply card the first part is `Yanıt`, which gets no
+        // link.
         let mut segments = label.splitn(2, " • ");
         if let Some(community) = segments.next() {
             let subreddit = community
@@ -949,7 +958,7 @@ fn reddit_header_body(post: &BuiltinPost) -> String {
     } else {
         name
     };
-    // Adaptör adı `u/kullanici` olarak verir; önek burada bir kez yazılır.
+    // The adapter supplies the name as `u/user`; the prefix is written once, here.
     let author = author.strip_prefix("u/").unwrap_or(author);
     if !author.is_empty() {
         let author = escape_markdown(author);
@@ -967,8 +976,7 @@ fn reddit_header_body(post: &BuiltinPost) -> String {
     parts.join(" • ")
 }
 
-/// `Ad <:verified:...> ([@kullanici](profil))` biçimindeki yazar metni (kalınlık/ölçek çağıran
-/// katmanda belirlenir).
+/// Author text as `Name <:verified:...> ([@user](profile))` (the caller decides weight and scale).
 fn author_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
     let name = post.author.name.trim();
     let handle = post.author.handle.trim();
@@ -985,8 +993,8 @@ fn author_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
         String::new()
     };
 
-    // Ad kalın, kullanıcı adı normal ağırlıkta: X/Bluesky arayüzündeki hiyerarşi. Ad kullanıcı
-    // adıyla aynıysa (ya da ad yoksa) tekrar yazılmaz, adın kendisi bağlantı olur.
+    // Bold name, regular-weight username: the X/Bluesky hierarchy. A name equal to the username (or
+    // a missing name) is not repeated; the name itself becomes the link.
     if handle.is_empty() || name.eq_ignore_ascii_case(handle) {
         let name = escape_markdown(name);
         let avatar = avatar_prefix(post);
@@ -1007,7 +1015,7 @@ fn author_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
     )
 }
 
-/// Gizlenmemiş kartta önbellekteki avatar emojisi ve bir boşluk; yoksa boş.
+/// The cached avatar emoji plus a space on a card that is not hidden; otherwise empty.
 fn avatar_prefix(post: &BuiltinPost) -> String {
     post.author
         .avatar
@@ -1018,9 +1026,9 @@ fn avatar_prefix(post: &BuiltinPost) -> String {
         .unwrap_or_default()
 }
 
-/// Alıntılanan gönderi: tek satırlık başlık `**Ad** ✓ [@kullanici](alıntı linki) · <t:…:R>`
-/// ve alıntılanan metin, **aynı blok alıntının** içinde ve başlığın hemen ardından gelir (X düzeni:
-/// ad, kullanıcı adı, zaman; alıntı olduğu sol şeritten ve ayraçtan anlaşılır).
+/// Quoted post: a one-line header `**Name** ✓ [@user](quote link) · <t:…:R>` directly followed by
+/// the quoted text in the **same block quote** (X layout: name, username, time; the left strip and
+/// divider mark it as a quote).
 fn quote_component(
     quote: &BuiltinPost,
     emojis: &EmojiSettings,
@@ -1040,8 +1048,9 @@ fn quote_component(
     } else {
         escape_markdown(author)
     };
-    // Yazar satırıyla aynı hiyerarşi: ad beyaz kalın, yanında tek mavi bağlantı. Bağlantı alıntının
-    // kendisini açar (X'te alıntıya tıklamak onu açar); adres yoksa profile gider.
+    // Same hierarchy as the author line: bold white name with a single blue link beside it. The
+    // link opens the quote itself (as clicking a quote does on X), or the profile when there is no
+    // address.
     let url = Some(quote.url.trim())
         .filter(|url| !url.is_empty())
         .or_else(|| {
@@ -1058,7 +1067,8 @@ fn quote_component(
         String::new()
     };
     let handle = quote.author.handle.trim();
-    // Ad kullanıcı adıyla aynıysa (ya da kullanıcı adı yoksa) tekrar yazılmaz; bağlantı adın kendisidir.
+    // A name equal to the username (or a missing username) is not repeated; the name itself is the
+    // link.
     let same = handle.is_empty() || quote.author.name.trim().eq_ignore_ascii_case(handle);
     let mut header = match (same, url) {
         (true, Some(url)) => format!("**[{author}]({url})**{verified}"),
@@ -1069,7 +1079,8 @@ fn quote_component(
         ),
         (false, None) => format!("**{author}**{verified} @{}", escape_markdown(handle)),
     };
-    // Gizli (spoiler) bir alıntıda avatar spoiler dışında kalırdı: çağıran yalnızca açık alıntıda ister.
+    // The avatar would stay outside the spoiler of a hidden quote: the caller asks for it only on
+    // open ones.
     if avatar {
         header.insert_str(0, &avatar_prefix(quote));
     }
@@ -1079,15 +1090,15 @@ fn quote_component(
         header.push_str(&format!(" · <t:{created_at}:R>"));
     }
 
-    // Başlık da alıntı bloğunun **içinde** durur: böylece başlık ile alıntılanan metin aynı
-    // hizada başlar ve alıntının tamamı tek bir sol şeritle gruplanır (X/fxembed düzeni).
-    // Başlıktan sonra **boş bir alıntı satırı eklenmez**: o satır Discord'da ayrı, boş bir
-    // şerit parçası gibi görünüyordu; ardışık `> ` satırları tek alıntı sayılır. Ek
-    // girinti/boşluk karakteri ve `-# ` alt metin işareti de kullanılmaz, çünkü Discord
-    // blok alıntı içindeki satırları yalnızca satır içi kurallarla işler (`-# ` işareti
-    // alıntı içinde düz metin olarak görünürdü).
+    // The header is **inside** the quote block too, so it aligns with the quoted text and a single
+    // left strip groups the whole quote (X/fxembed layout). There is **no empty quote line** after
+    // the header:
+    // Discord showed it as a separate empty strip, while consecutive `> ` lines form one quote. No
+    // extra indentation or `-# ` subtext marks either: inside a block quote Discord applies only
+    // inline rules, so `-# ` would show as plain text.
     let mut lines = vec![format!("> {header}")];
-    // Boş satırlar atlanır (alıntı kısa ve tek blok kalır); uzun alıntı `…` ile kısaltılır.
+    // Blank lines are dropped (the quote stays one short block); a long quote is shortened with
+    // `…`.
     let filled: Vec<&str> = body
         .lines()
         .map(str::trim)
@@ -1100,7 +1111,8 @@ fn quote_component(
         lines.push("> …".to_string());
     }
 
-    // Discord `||...||` içinde blok alıntı çizmez: spoiler alıntının içine girer (`> ||...||`).
+    // Discord does not draw a block quote inside `||...||`: the spoiler goes inside the quote (`>
+    // ||...||`).
     let content = spoiler_wrap(&unquote(&lines.join("\n")), spoiler)
         .lines()
         .map(|line| format!("> {line}"))
@@ -1109,8 +1121,8 @@ fn quote_component(
     Some(text(content))
 }
 
-/// Alıntının ilk medyasının küçük görseli (videoda kapak; Thumbnail video almaz) ve soluk etiketi:
-/// `Video · 1:34`, `GIF`, birden çoksa `4 medya`.
+/// Thumbnail of the quote's first media (cover for a video; Thumbnail does not take videos) and its
+/// dimmed label: `Video · 1:34`, `GIF`, or `4 medya` for more than one.
 fn quote_media_preview(quote: &BuiltinPost) -> Option<(String, Option<String>)> {
     let first = quote.media.first()?;
     let image = match first.kind {
@@ -1131,32 +1143,29 @@ fn quote_media_preview(quote: &BuiltinPost) -> Option<(String, Option<String>)> 
     Some((image.to_string(), label))
 }
 
-/// İnce ayraç çizgisi + büyük dikey boşluk: alıntı bloğu kartın gövdesinden ayrı bir bölüm
-/// olarak okunur (`divider: true` çizgiyi çizer, `spacing: 2` = büyük boşluk).
+/// Thin divider plus a large gap, so the quote reads as a section of its own (`divider: true` draws
+/// the line, `spacing: 2` is the large gap).
 fn separator() -> Value {
     components::separator(true, 2)
 }
 
-/// `Media Gallery`: video + görseller; hepsi kartın içinde.
+/// `Media Gallery`: video + images, all inside the card.
 ///
-/// Video **tek başına** gösterilir: ayrıca kapak görseli eklenmez. Kapak + video birlikte
-/// eklendiğinde galeri iki öğeyi **yan yana** (thumbnail + video) çiziyordu.
+/// A video is shown **alone**, without a cover image: with both, the gallery drew the two items
+/// side by side.
 ///
-/// Gönderiye medya eklenmemişse alıntının medyası zaten [`super::render::plan_media`]
-/// tarafından `card.resolved` içine alınır ve galeride gösterilir. Gönderinin kendi medyası
-/// varsa yalnızca o gösterilir (alıntılanan gönderinin medyası galeriye eklenmez).
-/// `skip_images` doğru olduğunda (ör. alıntı görseli Section Thumbnail olarak gösterildiğinde)
-/// görseller galeriye eklenmez.
+/// If the post has no media, [`super::render::plan_media`] has already put the quote's media into
+/// `card.resolved`. If it has its own, only that is shown. With `skip_images` (e.g. the quote's
+/// image is a Section thumbnail) images are left out.
 fn media_gallery(card: &V2Card<'_>, skip_images: bool) -> Option<Value> {
     let hidden = hidden(card);
     let mut items: Vec<Value> = Vec::new();
 
     match (&card.resolved.attached_video, &card.resolved.video_link) {
-        // Video dosya olarak eklendiyse doğrudan kart içinde oynar.
+        // A video attached as a file plays right inside the card.
         (Some(reference), _) => items.push(media_item(reference, hidden)),
-        // İndirilemediyse uzak video bağlantısı kartın içinde oynar (Discord videoyu
-        // dış bağlantıdan da oynatır); kapak görseli eklenmez, aksi halde galeri
-        // kapak + video olarak iki öğe gösterirdi.
+        // If it could not be downloaded, the remote link plays inside the card (Discord plays
+        // external videos too). No cover image is added, or the gallery would show two items.
         (None, Some(link)) => items.push(media_item(link, hidden)),
         (None, None) => {}
     }
@@ -1172,7 +1181,7 @@ fn media_gallery(card: &V2Card<'_>, skip_images: bool) -> Option<Value> {
     }
 
     items.truncate(MEDIA_GALLERY_LIMIT);
-    // Gizli kartta alt metin içeriği açığa vereceği için eklenmez.
+    // Not added on a hidden card: the alt text would reveal the content.
     if !hidden {
         for item in &mut items {
             if let Some(alt) = item["media"]["url"]
@@ -1186,8 +1195,8 @@ fn media_gallery(card: &V2Card<'_>, skip_images: bool) -> Option<Value> {
     Some(json!({"type": MEDIA_GALLERY, "id": pager::GALLERY_COMPONENT_ID, "items": items}))
 }
 
-/// Platformun verdiği alt metin (gönderi ya da alıntı zincirindeki aynı adresli medya). Discord
-/// `description` alanını 1024 karakterle sınırlar.
+/// Alt text supplied by the platform (media with the same address in the post or quote chain).
+/// Discord limits `description` to 1024 characters.
 fn alt_text(post: &BuiltinPost, url: &str) -> Option<String> {
     let mut current = Some(post);
     while let Some(post) = current {
@@ -1206,9 +1215,9 @@ fn alt_text(post: &BuiltinPost, url: &str) -> Option<String> {
     None
 }
 
-/// Alıntı bileşeni, varsa yanında küçük görselle: gönderinin medyası yokken alıntının tek görseli
-/// (`image`, galeriden alınır) ya da gönderinin medyası varken alıntının ilk medyası (`preview`,
-/// videoda kapak ve soluk tür/süre etiketi).
+/// The quote component, with a thumbnail beside it if there is one: the quote's single image when
+/// the post has no media (`image`, taken from the gallery), or the quote's first media when the
+/// post has its own (`preview`: cover for a video, plus a dimmed type/duration label).
 fn quote_with_media(
     component: Value,
     image: Option<(&String, &BuiltinPost)>,
@@ -1229,8 +1238,8 @@ fn quote_with_media(
     }
 }
 
-/// Küçük görsele platformun alt metnini (`description`) ekler; galeriyle aynı kural. Gizli kartta
-/// (`post` yok) eklenmez.
+/// Adds the platform's alt text (`description`) to a thumbnail, with the gallery's rule: not on a
+/// hidden card (no `post`).
 fn with_alt(mut thumbnail: Value, post: Option<&BuiltinPost>, url: &str) -> Value {
     if let Some(alt) = post.and_then(|post| alt_text(post, url)) {
         thumbnail["description"] = json!(alt);
@@ -1238,7 +1247,7 @@ fn with_alt(mut thumbnail: Value, post: Option<&BuiltinPost>, url: &str) -> Valu
     thumbnail
 }
 
-/// Küçük görsel aksesuarı (Thumbnail).
+/// Thumbnail accessory.
 fn thumbnail(url: &str, spoiler: bool) -> Value {
     json!({
         "type": THUMBNAIL,
@@ -1251,8 +1260,8 @@ fn media_item(url: &str, spoiler: bool) -> Value {
     json!({"media": {"url": url}, "spoiler": spoiler})
 }
 
-/// Metrik satırı: `-# <:comment:...> 6  <:rt:...> 27  <:like:...> 386  <:metric:...> 12.3K`
-/// Reddit yanıtları özel emojiyle, mevcut skoru (`likes`) iki oy oku arasında gösterilir.
+/// Metrics line: `-# <:comment:...> 6  <:rt:...> 27  <:like:...> 386  <:metric:...> 12.3K` Reddit
+/// replies use a custom emoji and show the score (`likes`) between two vote arrows.
 fn metrics_line(
     post: &BuiltinPost,
     options: &RenderOptions,
@@ -1264,8 +1273,8 @@ fn metrics_line(
 
     let stats = &post.stats;
 
-    // Reddit: Discord'un yerleşik önizlemesiyle aynı düzen — `⬆ N upvotes • 💬 M comments`
-    // (oy önce, yorum sonra; aşağı oy sayısı gösterilmez). Emojiler bizim özel setimizdir.
+    // Reddit: same layout as Discord's built-in preview, `⬆ N upvotes • 💬 M comments` (votes first,
+    // then comments, no downvotes), with our own emojis.
     if post.platform == Platform::Reddit {
         const REDDIT_UPVOTE: &str = "<:upvote:1558392173311823973>";
         const REDDIT_COMMENTS: &str = "<:redditcomments:1558393193018564718>";
@@ -1313,7 +1322,7 @@ fn metrics_line(
     if let Some(views) = stats.views.filter(|views| *views > 0) {
         parts.push(format!("{} {}", emojis.views(), format_count(views)));
     }
-    // X'in kendi şeridinde alıntı sayısı yok; varsa alıntı emojisiyle gösterilir.
+    // X's own bar has no quote count; when known it is shown with the quote emoji.
     if stats.quotes > 0 {
         parts.push(format!("{} {}", emojis.quote(), format_count(stats.quotes)));
     }
@@ -1325,9 +1334,9 @@ fn metrics_line(
     }
 }
 
-/// Alıntı gösterilen kartta ana gönderinin zamanı alt bilgiden yazar satırına taşınır
-/// (`**Ad** ✓ @kullanici · <t:…:R>`): alıntının başlığı da zamanı adın yanında taşır, iki zaman
-/// aynı yerde durur. Alıntısız kartta zaman alt bilgide kalır.
+/// On a card with a quote the main post's time moves from the footer to the author line (`**Name**
+/// ✓ @user · <t:…:R>`): the quote header also has its time beside the name. Without a quote the
+/// time stays in the footer.
 fn time_beside_author(card: &V2Card<'_>) -> Option<i64> {
     let post = card.post;
     let quote = post.quote.as_deref()?;
@@ -1341,13 +1350,13 @@ fn time_beside_author(card: &V2Card<'_>) -> Option<i64> {
     .flatten()
 }
 
-/// Kartın son satırı: `-# <:twitter:...> • <t:...:R> • [Link](gönderi)`
+/// Last line of the card: `-# <:twitter:...> • <t:...:R> • [Link](post)`
 fn meta_line(card: &V2Card<'_>) -> String {
     let post = card.post;
     let mut parts: Vec<String> = Vec::new();
 
-    // Platform göstergesi **her zaman en solda**: X, Instagram, Reddit ve Bluesky için özel
-    // emoji, diğerlerinde platform adı yazılır.
+    // The platform mark is **always leftmost**: a custom emoji for X, Instagram, Reddit and
+    // Bluesky, the platform name for the others.
     parts.push(match post.platform {
         Platform::Twitter => card
             .emojis
@@ -1370,13 +1379,13 @@ fn meta_line(card: &V2Card<'_>) -> String {
         _ => post.platform.display_name().to_string(),
     });
 
-    // İplik konumu platformun hemen yanında: `🧵 2/4`.
+    // Thread position right after the platform: `🧵 2/4`.
     if let Some((index, total)) = post.thread_position.filter(|(_, total)| *total > 1) {
         parts.push(format!("🧵 {index}/{total}"));
     }
 
-    // Topluluk etiketi (`extra_label`) Reddit'te **üst satırda** gösterilir (bkz.
-    // `reddit_header_line`); alt bilgide tekrarlanmaz.
+    // On Reddit the community label (`extra_label`) is in the **top line** (see
+    // `reddit_header_line`) and not repeated in the footer.
     if post.platform != Platform::Reddit
         && let Some(extra) = post
             .extra_label
@@ -1393,8 +1402,8 @@ fn meta_line(card: &V2Card<'_>) -> String {
         parts.push(format!("<t:{created_at}:R>"));
     }
 
-    // Çeviri notu **satır içi kod** (ters tırnak) olarak **saatin hemen yanında** durur:
-    //   `Portekizce'den çevrildi`
+    // The translation note is **inline code** (backticks) **right beside the time**:
+    // `Portekizce'den çevrildi`
     if let Some(translation) = &post.translation {
         parts.push(format!(
             "`{}`",
@@ -1402,38 +1411,37 @@ fn meta_line(card: &V2Card<'_>) -> String {
         ));
     }
 
-    // Gönderi linki kartın içinde durur.
+    // The post link is inside the card.
     let link = format!("[Link]({})", post.url);
     parts.push(link);
 
-    // Gönderen: kart bot adına gönderildiğinde (taklit kapalı) linki atan kişi **kartın
-    // sağ altında** düz `@kullanıcı` olarak görünür. Etiket `allowed_mentions` ile
-    // ping atmaz (bkz. `card_allowed_mentions`).
+    // Sender: when the card is sent as the bot (impersonation off), whoever posted the link appears
+    // at the end of the last line as plain `@user`. `allowed_mentions` keeps it from pinging (see
+    // `card_allowed_mentions`).
     if let Some(sender) = card.sender {
         parts.push(format!("Gönderen: <@{sender}>"));
     }
 
-    // Not: indirilemeyen video için ayrıca "🎬 Videoyu aç" bağlantısı **eklenmez**; video
-    // zaten kartın içindeki Media Gallery'de oynar (öğe başına tek gösterim yeterli).
+    // No separate "open video" link for a video that could not be downloaded: it already plays in
+    // the card's Media Gallery.
     format!("-# {}", parts.join(" • "))
 }
 
-/// Metni kısaltır; `||...||` ile gizlenmiş metinde kapanış işaretini korur.
-///
-/// Kısaltma `||`'yi kesseydi gizli (hassas/spoiler) metin kartta açıkça görünürdü.
+/// Shortens text while keeping the closing mark of `||...||`: cutting it would reveal the hidden
+/// (sensitive/spoiler) text.
 fn truncate_display(content: &str, max: usize) -> String {
     match content
         .strip_prefix("||")
         .and_then(|rest| rest.strip_suffix("||"))
     {
-        // Tek bir dış spoiler bloğunda kapanışı koru.
+        // Keep the closing mark of a single outer spoiler block.
         Some(inner) if !inner.contains("||") && max >= 5 && content.chars().count() > max => {
             format!("||{}||", truncate_chars(inner, max - 4))
         }
         _ => {
             let out = truncate_chars(content, max);
-            // Çoklu spoiler içeren metinde kesim açık bir `||` bloğunun ortasına düştüyse
-            // kapanışı yeniden ekle ki gizli metin açıkta kalmasın.
+            // With several spoilers, a cut inside an open `||` block gets a new closing mark so
+            // nothing hidden is revealed.
             if !out.matches("||").count().is_multiple_of(2) && max >= 3 {
                 let mut closed = truncate_chars(content, max - 2);
                 if closed.matches("||").count().is_multiple_of(2) {
@@ -1448,8 +1456,8 @@ fn truncate_display(content: &str, max: usize) -> String {
     }
 }
 
-/// Spoiler'a katlanan alıntının `> ` öneklerini kaldırır: Discord `||...||` içinde blok alıntı
-/// çizmez, satırlar düz `>` işaretiyle görünürdü.
+/// Strips the `> ` prefixes of a quote folded into a spoiler: Discord draws no block quote inside
+/// `||...||`, so the lines would show a plain `>`.
 fn unquote(content: &str) -> String {
     content
         .lines()
@@ -1458,7 +1466,7 @@ fn unquote(content: &str) -> String {
         .join("\n")
 }
 
-/// Metin bileşeninin `content` alanı.
+/// The `content` field of a text component.
 fn content_of(component: &Value) -> String {
     component["content"]
         .as_str()
@@ -1466,12 +1474,12 @@ fn content_of(component: &Value) -> String {
         .to_string()
 }
 
-/// Hassas gönderilerde metni spoiler içine alır.
+/// Wraps the text of sensitive posts in a spoiler.
 fn spoiler_wrap(text: &str, spoiler: bool) -> String {
     if !spoiler || text.is_empty() {
         return text.to_string();
     }
-    // İç `||` gizlemeyi erken kapatırdı; kenardaki tek `|` ise `|||` üretirdi.
+    // An inner `||` would end the hiding early; a single `|` at the edge would produce `|||`.
     let cleaned = text.replace("||", "");
     let trimmed = cleaned.trim_matches('|');
     if trimmed.is_empty() {
@@ -1481,10 +1489,9 @@ fn spoiler_wrap(text: &str, spoiler: bool) -> String {
     }
 }
 
-/// Kart içeriği gizlenmeli mi? Gönderi hassas olarak işaretliyse (`post.sensitive`) **veya**
-/// kullanıcı linki `||spoiler||` içine aldıysa (`is_spoiler`) içerik spoiler olur: metin
-/// `||...||` içine alınır, galeri öğeleri `spoiler` işaretlenir (klasik embed akışındaki
-/// `||link||` davranışının modern kart karşılığı).
+/// Should the card content be hidden? Yes if the post is marked sensitive (`post.sensitive`) **or**
+/// the user wrapped the link in `||spoiler||` (`is_spoiler`): text goes into `||...||` and gallery
+/// items are marked `spoiler`, matching `||link||` in the classic embed flow.
 fn hidden(card: &V2Card<'_>) -> bool {
     card.post.sensitive || card.spoiler
 }
@@ -1499,14 +1506,14 @@ fn apply_spoiler_to_components(components: &mut Vec<Value>) {
     }
 }
 
-/// `-# ` ile başlayan alt bilgi satırları spoiler dışında kalır.
+/// Footer lines starting with `-# ` stay outside the spoiler.
 fn is_footer(component: &Value) -> bool {
     component["content"]
         .as_str()
         .is_some_and(|c| c.starts_with("-#"))
 }
 
-/// Aynı listedeki metin bileşenlerini tek bileşende birleştirir: tek spoiler, tek tık.
+/// Merges the text components of a list into one: one spoiler, one click.
 fn merge_text_displays(components: &mut Vec<Value>) {
     let idx: Vec<usize> = components
         .iter()
@@ -1542,7 +1549,7 @@ fn apply_spoiler_to_value(value: &mut Value) {
                 Value::String(spoiler_wrap(&content, true)),
             );
         }
-        // "Devamını oku" sayfaları da gizli açılsın.
+        // The "Devamını oku" pages open hidden as well.
         if let Some(path) = object
             .get("custom_id")
             .and_then(Value::as_str)
@@ -1564,8 +1571,8 @@ fn apply_spoiler_to_value(value: &mut Value) {
     }
 }
 
-/// Yüklenen dosyalar `attachment://<dosya adı>` ile referans verildiği için
-/// payload'da dosya listesi (id + ad) bulunmak zorundadır.
+/// Uploaded files are referenced as `attachment://<file name>`, so the payload must list them (id +
+/// name).
 fn attachments_json(resolved: &ResolvedMedia) -> Value {
     Value::Array(
         resolved
@@ -1611,10 +1618,10 @@ mod tests {
     fn sample_post() -> BuiltinPost {
         let mut post = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/kullanici/status/1",
+            "https://x.com/user/status/1",
             Author::new("Culture Base", "Culture3ase"),
         );
-        post.text = "merhaba dünya".to_string();
+        post.text = "hello world".to_string();
         post.author.verified = true;
         post.author.profile_url = Some("https://x.com/Culture3ase".to_string());
         post.created_at = Some(1_714_998_896);
@@ -1655,22 +1662,22 @@ mod tests {
         }
     }
 
-    /// Kart, bileşen listesindeki `Container` bileşenidir (kullanıcı notu varsa üstünde
-    /// düz metin bileşeni bulunur, bu yüzden sabit indeks kullanılmaz).
+    /// The card is the `Container` in the component list. No fixed index: the user note, if any,
+    /// comes first.
     fn container(payload: &Value) -> &Value {
         payload["components"]
             .as_array()
-            .expect("bileşen listesi")
+            .expect("component list")
             .iter()
             .find(|component| component["type"] == CONTAINER)
-            .expect("kart (container) bileşeni")
+            .expect("card (container) component")
     }
 
-    /// Kartın **dışındaki** (container dışı) üst düzey bileşenler.
+    /// Top-level components **outside** the card (container).
     fn top_level(payload: &Value) -> Vec<String> {
         payload["components"]
             .as_array()
-            .expect("bileşen listesi")
+            .expect("component list")
             .iter()
             .filter(|component| component["type"] == TEXT_DISPLAY)
             .map(|component| component["content"].as_str().unwrap().to_string())
@@ -1680,7 +1687,7 @@ mod tests {
     fn components(payload: &Value) -> &Vec<Value> {
         container(payload)["components"]
             .as_array()
-            .expect("bileşen listesi")
+            .expect("component list")
     }
 
     #[test]
@@ -1721,8 +1728,8 @@ mod tests {
         let mut post = sample_post();
         let row = json!({"type": 1, "components": [{"type": 2, "style": 5, "label": "Aç", "url": "https://x"}]});
         let embed = json!({
-            "title": "Ürün", "description": "# 10 TL", "thumbnail": {"url": "https://x/a.jpg"},
-            "author": {"name": "Mağaza · Marka"}, "footer": {"text": "satıcı X"},
+            "title": "Product", "description": "# 10 TL", "thumbnail": {"url": "https://x/a.jpg"},
+            "author": {"name": "Shop · Brand"}, "footer": {"text": "seller X"},
             "fields": [{"name": "Renk", "value": "Siyah", "inline": true}],
         });
         post.custom_card = Some(crate::converters::builtin::CustomCard {
@@ -1737,29 +1744,30 @@ mod tests {
         let mut c = card(&post, &options, &resolved, &emojis);
         c.user_comment = Some(" bak buna ");
         let payload = build_payload(&c);
-        assert!(payload.get("flags").is_none(), "V2 bayrağı yok");
+        assert!(payload.get("flags").is_none(), "V2 flag missing");
         assert_eq!(payload["embeds"], json!([embed]));
         assert_eq!(payload["components"], json!([row]));
         assert_eq!(payload["content"], "bak buna");
 
-        // Spoiler: görsel atılır, başlık ve metin `||…||` içinde; önbellekteki kart değişmez.
+        // Spoiler: the image is dropped, title and text go into `||…||`; the cached card stays
+        // unchanged.
         c.spoiler = true;
         let hidden = build_payload(&c);
         let e = &hidden["embeds"][0];
         for key in ["thumbnail", "title", "author", "footer", "fields"] {
-            assert!(e.get(key).is_none(), "{key} gizli kartta kalmamalı");
+            assert!(e.get(key).is_none(), "{key} must not stay on a hidden card");
         }
-        assert_eq!(e["description"], "||**Ürün**\n10 TL\nRenk: Siyah||");
+        assert_eq!(e["description"], "||**Product**\n10 TL\nRenk: Siyah||");
         assert_eq!(post.custom_card.as_ref().unwrap().embed, Some(embed));
 
-        // 2000 karakteri aşan not kesilmez: kartın üstünde ayrı embed olur.
+        // A note over 2000 characters is not cut: it becomes a separate embed above the card.
         c.spoiler = false;
         let long = "a".repeat(2500);
         c.user_comment = Some(&long);
         let payload = build_payload(&c);
         assert!(payload.get("content").is_none());
         assert_eq!(payload["embeds"][0]["description"], long);
-        assert_eq!(payload["embeds"][1]["title"], "Ürün");
+        assert_eq!(payload["embeds"][1]["title"], "Product");
     }
 
     #[test]
@@ -1767,7 +1775,7 @@ mod tests {
         let mut post = sample_post();
         let source_components = vec![json!({
             "type": SECTION,
-            "components": [{"type": TEXT_DISPLAY, "content": "Spotify başlık"}],
+            "components": [{"type": TEXT_DISPLAY, "content": "Spotify title"}],
             "accessory": {"type": THUMBNAIL, "media": {"url": "https://cdn/cover.jpg"}}
         })];
         post.custom_card = Some(crate::converters::builtin::CustomCard {
@@ -1783,7 +1791,7 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let container = container(&payload);
         let section = &container["components"][0];
-        assert_eq!(section["components"][0]["content"], "||Spotify başlık||");
+        assert_eq!(section["components"][0]["content"], "||Spotify title||");
         assert_eq!(section["accessory"]["spoiler"], true);
         assert_eq!(
             post.custom_card.as_ref().unwrap().components,
@@ -1808,7 +1816,7 @@ mod tests {
         let options = options();
         let emojis = emojis();
 
-        // Uzak bağlantı (Spotify'da MP3) galeriye girmez.
+        // A remote link (MP3 for Spotify) does not go into the gallery.
         let remote_only = ResolvedMedia {
             video_link: Some("https://p.scdn.co/mp3-preview/abc".to_string()),
             ..ResolvedMedia::default()
@@ -1816,7 +1824,7 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &remote_only, &emojis));
         assert!(gallery_urls(&payload).is_empty());
 
-        // Twitch klibi dosya eklenene dek imzalı MP4 adresiyle oynar.
+        // A Twitch clip plays from the signed MP4 address until the file is attached.
         let mut twitch = post.clone();
         twitch.platform = Platform::Twitch;
         let signed = ResolvedMedia {
@@ -1846,25 +1854,26 @@ mod tests {
             vec!["attachment://spotify-preview.mp4"]
         );
 
-        // Kart video için ayrı düzen verdiyse o kullanılır; galeri ilk bileşenin altına girer.
+        // A card's own video layout is used when present; the gallery goes below the first
+        // component.
         post.custom_card.as_mut().unwrap().video_components =
-            Some(vec![json!({"type": TEXT_DISPLAY, "content": "kompakt"})]);
+            Some(vec![json!({"type": TEXT_DISPLAY, "content": "compact"})]);
         let payload = build_payload(&card(&post, &options, &attached, &emojis));
         let children = container(&payload)["components"]
             .as_array()
             .unwrap()
             .clone();
         assert_eq!(children.len(), 2);
-        assert_eq!(children[0]["content"], "kompakt");
+        assert_eq!(children[0]["content"], "compact");
         assert_eq!(children[1]["type"], MEDIA_GALLERY);
         let payload = build_payload(&card(&post, &options, &remote_only, &emojis));
         assert_eq!(
             container(&payload)["components"][0]["type"],
             SECTION,
-            "video yoksa kompakt düzen kullanılmaz"
+            "without a video the compact layout is not used"
         );
 
-        // Hassas gönderide galeri öğesi de spoiler olur.
+        // On a sensitive post the gallery item is a spoiler too.
         post.sensitive = true;
         let payload = build_payload(&card(&post, &options, &attached, &emojis));
         assert_eq!(
@@ -1917,12 +1926,12 @@ mod tests {
         assert_eq!(container(&payload)["type"], CONTAINER);
         assert!(
             container(&payload).get("accent_color").is_none(),
-            "sol renkli çubuk kaldırıldı: {}",
+            "the colored left bar was removed: {}",
             container(&payload)
         );
         assert!(
             payload.get("content").is_none(),
-            "v2 mesajlarında content kullanılmaz"
+            "v2 messages do not use content"
         );
         assert_eq!(payload["attachments"], json!([]));
     }
@@ -1934,23 +1943,23 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
 
-        // Ad kalın, kullanıcı adı normal ağırlıkta (X arayüzündeki hiyerarşi).
+        // Bold name, regular-weight username (the X hierarchy).
         assert_eq!(
             texts(&payload)[0],
             "**Culture Base** <:verified:1553709836859084841> [@Culture3ase](https://x.com/Culture3ase)"
         );
-        // Avatar/görsel bileşeni (Section/Thumbnail) kullanılmaz
+        // No avatar/image component (Section/Thumbnail).
         assert!(
             !components(&payload)
                 .iter()
                 .any(|c| c["type"] == 9 || c["type"] == 11),
-            "yazar satırında section/thumbnail olmamalı"
+            "the author line must have no section/thumbnail"
         );
     }
 
     #[test]
     fn cached_avatar_sits_before_the_name_only_on_visible_cards() {
-        // Önbellek süreç geneli: başka testleri etkilememek için yalnızca bu testin adresi.
+        // The cache is process-wide: this address belongs to this test only.
         let mut post = sample_post();
         post.author.avatar = Some("https://pbs.twimg.com/profile_images/9/avatar_test.jpg".into());
         super::super::avatar_emoji::remember(post.author.avatar.as_deref().unwrap(), 42);
@@ -1964,14 +1973,14 @@ mod tests {
         post.sensitive = true;
         assert!(
             !render(&post).contains("<:xav_"),
-            "gizli kartta avatar olmamalı"
+            "no avatar on a hidden card"
         );
     }
 
     #[test]
     fn underscored_usernames_stay_clean_in_the_author_line() {
-        // Regresyon: `_` kaçırıldığında kart `world\_record\_egg` yazıyordu (kullanıcı adında
-        // olmayan `\`). Discord kelime içi `_`yi vurgu saymadığı için kaçış gerekmez.
+        // Regression: escaping `_` made the card show `world\_record\_egg`. Discord does not treat
+        // an intra-word `_` as emphasis, so no escape is needed.
         let mut post = sample_post();
         post.author.name = "Just An Egg".to_string();
         post.author.handle = "world_record_egg".to_string();
@@ -1982,13 +1991,10 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let author = texts(&payload)[0].clone();
 
-        assert!(
-            author.contains("world_record_egg"),
-            "kullanıcı adı: {author}"
-        );
+        assert!(author.contains("world_record_egg"), "username: {author}");
         assert!(
             !author.contains('\\'),
-            "kullanıcı adında kaçış karakteri görünmemeli: {author}"
+            "no escape character may appear in the username: {author}"
         );
     }
 
@@ -2011,9 +2017,9 @@ mod tests {
             "https://www.reddit.com/r/rust/comments/abc/x/",
             Author::new("u/a", "a"),
         );
-        post.title = Some("Başlık".into());
-        post.text = "gövde ".repeat(320); // ~1900 karakter, varsayılan sınırın altında
-        let note = "not ".repeat(500); // 2000 karakter
+        post.title = Some("Title".into());
+        post.text = "body ".repeat(320); // ~1900 characters, below the default limit
+        let note = "not ".repeat(500); // 2000 characters
         let options = options();
         let emojis = emojis();
         let resolved = ResolvedMedia::default();
@@ -2024,12 +2030,15 @@ mod tests {
         assert_eq!(
             top_level(&payload),
             vec![note.trim().to_string()],
-            "not kesilmemeli"
+            "the note must not be cut"
         );
         let has_button = payload
             .to_string()
             .contains(&format!("\"custom_id\":\"{}", pager::TEXT_CUSTOM_ID_PREFIX));
-        assert!(has_button, "kısalan gövdenin devamı okunabilmeli");
+        assert!(
+            has_button,
+            "the rest of the shortened body must stay readable"
+        );
     }
 
     #[test]
@@ -2039,13 +2048,13 @@ mod tests {
             "https://www.reddit.com/r/rust/comments/abc/x/def/",
             Author::new("u/a", "a"),
         );
-        post.text = "yanıt ".repeat(400); // ~2400 karakter, varsayılan sınırın altında
+        post.text = "reply ".repeat(400); // ~2400 characters, below the default limit
         let mut parent = BuiltinPost::new(
             Platform::Reddit,
             "https://www.reddit.com/r/rust/comments/abc/x/ust/",
             Author::new("u/b", "b"),
         );
-        parent.text = "üst ".repeat(600); // tek paragraf, ~2400 karakter
+        parent.text = "parent ".repeat(340); // a single paragraph, ~2400 characters
         post.quote = Some(Box::new(parent));
         let mut options = options();
         options.show_quote = true;
@@ -2058,13 +2067,13 @@ mod tests {
             .position(|c| {
                 c["content"]
                     .as_str()
-                    .is_some_and(|t| t.starts_with("yanıt"))
+                    .is_some_and(|t| t.starts_with("reply"))
             })
             .unwrap();
         assert_eq!(
             more_button(&children[at + 1])["custom_id"],
             "rtext:0:a:comments/abc/_/def",
-            "kısalan yanıtın devamı okunabilmeli"
+            "the rest of the shortened reply must stay readable"
         );
     }
 
@@ -2076,22 +2085,27 @@ mod tests {
         let resolved = ResolvedMedia::default();
 
         let mut card = card(&post, &options, &resolved, &emojis);
-        card.user_comment = Some("  şuna bak\nmükemmel  ");
+        card.user_comment = Some("  look at this\nperfect  ");
         let payload = build_payload(&card);
 
-        // Kullanıcı metni kartın **dışında**, en üstte ve alıntı bloğuna (`>`) çevrilmeden durur.
-        assert_eq!(top_level(&payload), vec!["şuna bak\nmükemmel".to_string()]);
+        // The user's text sits **outside** the card, on top, and is not turned into a quote (`>`).
+        assert_eq!(
+            top_level(&payload),
+            vec!["look at this\nperfect".to_string()]
+        );
         assert_eq!(
             payload["components"][0]["type"], TEXT_DISPLAY,
-            "kullanıcı metni kartın üstünde olmalı"
+            "the user's text must be above the card"
         );
         assert_eq!(
             payload["components"][1]["type"], CONTAINER,
-            "kart kullanıcı metninin altında olmalı"
+            "the card must be below the user's text"
         );
         assert!(
-            !texts(&payload).iter().any(|text| text.contains("şuna bak")),
-            "kullanıcı metni kartın içine konmaz: {:?}",
+            !texts(&payload)
+                .iter()
+                .any(|text| text.contains("look at this")),
+            "the user's text must not be inside the card: {:?}",
             texts(&payload)
         );
     }
@@ -2105,12 +2119,12 @@ mod tests {
 
         assert!(
             top_level(&payload).is_empty(),
-            "yorum yoksa üstte metin bileşeni olmaz"
+            "without a comment there is no text component on top"
         );
         assert_eq!(
             payload["components"].as_array().unwrap().len(),
             1,
-            "yalnızca kart"
+            "only the card"
         );
     }
 
@@ -2125,34 +2139,34 @@ mod tests {
 
         let texts = texts(&payload);
         assert!(
-            texts.iter().any(|t| t == "merhaba dünya"),
-            "gönderi metni: {texts:?}"
+            texts.iter().any(|t| t == "hello world"),
+            "post text: {texts:?}"
         );
 
         assert!(
             texts.iter().any(|t| t
                 == "-# <:comment:1553712370302451782> 6  <:rt:1553712344939495424> 27  <:like:1553712395057365102> 386  <:metric:1553712416242798712> 12.3K"),
-            "metrik satırı: {texts:?}"
+            "metrics line: {texts:?}"
         );
 
-        let meta = texts.last().expect("son satır");
+        let meta = texts.last().expect("last line");
         assert_eq!(
             meta,
-            "-# <:twitterx:1476614201207292035> • <t:1714998896:R> • [Link](https://x.com/kullanici/status/1)"
+            "-# <:twitterx:1476614201207292035> • <t:1714998896:R> • [Link](https://x.com/user/status/1)"
         );
         assert!(
             !meta.contains("Botgek"),
-            "kart marka satırı içermemeli: {meta}"
+            "the card must not have a brand line: {meta}"
         );
-        assert!(!meta.contains("<https://"), "link hilesi olmamalı: {meta}");
+        assert!(!meta.contains("<https://"), "no link tricks: {meta}");
     }
 
     #[test]
     fn twitter_community_note_matches_the_readers_context_layout() {
         let mut post = sample_post();
-        // Notun kendi boş satırı ("aralarda > karakteri" hatasının kaynağı) dahil edilir.
+        // Includes the note's own blank line, the source of the stray `>` bug.
         post.community_note = Some(
-            "İlk satır.\n\nİkinci satır: https://example.com/note\n   \nÜçüncü satır.".to_string(),
+            "First line.\n\nSecond line: https://example.com/note\n   \nThird line.".to_string(),
         );
         let options = options();
         let emojis = emojis();
@@ -2165,23 +2179,23 @@ mod tests {
         assert_eq!(
             notes.len(),
             1,
-            "tek topluluk notu bileşeni olmalı: {notes:?}"
+            "there must be a single community note component: {notes:?}"
         );
         let note = &notes[0];
         assert_eq!(
             note,
-            "> 👥 **Readers added context**\n> İlk satır.\n> İkinci satır: https://example.com/note\n> Üçüncü satır."
+            "> 👥 **Readers added context**\n> First line.\n> Second line: https://example.com/note\n> Third line."
         );
-        // Çıplak `>` ve boş alıntı satırı **üretilmez**: Discord bunları kartta fazladan `>`
-        // işareti / ayrı boş şerit olarak çiziyordu (bkz. `quote_component` ile aynı kural).
+        // No bare `>` or empty quote line: Discord drew those as a stray `>` / separate empty strip
+        // (same rule as `quote_component`).
         assert!(
             !note.lines().any(|line| line.trim() == ">"),
-            "çıplak/boş alıntı satırı üretilmemeli: {note}"
+            "no bare/empty quote line allowed: {note}"
         );
-        // Notun tamamı tek blok alıntı kalır (satırların hepsi `> ` ile başlar).
+        // The whole note stays one block quote (every line starts with `> `).
         assert!(
             note.lines().all(|line| line.starts_with("> ")),
-            "notun tamamı blok alıntı olmalı: {note}"
+            "the whole note must be a block quote: {note}"
         );
     }
 
@@ -2189,7 +2203,7 @@ mod tests {
     fn non_twitter_community_note_keeps_the_existing_layout() {
         let mut post = sample_post();
         post.platform = Platform::Reddit;
-        post.community_note = Some("Reddit notu\nİkinci satır".to_string());
+        post.community_note = Some("Reddit note\nSecond line".to_string());
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
@@ -2197,7 +2211,7 @@ mod tests {
         assert!(
             texts(&payload)
                 .iter()
-                .any(|text| text == "-# 🔎 Topluluk Notu\nReddit notu\nİkinci satır")
+                .any(|text| text == "-# 🔎 Topluluk Notu\nReddit note\nSecond line")
         );
     }
 
@@ -2215,11 +2229,11 @@ mod tests {
 
         assert!(
             !texts.iter().any(|t| t.contains("<:comment:")),
-            "metrik kapalı: {texts:?}"
+            "metrics off: {texts:?}"
         );
         assert_eq!(
             texts.last().unwrap(),
-            "-# <:twitterx:1476614201207292035> • [Link](https://x.com/kullanici/status/1)"
+            "-# <:twitterx:1476614201207292035> • [Link](https://x.com/user/status/1)"
         );
     }
 
@@ -2230,15 +2244,15 @@ mod tests {
             "https://www.reddit.com/comments/abc/",
             Author::new("reddituser", ""),
         );
-        post.title = Some("  Kulaklık **önerisi** [link]  ".to_string());
-        post.text = "Gövde metni".to_string();
+        post.title = Some("  Headphone **advice** [link]  ".to_string());
+        post.text = "Body text".to_string();
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let lines = texts(&payload);
         assert_eq!(
             lines[1],
-            "### Kulaklık \\*\\*önerisi\\*\\* \\[link\\]\nGövde metni"
+            "### Headphone \\*\\*advice\\*\\* \\[link\\]\nBody text"
         );
     }
 
@@ -2249,7 +2263,7 @@ mod tests {
             "https://www.reddit.com/comments/abc/",
             Author::new("reddituser", ""),
         );
-        post.title = Some("Başlık || metin".to_string());
+        post.title = Some("Title || text".to_string());
         let options = options();
         let emojis = emojis();
         let resolved = ResolvedMedia::default();
@@ -2258,7 +2272,7 @@ mod tests {
             let mut card = card(&post, &options, &resolved, &emojis);
             card.spoiler = spoiler;
             let payload = build_payload(&card);
-            assert_eq!(texts(&payload)[1], r"||**Başlık \|\| metin**||");
+            assert_eq!(texts(&payload)[1], r"||**Title \|\| text**||");
         }
     }
 
@@ -2269,7 +2283,7 @@ mod tests {
         let emojis = emojis();
         let resolved = ResolvedMedia::default();
         let original = build_payload(&card(&post, &options, &resolved, &emojis));
-        post.title = Some("Başka platform başlığı".to_string());
+        post.title = Some("Other platform title".to_string());
         assert_eq!(
             build_payload(&card(&post, &options, &resolved, &emojis)),
             original
@@ -2293,8 +2307,8 @@ mod tests {
             "https://www.reddit.com/r/rust/comments/abc/x/",
             Author::new("rustfan", "rustfan"),
         );
-        post.text = "reddit gönderisi".to_string();
-        post.extra_label = Some("r/rust • 128 yorum".to_string());
+        post.text = "reddit post".to_string();
+        post.extra_label = Some("r/rust • 128 comments".to_string());
         post.stats = Stats {
             replies: 128,
             reposts: 0,
@@ -2310,27 +2324,25 @@ mod tests {
 
         assert!(
             meta.contains("<:reddit:1558112156195495956>"),
-            "Reddit kendi emojisini kullanmalı: {meta}"
+            "Reddit must use its own emoji: {meta}"
         );
-        // Topluluk etiketi (r/alt • flair) **üst satıra** taşındı: alt bilgide tekrarlanmaz.
+        // The community label (r/sub • flair) is in the **top line** and not repeated in the
+        // footer.
         assert!(
-            !meta.contains("r/rust • 128 yorum"),
-            "ek bilgi üst satırda olmalı, alt bilgide tekrarlanmamalı: {meta}"
+            !meta.contains("r/rust • 128 comments"),
+            "the extra label belongs to the top line, not the footer: {meta}"
         );
         assert!(
             !meta.contains("twitter:"),
-            "X emojisi kullanılmamalı: {meta}"
+            "the X emoji must not be used: {meta}"
         );
-        assert!(
-            meta.contains("[Link]("),
-            "gönderi bağlantısı korunur: {meta}"
-        );
-        // Üst satır: `r/alt • flair • Posted by u/kullanici` (yerleşik Reddit önizlemesi düzeni).
+        assert!(meta.contains("[Link]("), "the post link is kept: {meta}");
+        // Top line: `r/sub • flair • Posted by u/user` (Reddit's built-in preview layout).
         assert_eq!(
             texts(&payload)[0],
-            "-# **[r/rust](https://www.reddit.com/r/rust)** • 128 yorum • Posted by u/rustfan"
+            "-# **[r/rust](https://www.reddit.com/r/rust)** • 128 comments • Posted by u/rustfan"
         );
-        // Metrikler: oy önce, yorum sonra; aşağı oy gösterilmez (yerleşik düzen).
+        // Metrics: votes first, then comments, no downvotes (built-in layout).
         assert!(texts(&payload).iter().any(|line| line
             == "-# <:upvote:1558392173311823973> 42 upvotes • <:redditcomments:1558393193018564718> 128 comments"));
     }
@@ -2342,15 +2354,15 @@ mod tests {
             "https://www.reddit.com/r/rust/comments/1",
             Author::new("u/rustfan", ""),
         );
-        post.extra_label = Some("Yanıt • u/biri".to_string());
+        post.extra_label = Some("Yanıt • u/someone".to_string());
         assert_eq!(
             reddit_header_body(&post),
-            "**Yanıt** • u/biri • Posted by u/rustfan"
+            "**Yanıt** • u/someone • Posted by u/rustfan"
         );
-        post.extra_label = Some("r/a](https://kötü) • x".to_string());
+        post.extra_label = Some("r/a](https://bad) • x".to_string());
         assert!(
-            reddit_header_body(&post).starts_with("**r/a](https://kötü)**"),
-            "geçersiz ad bağlantıya konmaz"
+            reddit_header_body(&post).starts_with("**r/a](https://bad)**"),
+            "an invalid name must not get into the link"
         );
     }
 
@@ -2379,20 +2391,20 @@ mod tests {
         assert!(
             lines.iter().any(|line| line
                 == "**[Counter-Strike.net | Steam event](https://blog.counter-strike.net/index.php/2024/03/steam-event/)**"),
-            "harici bağlantı tek satırda gösterilmeli: {lines:?}"
+            "the external link must be a single line: {lines:?}"
         );
-        // Site adı ayrı satırda tekrarlanmaz ve link satırı görsel galerisi üretmez.
+        // The site name is not repeated on its own line and the link line creates no image gallery.
         assert!(
             !lines
                 .iter()
                 .any(|line| line.starts_with("-# Counter-Strike.net")),
-            "site adı ayrı satırda olmamalı: {lines:?}"
+            "the site name must not be on its own line: {lines:?}"
         );
         assert!(
             !components(&payload)
                 .iter()
                 .any(|component| component["type"] == MEDIA_GALLERY),
-            "link satırı görsel yuvası/galerisi üretmemeli"
+            "the link line must not create an image slot/gallery"
         );
     }
 
@@ -2404,7 +2416,7 @@ mod tests {
             Platform::Twitter,
             Platform::TikTok,
             Platform::Instagram,
-            // Reddit'in üst satırı bilinçli olarak küçüktür (bkz. `reddit_header_links_the_profile`).
+            // Reddit's top line is small on purpose (see `reddit_header_links_the_profile`).
             Platform::Bluesky,
             Platform::Spotify,
             Platform::Twitch,
@@ -2416,18 +2428,18 @@ mod tests {
             let post = BuiltinPost::new(
                 platform,
                 "https://example.com/gonderi",
-                Author::new("Ad", "kullanici"),
+                Author::new("Ad", "user"),
             );
             let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
             let header = texts(&payload).first().cloned().unwrap_or_default();
-            // Yazar adı **kalın** başlar (dolgu satırları `-# ` ile ayrı kalır).
+            // The author name starts **bold** (`-# ` is for the dimmed lines).
             assert!(
                 header.starts_with("**Ad**"),
-                "{platform:?} üst satırı kalın adla başlamalı: {header}"
+                "{platform:?}: the top line must start with a bold name: {header}"
             );
             assert!(
                 !header.starts_with("-# "),
-                "{platform:?} üst satırı soluk olmamalı: {header}"
+                "{platform:?}: the top line must not be dimmed: {header}"
             );
         }
     }
@@ -2510,7 +2522,7 @@ mod tests {
         );
     }
 
-    /// Emojisi olmayan platformlarda (TikTok/Spotify) platform **adı** yazılır.
+    /// Platforms without an emoji (TikTok/Spotify) show the platform **name**.
     #[test]
     fn platforms_without_an_emoji_use_their_name() {
         let mut post = BuiltinPost::new(
@@ -2518,19 +2530,19 @@ mod tests {
             "https://www.tiktok.com/@alice/video/123",
             Author::new("alice", "alice"),
         );
-        post.text = "tiktok gönderisi".to_string();
-        post.extra_label = Some("3 yanıt".to_string());
+        post.text = "tiktok post".to_string();
+        post.extra_label = Some("3 replies".to_string());
 
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let meta = texts(&payload).last().unwrap().clone();
 
-        assert!(meta.contains("TikTok"), "platform adı: {meta}");
-        assert!(meta.contains("3 yanıt"), "ek bilgi: {meta}");
+        assert!(meta.contains("TikTok"), "platform name: {meta}");
+        assert!(meta.contains("3 replies"), "extra label: {meta}");
         assert!(
             !meta.contains("twitter:"),
-            "X emojisi kullanılmamalı: {meta}"
+            "the X emoji must not be used: {meta}"
         );
     }
 
@@ -2547,21 +2559,21 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let meta = texts(&payload).last().unwrap().clone();
 
-        // Tek satır: platform emojisi en solda, saat ve hemen yanında **kod biçimli** çeviri
-        // notu (`Portekizce'den çevrildi`). Blok alıntı kullanılmaz.
+        // One line: the platform emoji leftmost, the time, and right beside it the translation note
+        // as inline code (`Portekizce'den çevrildi`), not as a block quote.
         assert!(
             meta.starts_with(
                 "-# <:twitterx:1476614201207292035> • <t:1714998896:R> • `Portekizce'den çevrildi`"
             ),
-            "çeviri notu satır içi kod olarak saatin yanında olmalı: {meta}"
+            "the translation note must be inline code beside the time: {meta}"
         );
         assert!(
             !meta.contains("\n> "),
-            "çeviri notu blok alıntı olmamalı: {meta}"
+            "the translation note must not be a block quote: {meta}"
         );
         assert!(
             !meta.contains("<:translation:"),
-            "çeviri emojisi artık kullanılmamalı: {meta}"
+            "the translation emoji must not be used anymore: {meta}"
         );
     }
 
@@ -2590,15 +2602,15 @@ mod tests {
         );
         assert!(
             lines.iter().any(|t| t.contains("💬 6")),
-            "metrik: {lines:?}"
+            "metrics: {lines:?}"
         );
         assert!(
             lines.last().unwrap().contains("Twitter • <t:"),
-            "platform adı: {:?}",
+            "platform name: {:?}",
             lines.last()
         );
 
-        // Emoji kapalıysa yalnızca istatistik alanları ile çeviri notu Unicode'a düşer
+        // With emojis off, only the metrics and the translation note fall back to Unicode.
         post.translation = Some(Translation { source: None });
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         assert!(texts(&payload).last().unwrap().contains("Çevrildi"));
@@ -2625,13 +2637,13 @@ mod tests {
         assert_eq!(
             payload["attachments"],
             json!([{"id": 0, "filename": "video.mp4"}]),
-            "yüklenen dosya payload'da listelenmeli"
+            "the uploaded file must be listed in the payload"
         );
 
         let meta = texts(&payload).pop().unwrap();
         assert!(
             !meta.contains("Videoyu aç"),
-            "video kart içindeyse link gerekmez: {meta}"
+            "no link needed when the video is in the card: {meta}"
         );
     }
 
@@ -2651,16 +2663,16 @@ mod tests {
         assert_eq!(
             gallery_urls(&payload),
             vec!["https://cdn/v1.mp4"],
-            "galeri kapak + video olarak iki öğe göstermemeli (yan yana çıkıyordu)"
+            "the gallery must not show cover + video as two items (they appeared side by side)"
         );
         let meta = texts(&payload).pop().unwrap();
         assert!(
             !meta.contains("Videoyu aç"),
-            "video kart içinde oynadığı için ayrı açma bağlantısı eklenmez: {meta}"
+            "the video plays in the card, so no separate open link: {meta}"
         );
         assert!(
             !meta.contains("🎬"),
-            "video açma işareti kullanılmamalı: {meta}"
+            "the open-video mark must not be used: {meta}"
         );
     }
 
@@ -2670,7 +2682,7 @@ mod tests {
         let emojis = emojis();
         let resolved = ResolvedMedia::default();
 
-        // Kendi ipliğinin devamı: üstte bağlam satırı, konum alt bilgide `🧵 2/4`.
+        // Continuation of the author's own thread: context line on top, `🧵 2/4` in the footer.
         let mut post = sample_post();
         post.reply_to = Some(Box::new(BuiltinPost::new(
             Platform::Twitter,
@@ -2694,25 +2706,25 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         assert!(!texts(&payload).last().unwrap().contains('🧵'));
 
-        // Başkasına yanıt: üst gönderinin metni küçük yazıyla, kısaltılmış.
+        // Reply to someone else: the parent's text in small print, shortened.
         let mut parent = BuiltinPost::new(
             Platform::Bluesky,
-            "https://bsky.app/profile/ust.bsky.social/post/1",
-            Author::new("Üst", "ust.bsky.social"),
+            "https://bsky.app/profile/parent.bsky.social/post/1",
+            Author::new("Parent", "parent.bsky.social"),
         );
-        parent.text = "bir\n\n> iki\nüç\ndört".to_string();
+        parent.text = "one\n\n> two\nthree\nfour".to_string();
         parent.media = vec![image("https://cdn/p.jpg")];
         post.reply_to = Some(Box::new(parent));
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         assert_eq!(
             components(&payload)[0]["content"],
-            "-# ╭ [Yanıtlanan](https://bsky.app/profile/ust.bsky.social/post/1): **Üst** @ust.bsky.social\n\
-             -# bir\n\
-             -# \\> iki\n\
-             -# üç … 🖼️"
+            "-# ╭ [Yanıtlanan](https://bsky.app/profile/parent.bsky.social/post/1): **Parent** @parent.bsky.social\n\
+             -# one\n\
+             -# \\> two\n\
+             -# three … 🖼️"
         );
 
-        // Gizli kartta üst gönderinin metni gösterilmez.
+        // On a hidden card the parent's text is not shown.
         post.sensitive = true;
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         let context = components(&payload)[0]["content"]
@@ -2725,8 +2737,8 @@ mod tests {
     #[test]
     fn plain_text_line_markers_are_escaped_but_reddit_markdown_is_kept() {
         assert_eq!(
-            escape_block_markers("> alıntı\n# başlık\n#etiket\n-# küçük\nnormal"),
-            "\\> alıntı\n\\# başlık\n#etiket\n\\-# küçük\nnormal"
+            escape_block_markers("> quote\n# title\n#tag\n-# small\nnormal"),
+            "\\> quote\n\\# title\n#tag\n\\-# small\nnormal"
         );
 
         let mut post = BuiltinPost::new(
@@ -2734,15 +2746,16 @@ mod tests {
             "https://www.reddit.com/r/rust/comments/abc/x/",
             Author::new("u/a", "a"),
         );
-        // Açık kartta tüm metin bütçesi kullanılır; bütçeyi aşan gövde kesilir ve düğme alır.
-        post.text = format!("> alıntı\n\n{}", "uzun ".repeat(900));
+        // An open card uses the whole text budget; a body that exceeds it is cut and gets a button.
+        post.text = format!("> quote\n\n{}", "long ".repeat(900));
         let options = options();
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let body = texts(&payload)[1].clone();
-        assert!(body.starts_with("> alıntı"), "{body}");
+        assert!(body.starts_with("> quote"), "{body}");
         assert!(body.chars().count() <= REDDIT_PREVIEW_CHARS, "{body}");
-        // Devamı Reddit'e gitmeden okunur: gövdenin altındaki açılır bölümde, sonunda düğmeyle.
+        // The rest is read without leaving for Reddit: in the collapsible below the body, with a
+        // button at its end.
         let children = components(&payload);
         let at = children
             .iter()
@@ -2759,7 +2772,7 @@ mod tests {
         assert_eq!(button["custom_id"], "rtext:0:a:comments/abc");
     }
 
-    /// Açılır bölümün sonundaki "Devamını oku" düğmesi.
+    /// The "Devamını oku" button at the end of the collapsible.
     fn more_button(collapsible: &Value) -> &Value {
         let inside = collapsible["items"][0]["components"].as_array().unwrap();
         &inside.last().unwrap()["components"][0]
@@ -2771,10 +2784,10 @@ mod tests {
         post.media = vec![image("https://cdn/own.jpg")];
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
-        quote.text = "alıntı".to_string();
+        quote.text = "quote".to_string();
         post.quote = Some(Box::new(quote));
         let resolved = ResolvedMedia {
             images: vec!["https://cdn/own.jpg".to_string()],
@@ -2789,7 +2802,10 @@ mod tests {
             .iter()
             .position(|c| c["content"].as_str().is_some_and(|t| t.starts_with("> **")))
             .unwrap();
-        assert!(gallery < quote, "gönderinin görseli alıntıdan önce gelmeli");
+        assert!(
+            gallery < quote,
+            "the post's image must come before the quote"
+        );
         assert_eq!(all[gallery - 1]["content"], post.text.as_str());
     }
 
@@ -2798,11 +2814,11 @@ mod tests {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
         quote.text = (1..=9)
-            .map(|n| format!("satır {n}\n\n"))
+            .map(|n| format!("line {n}\n\n"))
             .collect::<Vec<_>>()
             .concat();
         post.quote = Some(Box::new(quote));
@@ -2815,7 +2831,7 @@ mod tests {
             .unwrap();
         let lines: Vec<&str> = quote_text.lines().collect();
         assert_eq!(lines.len(), 1 + QUOTE_LINES + 1, "{quote_text}");
-        assert_eq!(lines[1], "> satır 1");
+        assert_eq!(lines[1], "> line 1");
         assert_eq!(*lines.last().unwrap(), "> …");
     }
 
@@ -2825,28 +2841,28 @@ mod tests {
         post.sensitive = true;
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
-        quote.text = "birinci\nikinci".to_string();
+        quote.text = "first\nsecond".to_string();
         post.quote = Some(Box::new(quote));
         let options = options();
         let emojis = emojis();
         let resolved = ResolvedMedia::default();
         let all = texts(&build_payload(&card(&post, &options, &resolved, &emojis)));
-        // Alıntı gövdeye katılmaz: başlığı ikinci bir yazar satırı gibi okunuyordu.
-        assert_eq!(all[1], "||merhaba dünya||");
+        // The quote is not merged into the body: its header read like a second author line.
+        assert_eq!(all[1], "||hello world||");
         let quote = &all[2];
-        assert!(quote.starts_with("> ||**Diğer**"), "{quote}");
-        assert!(quote.ends_with("\n> birinci\n> ikinci||"), "{quote}");
+        assert!(quote.starts_with("> ||**Other**"), "{quote}");
+        assert!(quote.ends_with("\n> first\n> second||"), "{quote}");
 
-        // Küçük görselli iç içe alıntı da `> ||` biçimindedir; `||>` alıntı çizmez.
+        // A nested quote with a thumbnail also uses the `> ||` form; `||>` draws no quote.
         let mut inner = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/ucuncu/status/3",
-            Author::new("Üçüncü", "ucuncu"),
+            "https://x.com/third/status/3",
+            Author::new("Third", "third"),
         );
-        inner.text = "orijinal".to_string();
+        inner.text = "original".to_string();
         inner.media = vec![image("https://cdn/inner.jpg")];
         post.quote.as_mut().unwrap().quote = Some(Box::new(inner));
         let resolved = ResolvedMedia {
@@ -2870,8 +2886,8 @@ mod tests {
         );
         post.link_preview = Some(super::super::LinkPreview {
             url: post.url.clone(),
-            title: Some("Başlık".into()),
-            description: Some("Açıklama".into()),
+            title: Some("Title".into()),
+            description: Some("Description".into()),
             image: None,
             site_name: Some("Tumblr".into()),
         });
@@ -2880,7 +2896,7 @@ mod tests {
         let resolved = ResolvedMedia::default();
         let all = texts(&build_payload(&card(&post, &options, &resolved, &emojis)));
 
-        assert_eq!(all[0], "**Başlık**\n> Açıklama");
+        assert_eq!(all[0], "**Title**\n> Description");
         assert_eq!(all.len(), 2, "{all:?}");
         assert!(all[1].starts_with("-# Tumblr • "), "{all:?}");
     }
@@ -2904,7 +2920,11 @@ mod tests {
         let all = texts(&build_payload(&card(&post, &options, &resolved, &emojis)));
 
         assert_eq!(all[0], "**[blog](https://www.tumblr.com/blog)**");
-        assert_eq!(all.len(), 2, "yazarla aynı başlık atlanmalı: {all:?}");
+        assert_eq!(
+            all.len(),
+            2,
+            "a title equal to the author must be skipped: {all:?}"
+        );
     }
 
     #[test]
@@ -2912,11 +2932,11 @@ mod tests {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
         quote.media = vec![image("https://cdn/quote.jpg")];
-        quote.media[0].alt = Some("  Uyuyan kedi  ".to_string());
+        quote.media[0].alt = Some("  Sleeping cat  ".to_string());
         post.quote = Some(Box::new(quote));
         post.media = vec![image("https://cdn/a.jpg")];
         post.media[0].alt = Some("a".repeat(1100));
@@ -2944,7 +2964,7 @@ mod tests {
 
         let shown = descriptions(&build_payload(&card(&post, &options, &resolved, &emojis)));
         assert_eq!(shown[0].as_str().unwrap().chars().count(), 1024);
-        assert_eq!(shown[1], "Uyuyan kedi");
+        assert_eq!(shown[1], "Sleeping cat");
         assert_eq!(shown[2], Value::Null);
 
         post.sensitive = true;
@@ -2957,10 +2977,10 @@ mod tests {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
-        quote.text = "alıntı".to_string();
+        quote.text = "quote".to_string();
         quote.media = vec![image("https://cdn/quote.jpg")];
         post.quote = Some(Box::new(quote));
 
@@ -2975,7 +2995,7 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
 
-        // Alıntılayan kişi medya eklediyse alıntının görseli galeriye dahil edilmez.
+        // If the quoting user attached media, the quote's image does not go into the gallery.
         assert_eq!(
             gallery_urls(&payload),
             vec!["attachment://photo.jpg", "https://cdn/second.jpg"]
@@ -2984,14 +3004,14 @@ mod tests {
         let quote_text = texts(&payload)
             .into_iter()
             .find(|text| text.starts_with("> **"))
-            .expect("alıntı bileşeni");
+            .expect("quote component");
         assert!(
-            quote_text.contains("> alıntı"),
-            "alıntı blok alıntı olmalı: {quote_text}"
+            quote_text.contains("> quote"),
+            "the quote must be a block quote: {quote_text}"
         );
         assert_eq!(
             quote_text.lines().next().unwrap(),
-            "> **Diğer** [@diger](https://x.com/diger/status/2)"
+            "> **Other** [@another](https://x.com/another/status/2)"
         );
     }
 
@@ -3000,10 +3020,10 @@ mod tests {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
-        quote.text = "alıntı".to_string();
+        quote.text = "quote".to_string();
         quote.media = vec![image("https://cdn/quote.jpg")];
         post.quote = Some(Box::new(quote));
 
@@ -3013,12 +3033,13 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
 
-        // Alıntılayan medya eklemediyse alıntının tek görseli alıntının yanında küçük görsel olur.
+        // If the quoting user attached no media, the quote's single image becomes a thumbnail
+        // beside the quote.
         assert!(gallery_urls(&payload).is_empty());
         let section = components(&payload)
             .iter()
             .find(|component| component["type"] == SECTION)
-            .expect("alıntı bölümü");
+            .expect("quote section");
         assert_eq!(
             section["accessory"]["media"]["url"],
             "https://cdn/quote.jpg"
@@ -3027,25 +3048,26 @@ mod tests {
             section["components"][0]["content"]
                 .as_str()
                 .unwrap()
-                .contains("> alıntı")
+                .contains("> quote")
         );
     }
 
-    /// Gönderinin kendi medyası varken alıntının videosu kaybolmaz: kapak küçük görsel, süre soluk
-    /// etiket olur; alıntının topluluk notu alıntıdan sonra, metrikten önce çizgisiz boşluk gelir.
+    /// With media on the post the quote's video is not lost: a cover thumbnail and a dimmed
+    /// duration label. The quote's community note follows the quote, then a gap without a line
+    /// before the metrics.
     #[test]
     fn quote_media_and_note_survive_when_the_post_has_media() {
         let mut post = sample_post();
         post.media = vec![image("https://cdn/own.jpg")];
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
         quote.created_at = Some(1_714_990_000);
         quote.media = vec![video("https://video/q.mp4", "https://cdn/q-poster.jpg")];
         quote.media[0].duration = Some(94);
-        quote.community_note = Some("bağlam".to_string());
+        quote.community_note = Some("context".to_string());
         post.quote = Some(Box::new(quote));
         let resolved = ResolvedMedia {
             images: vec!["https://cdn/own.jpg".to_string()],
@@ -3059,14 +3081,14 @@ mod tests {
         let section = all
             .iter()
             .find(|c| c["type"] == SECTION)
-            .expect("alıntı küçük görselli bölüm olmalı");
+            .expect("the quote must be a section with a thumbnail");
         assert_eq!(
             section["accessory"]["media"]["url"],
             "https://cdn/q-poster.jpg"
         );
         assert_eq!(
             section["components"][0]["content"],
-            "> **Diğer** [@diger](https://x.com/diger/status/2) · <t:1714990000:R>"
+            "> **Other** [@another](https://x.com/another/status/2) · <t:1714990000:R>"
         );
         assert_eq!(section["components"][1]["content"], "-# Video · 1:34");
         assert_eq!(gallery_urls(&payload), vec!["https://cdn/own.jpg"]);
@@ -3076,9 +3098,9 @@ mod tests {
             .position(|c| {
                 c["content"]
                     .as_str()
-                    .is_some_and(|t| t.contains("> bağlam"))
+                    .is_some_and(|t| t.contains("> context"))
             })
-            .expect("alıntının notu gösterilmeli");
+            .expect("the quote's note must be shown");
         assert!(all.iter().position(|c| c["type"] == SECTION).unwrap() < note);
         assert_eq!(all[note + 1]["type"], SEPARATOR);
         assert_eq!(all[note + 1]["divider"], false);
@@ -3102,10 +3124,10 @@ mod tests {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
-        quote.text = "alıntı".to_string();
+        quote.text = "quote".to_string();
         post.quote = Some(Box::new(quote));
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         let texts: Vec<String> = components(&payload)
@@ -3115,7 +3137,7 @@ mod tests {
         let header = texts
             .iter()
             .find(|t| t.starts_with("**"))
-            .expect("yazar satırı");
+            .expect("author line");
         assert!(header.ends_with(" · <t:1714998896:R>"), "{header}");
         assert!(
             !texts.last().unwrap().contains("<t:"),
@@ -3132,7 +3154,7 @@ mod tests {
             "https://x.com/Daykerpriest/status/2103751786901144035",
             Author::new("Daykerpriest🐉", "Daykerpriest"),
         );
-        quote.text = "alıntılanan metin".to_string();
+        quote.text = "quoted text".to_string();
         quote.author.profile_url = Some("https://x.com/daykerpriest".to_string());
         post.quote = Some(Box::new(quote));
 
@@ -3143,7 +3165,7 @@ mod tests {
         let quote_text = texts(&payload)
             .into_iter()
             .find(|text| text.starts_with("> **"))
-            .expect("alıntı bileşeni");
+            .expect("quote component");
 
         assert_eq!(
             quote_text.lines().next().unwrap(),
@@ -3151,23 +3173,23 @@ mod tests {
              [@Daykerpriest](https://x.com/Daykerpriest/status/2103751786901144035)"
         );
         assert!(
-            quote_text.contains("> alıntılanan metin"),
-            "alıntılanan metin blok alıntı içinde olmalı: {quote_text}"
+            quote_text.contains("> quoted text"),
+            "the quoted text must be inside a block quote: {quote_text}"
         );
     }
 
     #[test]
     fn quote_avatar_sits_before_the_quoted_name_only_when_visible() {
-        // Süreç geneli önbellek: yalnızca bu teste ait adres kullanılır.
+        // Process-wide cache: this address belongs to this test only.
         let avatar = "https://pbs.twimg.com/profile_images/8/quote_avatar_test.jpg";
         super::super::avatar_emoji::remember(avatar, 88);
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/q/status/1",
-            Author::new("Alıntı", "q"),
+            Author::new("Quote", "q"),
         );
-        quote.text = "alıntılanan metin".to_string();
+        quote.text = "quoted text".to_string();
         quote.author.avatar = Some(avatar.to_string());
         post.quote = Some(Box::new(quote));
         let (options, emojis) = (options(), emojis());
@@ -3180,32 +3202,32 @@ mod tests {
             "{}",
             quote_header(&post)
         );
-        assert!(quote_header(&post).contains(":88> **Alıntı**"));
+        assert!(quote_header(&post).contains(":88> **Quote**"));
         post.quote.as_mut().unwrap().sensitive = true;
         assert!(
             !quote_header(&post).contains(":88>"),
-            "gizli alıntıda avatar olmamalı"
+            "no avatar on a hidden quote"
         );
         post.quote.as_mut().unwrap().sensitive = false;
         post.sensitive = true;
         assert!(
             !quote_header(&post).contains(":88>"),
-            "gizli kartta alıntı avatarı olmamalı"
+            "no quote avatar on a hidden card"
         );
     }
 
-    /// Alıntı, kartın gövdesinden ince bir ayraç çizgisiyle ayrılır ve **tamamı** blok alıntı
-    /// içinde durur: başlık ile alıntılanan metin aynı hizada başlar (X/fxembed düzeni),
-    /// arada boş alıntı satırı olmadan, ek girinti/boşluk karakteri kullanılmadan.
+    /// A thin divider separates the quote from the card body and the **whole** quote is a block
+    /// quote: header and quoted text are aligned (X/fxembed layout), with no empty quote line or
+    /// extra indentation.
     #[test]
     fn quote_block_is_quoted_and_separated_from_the_card_body() {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
-        quote.text = "satır bir\nsatır iki".to_string();
+        quote.text = "line one\nline two".to_string();
         post.quote = Some(Box::new(quote));
 
         let options = options();
@@ -3222,50 +3244,53 @@ mod tests {
                         .unwrap_or_default()
                         .starts_with("> **")
             })
-            .expect("alıntı bileşeni");
+            .expect("quote component");
 
         let before = &children[quote_index - 1];
-        assert_eq!(before["type"], SEPARATOR, "alıntıdan önce ayraç olmalı");
-        assert_eq!(before["divider"], true, "ayraç ince çizgi çizmeli");
-        assert_eq!(before["spacing"], 2, "ayraç büyük boşluk bırakmalı");
+        assert_eq!(
+            before["type"], SEPARATOR,
+            "a divider must precede the quote"
+        );
+        assert_eq!(before["divider"], true, "the divider must draw a thin line");
+        assert_eq!(before["spacing"], 2, "the divider must leave a large gap");
 
         let quote_text = children[quote_index]["content"].as_str().unwrap();
         let lines: Vec<&str> = quote_text.lines().collect();
         assert_eq!(
             lines.len(),
             3,
-            "başlık + iki alıntı satırı bekleniyordu (arada boş `>` satırı olmamalı): {quote_text}"
+            "expected header + two quote lines (without an empty `>` line between them): {quote_text}"
         );
         assert!(
             lines[0].starts_with("> ") && lines[0].starts_with("> **"),
-            "başlık blok alıntının ilk satırı olmalı: {}",
+            "the header must be the first line of the block quote: {}",
             lines[0]
         );
-        assert_eq!(lines[1], "> satır bir");
-        assert_eq!(lines[2], "> satır iki");
+        assert_eq!(lines[1], "> line one");
+        assert_eq!(lines[2], "> line two");
         assert!(
             !lines.iter().any(|line| line.trim() == ">"),
-            "boş alıntı satırı eklenmemeli: {quote_text}"
+            "no empty quote line may be added: {quote_text}"
         );
 
-        // Başlık ve alıntılanan metin aynı hizada: her satır blok alıntı olmalı ve girinti
-        // için fazladan boşluk karakteri (em boşluğu / kırılmaz boşluk) kullanılmamalı.
+        // Header and quoted text are aligned: every line is a block quote, without extra spacing
+        // characters (em space / no-break space) for indentation.
         for line in &lines {
             assert!(
                 line.starts_with('>'),
-                "her satır blok alıntı olmalı: {line}"
+                "every line must be a block quote: {line}"
             );
             assert!(
                 !line.contains('\u{2003}') && !line.contains('\u{00A0}'),
-                "girinti için boşluk karakteri kullanılmamalı: {line}"
+                "no spacing characters for indentation: {line}"
             );
             assert!(
                 !line.starts_with("-# "),
-                "başlık alt metin olarak yazılmamalı: {line}"
+                "the header must not be subtext: {line}"
             );
         }
 
-        // Alıntı yoksa gereksiz ayraç eklenmez.
+        // Without a quote no divider is added.
         let plain = build_payload(&card(
             &sample_post(),
             &options,
@@ -3278,12 +3303,12 @@ mod tests {
                 .filter(|component| component["type"] == SEPARATOR)
                 .count(),
             0,
-            "alıntı yokken ayraç eklenmez"
+            "no divider without a quote"
         );
     }
 
-    /// Kullanıcının gönderdiği ekran görüntüsündeki (X alıntı düzeni) çıktının **birebir**
-    /// aynısı: başlık bloğun ilk satırı, ardından alıntı metni satır satır (boş satır yok).
+    /// **Exactly** the output of a user's screenshot (X quote layout): the header is the first line
+    /// of the block, followed by the quote text line by line, without blank lines.
     #[test]
     fn quote_block_matches_the_reference_x_layout() {
         let mut post = sample_post();
@@ -3303,7 +3328,7 @@ mod tests {
         let quote_text = texts(&payload)
             .into_iter()
             .find(|text| text.starts_with("> **"))
-            .expect("alıntı bileşeni");
+            .expect("quote component");
 
         assert_eq!(
             quote_text,
@@ -3320,15 +3345,15 @@ mod tests {
         let mut inner = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/enic/status/3",
-            Author::new("En İç", "enic"),
+            Author::new("Innermost", "innermost"),
         );
-        inner.text = "en içteki metin".to_string();
+        inner.text = "innermost text".to_string();
         let mut middle = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/orta/status/2",
             Author::new("Orta", "orta"),
         );
-        middle.text = "ortadaki metin".to_string();
+        middle.text = "middle text".to_string();
         middle.quote = Some(Box::new(inner));
         post.quote = Some(Box::new(middle));
 
@@ -3337,14 +3362,14 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let body = texts(&payload).join("\n");
 
-        assert!(body.contains("ortadaki metin"), "alıntı metni: {body}");
+        assert!(body.contains("middle text"), "quote text: {body}");
         assert!(
-            body.contains("en içteki metin"),
-            "medyasız zincirde alıntının alıntısı da gösterilir: {body}"
+            body.contains("innermost text"),
+            "a chain without media also shows the nested quote: {body}"
         );
         assert!(
             body.contains("https://x.com/enic/status/3"),
-            "iç içe alıntının linki kartta olmalı: {body}"
+            "the nested quote's link must be on the card: {body}"
         );
     }
 
@@ -3354,9 +3379,9 @@ mod tests {
         let mut inner = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/enic/status/3",
-            Author::new("En İç", "enic"),
+            Author::new("Innermost", "innermost"),
         );
-        inner.text = "en içteki metin".to_string();
+        inner.text = "innermost text".to_string();
         inner.media = vec![image("https://cdn/bottom.jpg")];
 
         let mut middle = BuiltinPost::new(
@@ -3364,7 +3389,7 @@ mod tests {
             "https://x.com/orta/status/2",
             Author::new("Orta", "orta"),
         );
-        middle.text = "ortadaki metin".to_string();
+        middle.text = "middle text".to_string();
         middle.quote = Some(Box::new(inner));
         post.quote = Some(Box::new(middle));
 
@@ -3377,22 +3402,22 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         let comps = components(&payload);
 
-        // 3. seviyedeki alıntı bir Section (type 9) olarak oluşturulmalı ve Thumbnail (type 11) accessory taşımalı:
+        // The third-level quote must be a Section (type 9) with a Thumbnail (type 11) accessory.
         let sec = comps
             .iter()
             .find(|c| c["type"] == SECTION)
-            .expect("en alttaki alıntı section olmalı");
+            .expect("the innermost quote must be a section");
         assert_eq!(sec["accessory"]["type"], THUMBNAIL);
         assert_eq!(sec["accessory"]["media"]["url"], "https://cdn/bottom.jpg");
 
-        // Alıntı metni Section'ın components dizisinde bulunmalı:
+        // The quote text must be in the Section's components.
         let text_inside = sec["components"][0]["content"].as_str().unwrap();
-        assert!(text_inside.contains("en içteki metin"));
+        assert!(text_inside.contains("innermost text"));
 
-        // Görsel thumbnail'a alındığı için ayrıca büyük media_gallery eklenmemeli:
+        // The image moved to the thumbnail, so there must be no large media gallery as well.
         assert!(
             !comps.iter().any(|c| c["type"] == MEDIA_GALLERY),
-            "tek görsel thumbnail'a taşındığından ayrı media gallery olmamalı"
+            "no media gallery when the single image became a thumbnail"
         );
     }
 
@@ -3403,15 +3428,15 @@ mod tests {
         let mut inner = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/enic/status/3",
-            Author::new("En İç", "enic"),
+            Author::new("Innermost", "innermost"),
         );
-        inner.text = "en içteki metin".to_string();
+        inner.text = "innermost text".to_string();
         let mut middle = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/orta/status/2",
             Author::new("Orta", "orta"),
         );
-        middle.text = "ortadaki metin".to_string();
+        middle.text = "middle text".to_string();
         middle.quote = Some(Box::new(inner));
         post.quote = Some(Box::new(middle));
 
@@ -3420,10 +3445,10 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let body = texts(&payload).join("\n");
 
-        assert!(body.contains("ortadaki metin"));
+        assert!(body.contains("middle text"));
         assert!(
-            !body.contains("en içteki metin"),
-            "gönderide medya varsa kart medyaya odaklanır, zincir iki seviyede kalır: {body}"
+            !body.contains("innermost text"),
+            "with media on the post the card focuses on it and the chain stays at two levels: {body}"
         );
     }
 
@@ -3432,14 +3457,14 @@ mod tests {
         let mut post = sample_post();
         let mut quote = BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/diger/status/2",
-            Author::new("Diğer", "diger"),
+            "https://x.com/another/status/2",
+            Author::new("Other", "another"),
         );
-        quote.text = "alıntı".to_string();
+        quote.text = "quote".to_string();
         quote.media = vec![video("https://cdn/q.mp4", "https://cdn/q.jpg")];
         post.quote = Some(Box::new(quote));
 
-        // İndirilemeyen (alıntıdan gelen) video kartın içinde tek öğe olarak gösterilir.
+        // A video that could not be downloaded (from the quote) is a single item inside the card.
         let resolved = ResolvedMedia {
             video_link: Some("https://cdn/q.mp4".to_string()),
             ..ResolvedMedia::default()
@@ -3451,12 +3476,12 @@ mod tests {
         assert_eq!(
             gallery_urls(&payload),
             vec!["https://cdn/q.mp4"],
-            "alıntının videosu kartın içinde (kapağıyla birlikte değil, tek başına) gösterilmeli"
+            "the quote's video must be in the card, alone, without its cover"
         );
         let meta = texts(&payload).pop().unwrap();
         assert!(
             !meta.contains("Videoyu aç"),
-            "alıntı videosu kartın içinde oynadığı için ayrı bağlantı eklenmez: {meta}"
+            "the quote's video plays in the card, so no separate link: {meta}"
         );
     }
 
@@ -3484,12 +3509,12 @@ mod tests {
             vec![
                 "https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2FHTm_K6jaEAAMaNm.mp4"
             ],
-            "GIF, vxTwitter üzerinden AVIF formatında galeride gösterilir"
+            "the GIF is shown in the gallery as AVIF through vxTwitter"
         );
         let meta = texts(&payload).pop().unwrap();
         assert!(
             !meta.contains("Videoyu aç"),
-            "GIF için videoyu aç butonu çıkmamalı: {meta}"
+            "no open-video button for a GIF: {meta}"
         );
     }
 
@@ -3506,17 +3531,17 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
 
-        assert_eq!(components(&payload)[1]["content"], "||merhaba dünya||");
+        assert_eq!(components(&payload)[1]["content"], "||hello world||");
         let gallery = components(&payload)
             .iter()
             .find(|component| component["type"] == MEDIA_GALLERY)
-            .expect("galeri");
+            .expect("gallery");
         assert_eq!(gallery["items"][0]["spoiler"], true);
 
         let meta = texts(&payload).pop().unwrap();
         assert!(
-            meta.contains("[Link](https://x.com/kullanici/status/1)") && !meta.contains("||"),
-            "link açıkta kalmalı: {meta}"
+            meta.contains("[Link](https://x.com/user/status/1)") && !meta.contains("||"),
+            "the link must stay visible: {meta}"
         );
     }
 
@@ -3534,20 +3559,20 @@ mod tests {
         card.spoiler = true;
         let payload = build_payload(&card);
 
-        assert_eq!(components(&payload)[1]["content"], "||merhaba dünya||");
+        assert_eq!(components(&payload)[1]["content"], "||hello world||");
         let gallery = components(&payload)
             .iter()
             .find(|component| component["type"] == MEDIA_GALLERY)
-            .expect("galeri");
+            .expect("gallery");
         assert_eq!(
             gallery["items"][0]["spoiler"], true,
-            "galeri öğesi de gizlenmeli"
+            "the gallery item must be hidden too"
         );
 
         let meta = texts(&payload).pop().unwrap();
         assert!(
-            meta.contains("[Link](https://x.com/kullanici/status/1)") && !meta.contains("||"),
-            "link açıkta kalmalı: {meta}"
+            meta.contains("[Link](https://x.com/user/status/1)") && !meta.contains("||"),
+            "the link must stay visible: {meta}"
         );
     }
 
@@ -3565,21 +3590,22 @@ mod tests {
         assert_eq!(
             top_level(&payload),
             vec!["selam".to_string()],
-            "üstte yalnızca kullanıcı notu durur, etiket üstte gösterilmez"
+            "only the user note is on top, the mention is not"
         );
         let meta = texts(&payload).pop().unwrap();
         assert!(
             meta.trim_end().ends_with("Gönderen: <@42>"),
-            "gönderen etiketi kartın sağ altında (meta satırı sonunda) durmalı: {meta}"
+            "the sender must be at the end of the last line: {meta}"
         );
-        // Platform emojisi ve tarih de aynı satırdadır.
+        // The platform emoji and the date are on the same line.
         assert!(
             meta.contains("<:twitterx:1476614201207292035>"),
             "platform: {meta}"
         );
         assert!(meta.contains("<t:1714998896:R>"), "tarih: {meta}");
 
-        // Taklit (webhook) açıkken mesaj kullanıcının adıyla gider: etiket eklenmez.
+        // With impersonation (webhook) on, the message carries the user's name: no mention is
+        // added.
         let identity = Impersonation {
             username: "Eray".to_string(),
             avatar_url: None,
@@ -3589,11 +3615,11 @@ mod tests {
         let payload = build_payload(&webhook_card);
         assert!(
             top_level(&payload).is_empty(),
-            "taklitte not/etiket olmamalı"
+            "no note/mention when impersonating"
         );
         assert!(
             !texts(&payload).pop().unwrap().contains("Gönderen:"),
-            "taklitte gönderen etiketi eklenmez"
+            "no sender mention when impersonating"
         );
     }
 
@@ -3639,9 +3665,9 @@ mod tests {
         let mut inner = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/enic/status/3",
-            Author::new("En İç", "enic"),
+            Author::new("Innermost", "innermost"),
         );
-        inner.text = "iç".to_string();
+        inner.text = "inner".to_string();
         let mut middle = BuiltinPost::new(
             Platform::Twitter,
             "https://x.com/orta/status/2",
@@ -3650,7 +3676,7 @@ mod tests {
         middle.text = "orta".to_string();
         middle.quote = Some(Box::new(inner));
         post.quote = Some(Box::new(middle));
-        post.community_note = Some("Topluluk Notu İçeriği".to_string());
+        post.community_note = Some("Community note content".to_string());
         post.media = vec![image("https://cdn/1.jpg")];
 
         let options = options();
@@ -3681,7 +3707,7 @@ mod tests {
         assert!(total <= CUMULATIVE_TEXT_LIMIT);
     }
 
-    /// Özgün mesaj silindiği için not kesilmez; kartın metinleri kısalır.
+    /// The original message is deleted, so the note is not cut; the card's texts shrink.
     #[test]
     fn user_note_survives_while_the_card_shrinks() {
         let mut post = sample_post();
@@ -3696,7 +3722,7 @@ mod tests {
             let mut c = card(&post, &options, &resolved, &emojis);
             c.user_comment = Some(&note);
             let payload = build_payload(&c);
-            assert_eq!(top_level(&payload), vec![note], "not kesilmemeli");
+            assert_eq!(top_level(&payload), vec![note], "the note must not be cut");
             let total = sum_text_displays(payload["components"].as_array().unwrap(), &[], |s| {
                 s.chars().count()
             }) + texts(&payload)
@@ -3710,7 +3736,7 @@ mod tests {
     #[test]
     fn text_inside_a_collapsible_counts_toward_the_limit() {
         let mut post = sample_post();
-        let article = format!("{}\n\n{}", "baş ".repeat(150), "devam ".repeat(450));
+        let article = format!("{}\n\n{}", "start ".repeat(150), "devam ".repeat(450));
         post.custom_card = Some(crate::converters::builtin::CustomCard {
             embed: None,
             components: components::expandable(article, 600),
@@ -3738,9 +3764,9 @@ mod tests {
     fn link_preview_is_shown_below_the_text_with_its_image_in_the_gallery() {
         let mut post = sample_post();
         post.link_preview = Some(LinkPreview {
-            url: "https://example.com/haber".to_string(),
-            title: Some("Haber başlığı".to_string()),
-            description: Some("İlk satır\n\nİkinci satır".to_string()),
+            url: "https://example.com/news".to_string(),
+            title: Some("News title".to_string()),
+            description: Some("First line\n\nSecond line".to_string()),
             image: Some("https://cdn.example.com/onizleme.jpg".to_string()),
             site_name: Some("example.com".to_string()),
         });
@@ -3755,22 +3781,22 @@ mod tests {
         let texts = texts(&payload);
         let preview = texts
             .iter()
-            .find(|text| text.starts_with("**[Haber"))
-            .expect("link kartı bloğu kartta durmalı");
+            .find(|text| text.starts_with("**[News"))
+            .expect("the link card block must be on the card");
         assert_eq!(
             preview,
-            "**[Haber başlığı](https://example.com/haber)**\n> İlk satır\n> İkinci satır\n-# example.com",
-            "başlık bağlantılı, açıklama alıntı bloğunda, site adı alt bilgide"
+            "**[News title](https://example.com/news)**\n> First line\n> Second line\n-# example.com",
+            "linked title, description in a quote block, site name below"
         );
         assert!(
             texts.iter().position(|text| text == preview)
-                > texts.iter().position(|text| text == "merhaba dünya"),
-            "link kartı gövde metninin altında durur"
+                > texts.iter().position(|text| text == "hello world"),
+            "the link card sits below the body text"
         );
         assert_eq!(
             gallery_urls(&payload),
             vec!["https://cdn.example.com/onizleme.jpg".to_string()],
-            "önizleme görseli kartın galerisinde gösterilir"
+            "the preview image is shown in the card's gallery"
         );
     }
 
@@ -3778,7 +3804,7 @@ mod tests {
     fn empty_link_preview_adds_nothing_to_the_card() {
         let mut post = sample_post();
         post.link_preview = Some(LinkPreview {
-            url: "https://example.com/haber".to_string(),
+            url: "https://example.com/news".to_string(),
             ..LinkPreview::default()
         });
         let options = options();
@@ -3788,11 +3814,11 @@ mod tests {
 
         assert!(
             !texts(&payload).iter().any(|text| text.contains("🔗")),
-            "gösterilecek veri yoksa link kartı eklenmez"
+            "no link card when there is nothing to show"
         );
     }
 
-    /// Uzun gizli metin kısaltılınca kapanış `||` korunmalı; aksi hâlde metin açığa çıkar.
+    /// Shortening a long hidden text must keep the closing `||`, or the text would be revealed.
     #[test]
     fn truncating_hidden_text_keeps_the_spoiler_closed() {
         let wrapped = spoiler_wrap(&"a".repeat(TEXT_DISPLAY_LIMIT * 2), true);
@@ -3806,10 +3832,10 @@ mod tests {
         assert!(short.chars().count() <= 10);
     }
 
-    /// Gizli metnin içindeki `||` gizlemeyi erken kapatmamalı.
+    /// A `||` inside hidden text must not end the hiding early.
     #[test]
     fn inner_spoiler_bars_cannot_close_the_spoiler_early() {
-        let wrapped = spoiler_wrap("a || gizli", true);
+        let wrapped = spoiler_wrap("a || hidden", true);
         assert_eq!(wrapped.matches("||").count(), 2);
     }
 
@@ -3821,7 +3847,7 @@ mod tests {
             "https://x.com/a/status/2",
             Author::new("a", "A"),
         );
-        quote.text = "alıntı".to_string();
+        quote.text = "quote".to_string();
         post.quote = Some(Box::new(quote));
         let options = options();
         let emojis = emojis();
@@ -3833,20 +3859,20 @@ mod tests {
         assert_eq!(
             spoiled,
             [
-                "||merhaba dünya||",
-                "> ||**[a](https://x.com/a/status/2)**\n> alıntı||"
+                "||hello world||",
+                "> ||**[a](https://x.com/a/status/2)**\n> quote||"
             ],
             "{lines:?}"
         );
 
         let mut parts = vec![
-            json!({"type": TEXT_DISPLAY, "content": "başlık"}),
-            json!({"type": TEXT_DISPLAY, "content": "açıklama"}),
+            json!({"type": TEXT_DISPLAY, "content": "title"}),
+            json!({"type": TEXT_DISPLAY, "content": "description"}),
             json!({"type": TEXT_DISPLAY, "content": "-# alt bilgi"}),
         ];
         apply_spoiler_to_components(&mut parts);
         assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0]["content"], "||başlık\naçıklama||");
+        assert_eq!(parts[0]["content"], "||title\ndescription||");
         assert_eq!(parts[1]["content"], "-# alt bilgi");
     }
 }

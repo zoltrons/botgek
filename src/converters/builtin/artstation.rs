@@ -1,9 +1,9 @@
-//! ArtStation eseri: `/projects/{hash}.json` Cloudflare engeline takıldığı için datacat vekilinden
-//! (yalın mod) okunur. Görseller CDN adresleriyle doğrudan gömülür; indirme yoktur. Her görselin
-//! en büyük herkese açık boyutu (`4k`) kullanılır, ArtStation asıl dosyayı yayınlamaz.
+//! ArtStation artwork: `/projects/{hash}.json` is blocked by Cloudflare, so it is read through the
+//! datacat proxy (plain mode). Images are embedded by their CDN addresses, without downloads, in
+//! the largest public size (`4k`); ArtStation does not publish the original file.
 //!
-//! Vekil JSON'u `Markdown Content:` başlığının altına koyar; ilk `{`'den başlayan **ilk tam JSON
-//! değeri** okunur, ardından gelen metin (dipnot, tarayıcı artığı) yok sayılır.
+//! The proxy puts the JSON below a `Markdown Content:` heading; the **first complete JSON value**
+//! from the first `{` is read and any text after it (footnotes, browser leftovers) ignored.
 
 use serde::Deserialize;
 
@@ -45,7 +45,7 @@ struct User {
 #[derive(Debug, Deserialize)]
 #[expect(
     clippy::struct_field_names,
-    reason = "alan adları dış API JSON anahtarlarının aynası"
+    reason = "the field names mirror the external API's JSON keys"
 )]
 struct Asset {
     asset_type: String,
@@ -62,7 +62,7 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
         .rsplit('/')
         .next()
         .filter(|hash| !hash.is_empty())
-        .ok_or("ArtStation eser kimliği yok")?;
+        .ok_or("no ArtStation artwork id")?;
     let url = format!(
         "{}https://www.artstation.com/projects/{hash}.json",
         super::DATACAT
@@ -74,17 +74,17 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
 }
 
 fn project_post(body: &str) -> Result<BuiltinPost, String> {
-    let start = body.find('{').ok_or("ArtStation yanıtında JSON yok")?;
+    let start = body.find('{').ok_or("no JSON in the ArtStation response")?;
     let project: Project = serde_json::Deserializer::from_str(&body[start..])
         .into_iter()
         .next()
-        .ok_or("ArtStation yanıtında JSON yok")?
-        .map_err(|e| format!("ArtStation JSON çözümlenemedi: {e}"))?;
+        .ok_or("no JSON in the ArtStation response")?
+        .map_err(|e| format!("ArtStation JSON could not be parsed: {e}"))?;
     if !project
         .permalink
         .starts_with("https://www.artstation.com/artwork/")
     {
-        return Err("ArtStation eseri değil".into());
+        return Err("not an ArtStation artwork".into());
     }
 
     let user = &project.user;
@@ -142,7 +142,7 @@ fn project_post(body: &str) -> Result<BuiltinPost, String> {
         0 | 1 => "Artwork".to_string(),
         count => format!("Artwork · {count} görsel"),
     });
-    // 10 görselden fazlası pager.rs ile ◀ ▶ sayfalarında gösterilir.
+    // More than 10 images are shown on ◀ ▶ pages by pager.rs.
     post.media = images;
     Ok(post)
 }
@@ -151,7 +151,7 @@ fn project_post(body: &str) -> Result<BuiltinPost, String> {
 mod tests {
     use super::*;
 
-    /// Gerçek bir eserin datacat çıktısından kısaltılmış örnek.
+    /// Sample shortened from datacat's output for a real artwork.
     const BODY: &str = r#"URL Source: https://www.artstation.com/projects/41aq9k.json
 Content-Type: text/html
 
@@ -192,7 +192,7 @@ Markdown Content:
 
     #[test]
     fn ignores_text_after_the_json() {
-        let body = format!("{BODY}\n\n[Kaynak](https://x.y) {{not json}}");
+        let body = format!("{BODY}\n\n[Source](https://x.y) {{not json}}");
         assert_eq!(project_post(&body).unwrap().media.len(), 2);
     }
 

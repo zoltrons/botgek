@@ -60,7 +60,7 @@ fn arb_supported_url() -> impl Strategy<Value = (Platform, String)> {
             .prop_map(|slug| (Platform::Twitch, format!("https://clips.twitch.tv/{slug}"))),
         "[A-Z0-9]{26}".prop_map(|id| (
             Platform::Kick,
-            format!("https://kick.com/kanal/clips/clip_{id}")
+            format!("https://kick.com/channel/clips/clip_{id}")
         )),
         "[A-Za-z0-9]{10,16}".prop_map(|id| (
             Platform::Xbox,
@@ -157,7 +157,7 @@ proptest! {
             format!("||{url}||"),
             format!("|| {url} ||"),
             format!("||<{url}>||"),
-            format!("||dikkat spoiler {url}||"),
+            format!("||careful spoiler {url}||"),
         ] {
             let parsed = parse_message(&wrapped)
                 .unwrap_or_else(|| panic!("spoiler form failed to parse: {wrapped}"));
@@ -171,10 +171,10 @@ proptest! {
         prop_assert!(parsed_code.is_spoiler, "inline code cancelled spoiler: {}", after_code);
 
         // Plain URL placed between two separate spoilers must NOT be treated as a spoiler
-        let between = format!("||ilk|| {url} ||ikinci||");
+        let between = format!("||first|| {url} ||second||");
         let parsed_between = parse_message(&between).unwrap();
         prop_assert!(!parsed_between.is_spoiler, "plain URL between spoilers falsely marked: {}", between);
-        prop_assert_eq!(parsed_between.user_comment.as_deref(), Some("||ilk||  ||ikinci||"));
+        prop_assert_eq!(parsed_between.user_comment.as_deref(), Some("||first||  ||second||"));
     }
 
     #[test]

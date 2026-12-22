@@ -1,11 +1,11 @@
-//! `/letterboxd takip|bırak|liste`: kanalın takip ettiği Letterboxd hesaplarını yönetir.
-//! `/kimizledi film`: sunucuda takip edilen hesaplardan filmi kimlerin izlediğini ve puanlarını
-//! o anda hesap hesap sorar (önbellek yok). Herkes kullanabilir.
-//! Yeni günlük kayıtlarını kanala gönderen yoklama [`crate::letterboxd_feed`] içindedir.
+//! `/letterboxd takip|bırak|liste`: manages the Letterboxd accounts a channel follows. `/kimizledi
+//! film`: asks, account by account and without a cache, who among the server's followed accounts
+//! watched a film and how they rated it; anyone can use it. The polling that posts new diary
+//! entries is in [`crate::letterboxd_feed`].
 //!
-//! Komut yalnızca sunucu kanalında, botun üye olduğu sunucuda çalışır (kartı bot gönderir).
-//! Varsayılan olarak Sunucuyu Yönet yetkisi ister; sunucu yöneticisi Discord'un entegrasyon
-//! ayarından bunu değiştirebilir.
+//! The commands work only in server channels where the bot is a member (it sends the card itself).
+//! By default `/letterboxd` needs Manage Server; server admins can change that in Discord's
+//! integration settings.
 
 use serde_json::json;
 use serenity::all::{
@@ -23,16 +23,16 @@ use crate::store::{self, FollowOutcome};
 pub const LETTERBOXD_COMMAND: &str = "letterboxd";
 pub const WHO_WATCHED_COMMAND: &str = "kimizledi";
 const FILM_OPTION: &str = "film";
-/// Bot genelinde aynı anda tek sorgu: herkese açık komut Letterboxd'a istek patlaması
-/// yaratıp ortak IP'yi (önizleme ve takip akışı dâhil) engelletmesin.
+/// One query at a time for the whole bot: this public command must not flood Letterboxd and get the
+/// shared IP blocked (including previews and the follow feed).
 static WHO_WATCHED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const FOLLOW: &str = "takip";
 const UNFOLLOW: &str = "bırak";
 const LIST: &str = "liste";
 const USER_OPTION: &str = "kullanıcı";
-/// Tek komutta virgülle verilebilecek en fazla hesap: takip her hesabın akışını çeker.
+/// Maximum accounts per command, separated by commas: following fetches each account's feed.
 const MAX_USERS_PER_COMMAND: usize = 10;
-/// Sunucu başına takip sınırı: yoklama turunun uzunluğunu sınırlar.
+/// Follow limit per server: bounds the length of a polling round.
 const MAX_FOLLOWS_PER_GUILD: i64 = 50;
 
 pub fn definitions() -> Vec<CreateCommand> {
@@ -119,9 +119,9 @@ pub async fn handle(ctx: &Context, command: &CommandInteraction, http_client: &r
             .and_then(|option| option.value.as_str()),
         _ => None,
     };
-    // Takip, hesabı doğrulamak için akışı çeker: üç saniyelik pencere aşılabilir.
+    // Following fetches the feed to verify the account, which can exceed the three-second window.
     if let Err(err) = command.defer_ephemeral(&ctx.http).await {
-        warn!(interaction = %command.id, "Etkileşim ertelenemedi: {err:?}");
+        warn!(interaction = %command.id, "Interaction could not be deferred: {err:?}");
         return;
     }
     let channel_id = command.channel_id;
@@ -158,7 +158,7 @@ pub async fn handle(ctx: &Context, command: &CommandInteraction, http_client: &r
         .edit_response(&ctx.http, EditInteractionResponse::new().content(content))
         .await
     {
-        error!(interaction = %command.id, "Etkileşim yanıtı güncellenemedi: {err:?}");
+        error!(interaction = %command.id, "Interaction response could not be updated: {err:?}");
     }
 }
 
@@ -178,9 +178,9 @@ async fn who_watched(
     else {
         return;
     };
-    // Hesap başına bir istek gider: üç saniyelik pencere aşılır.
+    // One request per account: exceeds the three-second window.
     if let Err(err) = command.defer(&ctx.http).await {
-        warn!(interaction = %command.id, "Etkileşim ertelenemedi: {err:?}");
+        warn!(interaction = %command.id, "Interaction could not be deferred: {err:?}");
         return;
     }
     let users = store::blocking(move || store::letterboxd_guild_users(guild_id)).await;
@@ -201,15 +201,15 @@ async fn who_watched(
                     match letterboxd::viewing(http_client, user, &film.slug).await {
                         Ok(Some(viewing)) => watched.push((user.clone(), viewing)),
                         Ok(None) => {}
-                        // Hız sınırında kalanlar istenmez; okunamadı sayılır.
+                        // When rate limited the rest are not requested; they count as unreadable.
                         Err(DiaryError::Throttled) => {
-                            warn!("Letterboxd hız sınırı: /kimizledi yarıda kesildi");
+                            warn!("Letterboxd rate limit: /kimizledi was cut short");
                             failed += users.len() - index;
                             break;
                         }
                         Err(err) => {
                             debug!(
-                                "Letterboxd kaydı okunamadı ({user}, {}): {err:?}",
+                                "Letterboxd entry could not be read ({user}, {}): {err:?}",
                                 film.slug
                             );
                             failed += 1;
@@ -223,18 +223,18 @@ async fn who_watched(
                 query.replace('`', "")
             )),
             Err(err) => {
-                debug!("Letterboxd filmi aranamadı ({query}): {err}");
+                debug!("Letterboxd film search failed ({query}): {err}");
                 notice("Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene.".to_string())
             }
         }
     };
-    // Ertelenen yanıt V2 kartla düzenlenebilir (`/dönüştür`'ün özel kanal yolu da böyle yapar).
+    // A deferred response can be edited into a V2 card (as `/dönüştür` does in private channels).
     if let Err(err) = ctx
         .http
         .edit_original_interaction_response(&command.token, &body, Vec::new())
         .await
     {
-        error!(interaction = %command.id, "Etkileşim yanıtı güncellenemedi: {err:?}");
+        error!(interaction = %command.id, "Interaction response could not be updated: {err:?}");
     }
 }
 
@@ -246,7 +246,7 @@ async fn follow(
 ) -> String {
     match letterboxd::diary(http_client, &user).await {
         Ok(entries) => {
-            // Var olan kayıtlar gönderilmez; yalnızca bundan sonrakiler gelir.
+            // Existing entries are not sent, only those from now on.
             let last = entries.iter().map(|entry| entry.id).max().unwrap_or(0);
             let name = user.clone();
             let outcome = store::blocking(move || {
@@ -268,7 +268,7 @@ async fn follow(
         }
         Err(DiaryError::NotFound) => format!("`{user}` adlı bir Letterboxd hesabı bulunamadı."),
         Err(err) => {
-            debug!("Letterboxd akışı doğrulanamadı ({user}): {err:?}");
+            debug!("Letterboxd feed could not be verified ({user}): {err:?}");
             format!(
                 "`{user}` doğrulanamadı: Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene."
             )
@@ -285,9 +285,8 @@ async fn unfollow(channel_id: ChannelId, user: String) -> String {
     }
 }
 
-/// Virgülle ayrılmış girdi → sırası korunmuş, tekrarsız kullanıcı adları; geçersiz parça
-/// `Err` olarak (kırpılmış hâliyle) döner. Boş parçalar atlanır.
-/// Sunucudaki takipleri kanala göre gruplar; Discord'un 2000 karakter sınırını aşmaz.
+/// Comma-separated input → usernames in order, without duplicates; an invalid part is returned as
+/// `Err` (trimmed). Empty parts are skipped.
 fn guild_list(follows: &[store::LetterboxdFollow]) -> String {
     if follows.is_empty() {
         return "Bu sunucuda henüz takip edilen Letterboxd hesabı yok.".to_string();
@@ -328,7 +327,7 @@ fn usernames(raw: &str) -> Vec<Result<String, String>> {
     out
 }
 
-/// Kullanıcı adı ya da profil bağlantısı → küçük harfli Letterboxd kullanıcı adı.
+/// Username or profile link → lowercase Letterboxd username.
 fn username(raw: &str) -> Option<String> {
     let raw = raw.trim().trim_start_matches('@');
     let url = if raw.starts_with("http://") || raw.starts_with("https://") {
@@ -395,14 +394,16 @@ mod tests {
 
     #[test]
     fn command_is_guild_only_with_three_subcommands() {
-        let json = serde_json::to_value(&definitions()[0]).expect("komut JSON'a çevrilmeli");
+        let json =
+            serde_json::to_value(&definitions()[0]).expect("the command must serialize to JSON");
         assert_eq!(json["contexts"], serde_json::json!([0]));
         assert_eq!(json["integration_types"], serde_json::json!([0]));
         assert_eq!(json["options"].as_array().map(Vec::len), Some(3));
         assert_eq!(json["options"][0]["options"][0]["name"], USER_OPTION);
 
-        // Sorgu komutu herkese açıktır: yönetim yetkisi istemez.
-        let who = serde_json::to_value(&definitions()[1]).expect("komut JSON'a çevrilmeli");
+        // The query command is public: it needs no admin permission.
+        let who =
+            serde_json::to_value(&definitions()[1]).expect("the command must serialize to JSON");
         assert_eq!(who["name"], WHO_WATCHED_COMMAND);
         assert!(who["default_member_permissions"].is_null());
         assert_eq!(who["contexts"], serde_json::json!([0]));

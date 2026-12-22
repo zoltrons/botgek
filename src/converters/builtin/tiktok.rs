@@ -1,11 +1,12 @@
-//! TikTok gönderisi: önce gönderi sayfasının sunucu tarafında gömdüğü
-//! `__UNIVERSAL_DATA_FOR_REHYDRATION__` verisi okunur (yazar, açıklama, sayılar, tarih ve
-//! oynatılabilir MP4 seçenekleri). Sayfa okunamazsa hata dönülür ve özgün mesaj kalır; TikTok'un
-//! oEmbed ucu artık yalnızca oynatıcı gömmesi verdiği için yedek değildir (2026-12).
+//! TikTok post: read from the `__UNIVERSAL_DATA_FOR_REHYDRATION__` data that the server embeds in
+//! the post page (author, description, counts, date and playable MP4 options). If the page is
+//! unreadable an error is returned and the original message stays; TikTok's oEmbed endpoint only
+//! returns a player embed now and is no fallback (2026-12).
 //!
-//! Video CDN'i sayfadaki adresleri yalnızca o isteğin `tt_chain_token` çereziyle verir; Discord
-//! bu çerezi gönderemez. Bu yüzden kartta fxTikTok'un ([`FXTIKTOK_VIDEO`]) çerezsiz imzalı CDN
-//! adresine yönlendiren video adresi uzaktan oynatılır: bot videoyu indirip yüklemez.
+//! The video CDN serves the addresses on the page only with that request's `tt_chain_token` cookie,
+//! which Discord cannot send. The card therefore plays the video remotely from fxTikTok
+//! ([`FXTIKTOK_VIDEO`]), which redirects to a signed CDN address without a cookie: the bot does not
+//! download or upload the video.
 
 use serde::Deserialize;
 
@@ -13,22 +14,22 @@ use super::{Author, BuiltinPost, Media, MediaKind, REQUEST_TIMEOUT, Stats, USER_
 use crate::converters::parser::{ParsedPost, Platform};
 
 const TIKTOK: &str = "https://www.tiktok.com";
-/// fxTikTok (github.com/okdargy/fxtiktok): `<kimlik>` için oynatılabilir MP4'e 302 verir.
+/// fxTikTok (github.com/okdargy/fxtiktok): returns a 302 to a playable MP4 for `<id>`.
 const FXTIKTOK_VIDEO: &str = "https://tnktok.com/generate/video/";
 
-/// TikTok gönderisini çeker ve kart verisine dönüştürür.
+/// Fetches a TikTok post and turns it into card data.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
-    // Bağlantıda sayısal kimlik varsa fxTikTok yönlendirmesini arka planda ısıt: Discord'un
-    // WebhookExecute sırasında soğuk tnktok.com yanıtını saniyelerce beklemesini önler.
+    // If the link has a numeric id, warm the fxTikTok redirect in the background, so Discord does
+    // not wait seconds for a cold tnktok.com response during WebhookExecute.
     if let Some(id) = video_id_from_url(&parsed.original_url) {
         warm_fxtiktok(client, &id);
     }
-    // Doğrudan `/photo/` bağlantısı boş sayfa döndürür: ilk istek `/video/` sayfasına atılır.
+    // A direct `/photo/` link returns an empty page: the first request goes to the `/video/` page.
     let url = photo_as_video(&parsed.original_url);
     fetch_page(client, url.as_deref().unwrap_or(&parsed.original_url)).await
 }
 
-/// `…/video/<kimlik>` ya da `…/photo/<kimlik>` yolundan sayısal gönderi kimliğini çıkarır.
+/// Extracts the numeric post id from a `…/video/<id>` or `…/photo/<id>` path.
 fn video_id_from_url(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw).ok()?;
     let mut segments = url.path_segments()?;
@@ -43,7 +44,7 @@ fn video_id_from_url(raw: &str) -> Option<String> {
     None
 }
 
-/// fxTikTok video yönlendirmesini kritik yolu bekletmeden ısıtır.
+/// Warms the fxTikTok video redirect without holding up the critical path.
 fn warm_fxtiktok(client: &reqwest::Client, id: &str) {
     let client = client.clone();
     let url = format!("{FXTIKTOK_VIDEO}{id}");
@@ -57,13 +58,13 @@ fn warm_fxtiktok(client: &reqwest::Client, id: &str) {
     });
 }
 
-/// Gönderi sayfası botun kendi User-Agent'ıyla istenir: tarayıcı kimliğiyle TikTok WAF sınama
-/// sayfası döndürür. Kısa bağlantılar (`vm.tiktok.com`, `/t/`) yönlendirmeyle gönderiye varır.
+/// The post page is requested with the bot's own User-Agent: with a browser identity TikTok's WAF
+/// returns a challenge page. Short links (`vm.tiktok.com`, `/t/`) reach the post through redirects.
 async fn fetch_page(client: &reqwest::Client, url: &str) -> Result<BuiltinPost, String> {
     let (final_url, html) = fetch_html(client, url).await?;
     let item = match item_from_html(&html) {
         Ok(item) => item,
-        // `/photo/` sayfası gönderi verisini taşımaz; aynı gönderinin `/video/` sayfası taşır.
+        // The `/photo/` page has no post data; the `/video/` page of the same post does.
         Err(reason) => {
             let video_url = photo_as_video(&final_url).ok_or(reason)?;
             item_from_html(&fetch_html(client, &video_url).await?.1)?
@@ -72,7 +73,7 @@ async fn fetch_page(client: &reqwest::Client, url: &str) -> Result<BuiltinPost, 
     item_post(&item)
 }
 
-/// `…/@kullanıcı/photo/<kimlik>` → `…/@kullanıcı/video/<kimlik>` (sorgu atılır).
+/// `…/@user/photo/<id>` → `…/@user/video/<id>` (the query is dropped).
 fn photo_as_video(url: &str) -> Option<String> {
     let mut url = url::Url::parse(url).ok()?;
     let path = url.path().replacen("/photo/", "/video/", 1);
@@ -84,7 +85,7 @@ fn photo_as_video(url: &str) -> Option<String> {
     Some(url.into())
 }
 
-/// Sayfayı alır; yönlendirmelerden sonraki son adresi ve HTML'i döndürür.
+/// Fetches the page; returns the final address after redirects and the HTML.
 async fn fetch_html(client: &reqwest::Client, url: &str) -> Result<(String, String), String> {
     let response = client
         .get(url)
@@ -92,12 +93,12 @@ async fn fetch_html(client: &reqwest::Client, url: &str) -> Result<(String, Stri
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("TikTok isteği başarısız: {e}"))?;
+        .map_err(|e| format!("TikTok request failed: {e}"))?;
     if !response.status().is_success() {
-        return Err(format!("TikTok {} döndü", response.status()));
+        return Err(format!("TikTok returned {}", response.status()));
     }
     if super::https_url_on(response.url().as_str(), &["tiktok.com"]).is_none() {
-        return Err("TikTok yönlendirmesi platform dışına çıktı".into());
+        return Err("TikTok redirect left the platform".into());
     }
     let final_url = response.url().to_string();
     let html = super::read_limited_text(response, url).await?;
@@ -116,7 +117,7 @@ fn image(url: String) -> Media {
     }
 }
 
-// ----- Sayfa verisi (`webapp.video-detail`) -----
+// Page data (`webapp.video-detail`)
 
 #[derive(Debug, Deserialize)]
 struct Rehydration {
@@ -167,7 +168,7 @@ struct ItemMusic {
 }
 
 impl ItemMusic {
-    /// Alt bilgi etiketi: `🎵 Ses adı · Sanatçı` (markdown kaçışlı, kısa).
+    /// Footer label: `🎵 Sound name · Artist` (markdown-escaped, short).
     fn label(&self) -> Option<String> {
         let clean = |value: &Option<String>| {
             value
@@ -218,7 +219,7 @@ struct ImagePost {
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::struct_field_names,
-    reason = "alan adları dış API JSON anahtarlarının aynası"
+    reason = "the field names mirror the external API's JSON keys"
 )]
 struct PostImage {
     #[serde(rename = "imageURL")]
@@ -230,29 +231,29 @@ struct PostImage {
 fn item_from_html(html: &str) -> Result<Item, String> {
     const START: &str =
         r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">"#;
-    let start = html.find(START).ok_or("TikTok sayfa verisi yok")? + START.len();
+    let start = html.find(START).ok_or("no TikTok page data")? + START.len();
     let end = html[start..]
         .find("</script>")
-        .ok_or("TikTok sayfa verisi kapanmıyor")?;
+        .ok_or("TikTok page data is not closed")?;
     let data: Rehydration = serde_json::from_str(&html[start..start + end])
-        .map_err(|e| format!("TikTok sayfa verisi çözülemedi: {e}"))?;
-    let detail = data.scope.detail.ok_or("TikTok gönderi ayrıntısı yok")?;
+        .map_err(|e| format!("TikTok page data could not be parsed: {e}"))?;
+    let detail = data.scope.detail.ok_or("no TikTok post detail")?;
     if detail.status_code != 0 {
         return Err(format!(
-            "TikTok gönderisi açılamadı (durum {})",
+            "TikTok post could not be opened (status {})",
             detail.status_code
         ));
     }
     detail
         .item_info
         .map(|info| info.item_struct)
-        .ok_or_else(|| "TikTok gönderisi bulunamadı".into())
+        .ok_or_else(|| "TikTok post not found".into())
 }
 
 fn item_post(item: &Item) -> Result<BuiltinPost, String> {
     let handle = item.author.unique_id.trim();
     if handle.is_empty() || item.id.is_empty() || !item.id.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("TikTok gönderisinde yazar/kimlik yok".into());
+        return Err("the TikTok post has no author/id".into());
     }
     let name = item.author.nickname.trim();
     let mut author = Author::new(if name.is_empty() { handle } else { name }, handle);
@@ -275,7 +276,7 @@ fn item_post(item: &Item) -> Result<BuiltinPost, String> {
     post.text = super::preview::escape_preview_markdown(&item.desc);
     post.created_at = item.create_time.as_ref().and_then(Count::as_i64);
 
-    // `statsV2` sayıları dize olarak taşır ve 32 bit sınırına takılmaz; yoksa `stats`.
+    // `statsV2` has the counts as strings and is not bound to 32 bits; otherwise `stats`.
     let count = |pick: fn(&TikTokStats) -> Option<&Count>| {
         [item.stats_v2.as_ref(), item.stats.as_ref()]
             .into_iter()
@@ -289,7 +290,7 @@ fn item_post(item: &Item) -> Result<BuiltinPost, String> {
         quotes: 0,
         views: count(|s| s.play_count.as_ref()),
     };
-    // Videonun video olduğu kartta zaten görünür; etiket yerine kullanılan ses yazılır.
+    // The card already shows that a video is a video; the label names the sound instead.
     let music = item.music.as_ref().and_then(ItemMusic::label);
     post.extra_label = match (is_photo, music) {
         (true, Some(music)) => Some(format!("Fotoğraf • {music}")),
@@ -328,7 +329,7 @@ fn item_post(item: &Item) -> Result<BuiltinPost, String> {
         }
     }
     if post.text.is_empty() && post.media.is_empty() {
-        return Err("TikTok gönderisi boş".into());
+        return Err("the TikTok post is empty".into());
     }
     Ok(post)
 }
@@ -357,7 +358,7 @@ impl Count {
 #[serde(default)]
 #[expect(
     clippy::struct_field_names,
-    reason = "alan adları dış API JSON anahtarlarının aynası"
+    reason = "the field names mirror the external API's JSON keys"
 )]
 struct TikTokStats {
     #[serde(alias = "diggCount")]
@@ -415,8 +416,8 @@ mod tests {
             Some("🎵 original sound - scout2015")
         );
         assert_eq!(
-            music("*yıldız*", "").label().as_deref(),
-            Some("🎵 \\*yıldız\\*")
+            music("*star*", "").label().as_deref(),
+            Some("🎵 \\*star\\*")
         );
         assert_eq!(ItemMusic::default().label(), None);
     }
@@ -425,7 +426,7 @@ mod tests {
     fn only_tiktok_https_addresses_are_accepted() {
         assert!(allowed_tiktok_url("https://v16.tiktokcdn.com/video.mp4"));
         assert!(!allowed_tiktok_url("http://v16.tiktokcdn.com/video.mp4"));
-        // Ayrıştırıcı `\` karakterini yol sayar: gerçek host 169.254.169.254'tür.
+        // The parser treats `\` as a path separator: the real host is 169.254.169.254.
         assert!(!allowed_tiktok_url(
             "https://169.254.169.254\\.tiktokcdn.com/video.mp4"
         ));
@@ -435,7 +436,7 @@ mod tests {
         assert!(!allowed_tiktok_url("https://nottiktok.com/video.mp4"));
     }
 
-    /// Canlı sayfadan kısaltılmış `__UNIVERSAL_DATA_FOR_REHYDRATION__`.
+    /// `__UNIVERSAL_DATA_FOR_REHYDRATION__` shortened from a live page.
     const PAGE: &str = r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"statusCode":0,"itemInfo":{"itemStruct":{
         "id":"6718335390845095173","desc":"Scramble up ur name *now* #foryoupage","createTime":"1564234358",
         "author":{"uniqueId":"scout2015","nickname":"Scout, Suki & Stella","verified":true,"avatarMedium":"https://p16-common-sign.tiktokcdn.com/avt.jpeg"},
@@ -461,7 +462,7 @@ mod tests {
         assert!(post.author.verified);
         assert_eq!(post.text, "Scramble up ur name \\*now\\* #foryoupage");
         assert_eq!(post.created_at, Some(1_564_234_358));
-        assert_eq!(post.stats.likes, 35_201, "statsV2 önceliklidir");
+        assert_eq!(post.stats.likes, 35_201, "statsV2 takes precedence");
         assert_eq!(post.stats.replies, 5_486);
         assert_eq!(post.stats.reposts, 1_517);
         assert_eq!(post.stats.views, Some(159_600));
@@ -511,7 +512,7 @@ mod tests {
         };
         let post = fetch(&reqwest::Client::new(), &parsed)
             .await
-            .expect("gönderi okunmalı");
+            .expect("the post must be read");
         assert!(post.url.contains("/photo/"), "{}", post.url);
         assert!(!post.media.is_empty() && post.media.iter().all(|m| !m.is_video()));
     }
@@ -528,10 +529,10 @@ mod tests {
         };
         let post = fetch(&reqwest::Client::new(), &parsed)
             .await
-            .expect("gönderi okunmalı");
+            .expect("the post must be read");
         println!("{post:#?}");
-        let video = post.media.first().expect("medya olmalı");
-        assert!(video.is_video(), "video bekleniyor");
+        let video = post.media.first().expect("there must be media");
+        assert!(video.is_video(), "expected a video");
         let file = super::super::media::download_video(
             &reqwest::Client::new(),
             &video.url,
@@ -539,7 +540,7 @@ mod tests {
             super::super::media::DISCORD_FILE_LIMIT,
         )
         .await
-        .expect("video fxTikTok üzerinden indirilmeli");
+        .expect("the video must be downloaded through fxTikTok");
         assert!(file.mime.starts_with("video/"), "{}", file.mime);
     }
 }

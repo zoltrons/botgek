@@ -1,14 +1,14 @@
-//! Facebook gönderisi/videosu/reel'i: oturumsuz iki herkese açık sayfadan okunur.
+//! Facebook post/video/reel, read from two public pages without a session.
 //!
-//! - Gönderi sayfasının OpenGraph etiketleri: metin (`og:description`), izlenme/tepki sayıları
-//!   (`og:title`'ın `2.7M views · 66K reactions | ...` öneki), kapak görseli ve sayfa adresi
-//!   (`og:url`, ör. `/Marvel/videos/...`).
-//! - Video gönderilerinde Facebook'un gömme oynatıcısı (`/plugins/video.php`): sayfanın görünen
-//!   adı ve oynatıcının doğrudan MP4 adresi (`hd_src`/`sd_src`). Adres imzalıdır ve süresi
-//!   dolar; video gönderimde dosya olarak eklenir (bkz. `render::resolve_media`).
+//! - OpenGraph tags of the post page: text (`og:description`), view/reaction counts (the `2.7M
+//!   views · 66K reactions | ...` prefix of `og:title`), cover image and page address (`og:url`,
+//!   e.g. `/Marvel/videos/...`).
+//! - For videos, Facebook's embedded player (`/plugins/video.php`): the page's display name and the
+//!   player's direct MP4 address (`hd_src`/`sd_src`). The address is signed and expires; the video
+//!   is attached as a file when sending (see `render::resolve_media`).
 //!
-//! Gönderi sayfası büyüktür (~450 KB) ve yavaş gelebilir: genel önizlemenin 2 saniyelik sınırı
-//! yerine paylaşılan istemcinin süresi kullanılır. Okunamazsa genel önizlemeye düşülür.
+//! The post page is large (~450 KB) and can be slow: the shared client's timeout applies instead of
+//! the generic preview's 2 second limit. If it is unreadable the generic preview is used.
 
 use std::sync::LazyLock;
 
@@ -23,26 +23,26 @@ use crate::converters::parser::{ParsedPost, Platform};
 
 const FACEBOOK: &str = "https://www.facebook.com";
 
-/// Gömme oynatıcıdaki doğrudan MP4 adresi (JSON dizesi; `\/` kaçışlı).
+/// Direct MP4 address in the embedded player (a JSON string with `\/` escapes).
 static VIDEO_SRC: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#""(hd|sd)_src":"((?:[^"\\]|\\.)*)""#).expect("geçerli Facebook video regex")
+    Regex::new(r#""(hd|sd)_src":"((?:[^"\\]|\\.)*)""#).expect("valid Facebook video regex")
 });
-/// Gömme oynatıcının üst bilgisindeki sayfa bağlantısı: `<a title="Marvel" ... href="/watch/Marvel/`.
+/// Page link in the embedded player's header: `<a title="Marvel" ... href="/watch/Marvel/`.
 static OWNER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"<a title="([^"]{1,200})" target="_blank" href="/(?:watch/)?([A-Za-z0-9.]{1,100})/"#,
     )
-    .expect("geçerli Facebook sahip regex")
+    .expect("valid Facebook owner regex")
 });
-/// oEmbed bağlantısının başlığı sayfa adıyla biter: `title="... | Marvel"`.
+/// The title of the oEmbed link ends with the page name: `title="... | Marvel"`.
 static OEMBED_TITLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?s)<link rel="alternate" href="https://graph\.facebook\.com/[^"]*" title="([^"]*)""#,
     )
-    .expect("geçerli Facebook oEmbed regex")
+    .expect("valid Facebook oEmbed regex")
 });
 
-/// Facebook gönderisini çeker ve karta dönüştürür.
+/// Fetches a Facebook post and turns it into a card.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let url = parsed.original_url.as_str();
     let player_url = is_video(url).then(|| {
@@ -61,14 +61,14 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     match result {
         Ok(post) => Ok(post),
         Err(reason) => {
-            debug!("Facebook gönderisi okunamadı, genel önizlemeye düşülüyor: {reason}");
+            debug!("Facebook post unreadable, falling back to the generic preview: {reason}");
             preview::fetch(parsed, Platform::Facebook).await
         }
     }
 }
 
-/// Facebook sayfası. Tarayıcı kimliğiyle sayfa 2 MB'ı aşan tam uygulamayı döndürür; botun
-/// kendi kimliğiyle OpenGraph etiketli hafif sürüm gelir. Sayılar İngilizce istenir.
+/// Facebook page. A browser identity gets the full application of over 2 MB; the bot's own identity
+/// gets a light version with OpenGraph tags. Counts are requested in English.
 async fn get_page(client: &reqwest::Client, url: &str) -> Result<String, String> {
     let response = client
         .get(url)
@@ -77,21 +77,21 @@ async fn get_page(client: &reqwest::Client, url: &str) -> Result<String, String>
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Facebook isteği başarısız: {e}"))?;
+        .map_err(|e| format!("Facebook request failed: {e}"))?;
     if !response.status().is_success() {
-        return Err(format!("Facebook {} döndü", response.status()));
+        return Err(format!("Facebook returned {}", response.status()));
     }
     super::read_limited_text(response, url).await
 }
 
-/// Reel, video ve izleme adresleri gömme oynatıcıyla açılabilir.
+/// Reel, video and watch addresses can be opened with the embedded player.
 fn is_video(url: &str) -> bool {
     let path = url.strip_prefix(FACEBOOK).unwrap_or_default();
     path.starts_with("/reel/") || path.starts_with("/watch") || path.contains("/videos/")
 }
 
-/// `og:title`'ın başındaki sayı öneki: `2.7M views · 66K reactions | Metin` →
-/// (izlenme, tepki, yorum, paylaşım) ve kalan başlık.
+/// Count prefix of `og:title`: `2.7M views · 66K reactions | Text` → (views, reactions, comments,
+/// shares) and the remaining title.
 fn split_title(title: &str) -> (Stats, &str) {
     let mut stats = Stats::default();
     let Some((prefix, rest)) = title.split_once(" | ") else {
@@ -127,8 +127,8 @@ struct Stats {
     shares: Option<u64>,
 }
 
-/// `og:url` yolunun ilk parçası sayfanın kullanıcı adıdır (`/Marvel/videos/...`); sayısal
-/// kimlikler ve genel yollar (`/reel/`, `/watch/`) ad değildir.
+/// The first part of the `og:url` path is the page's username (`/Marvel/videos/...`); numeric ids
+/// and generic paths (`/reel/`, `/watch/`) are not names.
 fn page_slug(og_url: Option<&str>) -> Option<String> {
     let url = url::Url::parse(og_url?).ok()?;
     if !matches!(
@@ -156,7 +156,8 @@ fn page_slug(og_url: Option<&str>) -> Option<String> {
     valid.then(|| slug.to_string())
 }
 
-/// Gömme oynatıcının doğrudan MP4 adresi: önce HD, yoksa SD. Yalnızca Facebook CDN'i kabul edilir.
+/// Direct MP4 address of the embedded player: HD first, otherwise SD. Only Facebook's CDN is
+/// accepted.
 fn player_video(player: &str) -> Option<String> {
     let mut sources: Vec<(bool, String)> = VIDEO_SRC
         .captures_iter(player)
@@ -180,7 +181,7 @@ fn fbcdn(raw: &str) -> bool {
 }
 
 fn owner_name(html: &str, player: Option<&str>, slug: Option<&str>) -> Option<String> {
-    // Oynatıcıdaki bağlantı yalnızca og:url'deki sayfayla eşleşiyorsa kullanılır.
+    // The player's link is used only if it matches the page in og:url.
     let from_player = player.and_then(|player| {
         OWNER
             .captures_iter(player)
@@ -202,7 +203,7 @@ fn post_from_html(url: &str, html: &str, player: Option<&str>) -> Result<Builtin
     let graph: OpenGraph = opengraph::parse_open_graph(html);
     let raw_title = graph.title.as_deref().unwrap_or_default();
     let (stats, title_text) = split_title(raw_title);
-    // Giriş/hata sayfası: başlık yalnızca "Facebook" ya da "Log in" olur ve sayı öneki yoktur.
+    // Login/error page: the title is just "Facebook" or "Log in", without a count prefix.
     let generic_title = matches!(
         title_text.trim().to_ascii_lowercase().as_str(),
         "" | "facebook" | "log in" | "log into facebook" | "content not found"
@@ -218,7 +219,7 @@ fn post_from_html(url: &str, html: &str, player: Option<&str>) -> Result<Builtin
     let image = graph.image.filter(|image| fbcdn(image));
     if text.is_empty() && video.is_none() && (generic_title || image.is_none()) {
         return Err(format!(
-            "Facebook herkese açık gönderi verisi yok (başlık: {:?})",
+            "no public Facebook post data (title: {:?})",
             crate::utils::truncate_chars(raw_title, 80)
         ));
     }
@@ -231,7 +232,7 @@ fn post_from_html(url: &str, html: &str, player: Option<&str>) -> Result<Builtin
     author.profile_url = slug.as_ref().map(|slug| format!("{FACEBOOK}/{slug}"));
 
     let mut post = BuiltinPost::new(Platform::Facebook, url.to_string(), author);
-    // Facebook paragraf aralarına yalnızca boşluk içeren satırlar koyar (`\n \n`).
+    // Facebook puts whitespace-only lines between paragraphs (`\n \n`).
     let text: Vec<&str> = text.lines().map(str::trim_end).collect();
     post.text = preview::escape_preview_markdown(&text.join("\n"));
     post.stats.views = stats.views;
@@ -276,7 +277,7 @@ fn post_from_html(url: &str, html: &str, player: Option<&str>) -> Result<Builtin
 mod tests {
     use super::*;
 
-    /// Canlı reel sayfasından kısaltılmış örnek (çok satırlı başlık ve açıklama).
+    /// Sample shortened from a live reel page (multi-line title and description).
     const PAGE: &str = r#"<link rel="alternate" href="https://graph.facebook.com/v26.0/oembed_video?url=x" title="Stand together. | Marvel" type="application/json+oembed" />
         <meta property="og:type" content="video.other" />
         <meta property="og:title" content="2.7M views &#xb7; 66K reactions | Stand together.
@@ -374,7 +375,7 @@ Avengers: Doomsday arrives in theaters everywhere December 18. Get tickets now: 
         };
         let post = fetch(&reqwest::Client::new(), &parsed)
             .await
-            .expect("reel okunmalı");
+            .expect("the reel must be read");
         println!("{post:#?}");
         assert_eq!(post.author.handle, "Marvel");
         assert!(post.media.first().is_some_and(Media::is_video));

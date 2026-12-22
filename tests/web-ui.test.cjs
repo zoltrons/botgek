@@ -11,7 +11,7 @@ function functionSource(name) {
     assert.ok(match, name);
     return source.slice(match.index, source.indexOf('\n}', match.index) + 2);
 }
-/* vm bağlamı farklı bir `Array`/`Object` prototipi üretir: strict eşitlik için düz kopya al. */
+/* The vm context has different `Array`/`Object` prototypes: take a plain copy for strict equality. */
 function plain(value) {
     return JSON.parse(JSON.stringify(value));
 }
@@ -172,13 +172,12 @@ test('new engine defaults are conservative and reset keeps channel pins', () => 
     const sourceDefaults = source.match(/const ENGINE_DEFAULTS = \{[\s\S]*?\n\};/)[0];
     assert.match(sourceDefaults, /respond_to_bots: false/);
     assert.match(sourceDefaults, /sensitive_mode: 'hide_always'/);
-    assert.match(source, /Kanal blokları sunucu blokları sıfırlanırken aynen korunur/);
 });
 
 test('resetting a guild block preserves its channel map', () => {
     const context = vm.createContext({
         BLOCK_KEYS: ['modules', 'role_filters', 'ai', 'engine'],
-        BLOCK_LABELS: { engine: 'Dönüştürme motoru' },
+        BLOCK_LABELS: { engine: 'Conversion engine' },
         activeServer: 'guild-1', activeChannel: null,
         appSettings: {
             modules: { twitter: true }, role_filters: {}, ai: { model: 'global', system_prompt: '' }, engine: { value: 'global' },
@@ -297,10 +296,9 @@ test('whole guild reset removes guild pins but keeps selected channel overrides'
     assert.equal(context.activeChannel, 'c');
 });
 
-/* Kaydetme aşamasında düzenleme kaybı regresyonu: bir bölümü **sabitlerken** çalışma
-   kopyasının miras değerleriyle tazelenmesi (getActiveConfig), kullanıcının az önce modele
-   yazdığı ve DOM'dan yeniden okunamayan değişikliği (rol listesi) siliyordu; değişiklik
-   kaydetme gövdesine hiç girmiyordu. */
+/* Regression: edits lost when saving. **Pinning** a section refreshed the working copy with inherited values
+   (getActiveConfig) and erased the change the user had just made to the model (a role list, which cannot be
+   read back from the DOM), so it never reached the save body. */
 test('role list edits are pinned and reach the save payload in both scopes', () => {
     const ENGINE_DEFAULTS = { emojis: {}, max_video_mb: 8, show_metrics: true, show_timestamp: true, show_community_note: true, show_quote: true, auto_translate: true, translation_target: 'tr', impersonate_skip_replies: true, impersonate_user: true, delete_original: true, respond_to_bots: false, sensitive_mode: 'hide_always' };
     const context = vm.createContext({
@@ -334,28 +332,28 @@ test('role list edits are pinned and reach the save payload in both scopes', () 
         guilds: { '7': { ai: {}, channels: { '70': { engine: { max_video_mb: 3 } } } } }
     });
 
-    // Sunucu kapsamı: rol eklenince bölüm sabitlenir ve gövdeye girer.
+    // Server scope: adding a role pins the section and puts it into the body.
     context.getCurFilter().roles.push('555');
     context.onConfigModified('role_filters');
     let payload = context.buildPayload();
     assert.deepEqual(plain(payload.guilds['7'].role_filters.twitter.roles), ['555']);
 
-    // Kanal kapsamı: bölüm **bütün olarak** sabitlenir — ekranda görünen (sunucudan miras
-    // alınan) liste, kullanıcının eklediği rolle birlikte kanalın kendi bloğuna yazılır.
+    // Channel scope: the section is pinned **as a whole**: the visible list (inherited from the
+    // server) and the added role go into the channel's own block.
     context.activeChannel = '70';
     context.getCurFilter().roles.push('777');
     context.onConfigModified('role_filters');
     payload = context.buildPayload();
     assert.deepEqual(plain(payload.guilds['7'].channels['70'].role_filters.twitter.roles), ['555', '777']);
 
-    // Kaydedilmiş gövde yeniden yüklendiğinde de değişiklik durur.
+    // The change survives reloading the saved body.
     context.appSettings = context.normalizeFromServer(payload);
     assert.deepEqual(plain(context.appSettings.guilds['7'].role_filters.twitter.roles), ['555']);
     assert.deepEqual(plain(context.appSettings.guilds['7'].channels['70'].role_filters.twitter.roles), ['555', '777']);
 });
 
-/* Elle girilen rol kimlikleri sunucunun `RoleFilterSettings::sanitize` kuralıyla aynı
-   olmalıdır: aksi hâlde panelde görünen bir kimlik kaydetmede sessizce düşer. */
+/* Role ids typed by hand must follow the server's `RoleFilterSettings::sanitize` rule, or an id shown in the
+   panel would silently disappear when saving. */
 test('manual role ids follow the server sanitization rule', () => {
     const context = vm.createContext({});
     vm.runInContext('const MAX_ROLE_ID = 18446744073709551615n;\n' + functionSource('normalizeRoleId'), context);

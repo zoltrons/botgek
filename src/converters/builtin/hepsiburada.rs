@@ -1,10 +1,11 @@
-//! Hepsiburada ürün bağlantısı (`hepsiburada.com/{ad}-p-{SKU}` ve `-pm-{SKU}`).
+//! Hepsiburada product link (`hepsiburada.com/{name}-p-{SKU}` and `-pm-{SKU}`).
 //!
-//! Sayfa datacat vekilinden (`read_markdown`) Markdown olarak okunur; fiyat, puan, teslimat, satıcı
-//! ve künye bu metinden çıkarılır ve ortak mağaza kartı (`shop::build_card`) kullanılır.
+//! The page is read as Markdown from the datacat proxy (`read_markdown`); price, rating, delivery,
+//! seller and details come from that text and go onto the shared shop card (`shop::build_card`).
 //!
-//! Satır düzeni datacat'in Markdown çıktısına ve mağazanın sayfa düzenine bağlı: başlık bulunamazsa
-//! kart çıkmaz (hata), fiyat ya da görsel okunamazsa `shop::product_post` uyarı loglar.
+//! The line layout depends on datacat's Markdown output and the shop's page: without a title there
+//! is no card (an error), and an unreadable price or image makes `shop::product_post` log a
+//! warning.
 
 use std::sync::LazyLock;
 
@@ -20,32 +21,31 @@ const MAX_SPECS: usize = 6;
 const MAX_SPEC_KEY: usize = 24;
 const MAX_SPEC_VALUE: usize = 30;
 
-/// `# [Marka](/marka) Ürün adı`
-static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^# \[([^\]]+)\]\([^)]*\)\s*(.+)$").expect("geçerli başlık regex")
-});
-/// Galerideki ilk ürün görseli; boyut parçası (`424-600`) `1500` ile değişince büyük boy gelir.
+/// `# [Brand](/brand) Product name`
+static TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^# \[([^\]]+)\]\([^)]*\)\s*(.+)$").expect("valid title regex"));
+/// First product image of the gallery; replacing the size part (`424-600`) with `1500` gives the
+/// large version.
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"https://productimages\.hepsiburada\.net/s/([0-9]+)/[0-9-]+/([0-9]+\.(?:jpg|jpeg|png|webp))",
     )
-    .expect("geçerli görsel regex")
+    .expect("valid image regex")
 });
 static SELLER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Satıcı: \[([^\]]+)\]\(/magaza/").expect("geçerli satıcı regex"));
-/// Yalnızca tutardan oluşan satır ("79.380,00 TL", "83.300 TL"); varyant ("1 TB72.999,00 TL")
-/// ve taksit satırları uymaz.
-static PRICE_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[0-9][0-9.]*(?:,[0-9]+)? TL$").expect("geçerli fiyat satırı regex")
-});
-/// Seçili varyant: "SSD Kapasitesi: 512 GB".
+    LazyLock::new(|| Regex::new(r"^Satıcı: \[([^\]]+)\]\(/magaza/").expect("valid seller regex"));
+/// Line made only of an amount ("79.380,00 TL", "83.300 TL"); variant ("1 TB72.999,00 TL") and
+/// instalment lines do not match.
+static PRICE_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9][0-9.]*(?:,[0-9]+)? TL$").expect("valid price line regex"));
+/// Selected variant: "SSD Kapasitesi: 512 GB".
 static VARIANT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([^:\[\]!*]+): (\S.*)$").expect("geçerli varyant regex"));
+    LazyLock::new(|| Regex::new(r"^([^:\[\]!*]+): (\S.*)$").expect("valid variant regex"));
 
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let url = &parsed.original_url;
     let product = super::read_markdown(client, url, |markdown| {
-        parse_product(markdown, url).ok_or_else(|| format!("Hepsiburada ürünü okunamadı: {url}"))
+        parse_product(markdown, url).ok_or_else(|| format!("Hepsiburada product unreadable: {url}"))
     })
     .await?;
     Ok(product_post(Platform::Hepsiburada, "Hepsiburada", &product))
@@ -61,14 +61,14 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     let caps = TITLE.captures(lines[title_at])?;
     let (before, after) = (&lines[..title_at], &lines[title_at + 1..]);
 
-    // Satın alma bloğu: başlıktan ek hizmetlere / sepet butonuna kadar.
+    // Purchase block: from the title to the extra services / cart button.
     let buy_end = after
         .iter()
         .position(|l| l.starts_with("Ek hizmet") || *l == "Sepete ekle")
         .unwrap_or(after.len());
     let buy = &after[..buy_end];
-    // Ödenecek fiyat ilk tutar satırı; hemen altındaki daha yüksek tutar eski fiyattır
-    // (sonraki "3.920 TL" kazanç tutarıdır, eski fiyat değil).
+    // The price to pay is the first amount line; a higher amount right below it is the old price
+    // (the following "3.920 TL" is the saving, not the old price).
     let first = buy.iter().position(|l| PRICE_LINE.is_match(l));
     let price_now = first.map(|i| buy[i].to_string());
     let price_was = first
@@ -113,7 +113,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     })
 }
 
-/// "Bugün kargoda" / "Tahmini **26 Kasım Perşembe** günü kargoda" (geri sayım satırı atlanır).
+/// "Bugün kargoda" / "Tahmini **26 Kasım Perşembe** günü kargoda" (the countdown line is skipped).
 fn delivery(after: &[&str]) -> Option<String> {
     let start = after.iter().position(|l| *l == "Teslimat Seçenekleri")?;
     after[start + 1..]
@@ -123,13 +123,13 @@ fn delivery(after: &[&str]) -> Option<String> {
         .map(|l| l.replace("**", ""))
 }
 
-/// Seçili varyantlar (satın alma bloğu) ve "Ürün Bilgileri" bölümünün anahtar/değer çiftleri.
+/// Selected variants (purchase block) and the key/value pairs of the "Ürün Bilgileri" section.
 fn specs(buy: &[&str], after: &[&str]) -> Vec<(String, String)> {
     let variants = buy
         .iter()
         .filter_map(|l| VARIANT.captures(l))
         .filter(|c| c[1] != *"Satıcı")
-        // "Ram (Sistem Belleği)" → "Ram": alan adı embed sütununa sığsın.
+        // "Ram (Sistem Belleği)" → "Ram": the field name must fit the embed column.
         .map(|c| {
             let key = c[1].split(" (").next().unwrap_or(&c[1]).trim().to_string();
             (key, c[2].trim().to_string())
@@ -159,7 +159,7 @@ fn specs(buy: &[&str], after: &[&str]) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
-    /// Gerçek hepsiburada.com ürün sayfasının datacat çıktısından kısaltılmış örnek.
+    /// Sample shortened from datacat's output for a real hepsiburada.com product page.
     const SAMPLE: &str = r#"Markdown Content:
 ---
 title: Apple MacBook Air M5 16GB 512GB SSD macOS 13 Taşınabilir Fiyatı

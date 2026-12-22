@@ -235,7 +235,7 @@ fn emoji_resolution() {
             "<a:rt:1553712344939495424>",
         ),
         ("💖", "💖", "💖"),
-        ("bu bir emoji değil", "", "💬"),
+        ("this is not an emoji", "", "💬"),
         (":botgek_emoji:", "", "💬"),
     ];
     for (stored, sanitized, shown) in cases {

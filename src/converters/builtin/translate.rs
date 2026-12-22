@@ -1,17 +1,19 @@
-//! X (Twitter) gönderilerinin otomatik Türkçe çevirisi için dil politikası.
+//! Language policy for the automatic translation of X (Twitter) posts.
 //!
-//! Çeviri, **X'in kendi çeviri servisi** ile yapılır: FxTwitter'ın dil ekli ucu
-//! (`api.fxtwitter.com/i/status/{id}/{dil}`) yanıtta `translation` alanını döndürür
-//! (sağlayıcı X'in çevirisi, ör. `provider: "grok"`). Bu modül yalnızca "hangi gönderi
-//! çevrilir" kararını verir; ağ isteği `twitter` modülündedir.
+//! **X's own translation service** does the translating: FxTwitter's language endpoint
+//! (`api.fxtwitter.com/i/status/{id}/{lang}`) returns a `translation` field (from X, e.g.
+//! `provider: "grok"`). This module only decides which posts are translated; the request is made in
+//! the `twitter` module.
 //!
-//! Varsayılan akışta Türkçe (`tr`) ve İngilizce (`en`) gönderiler olduğu gibi bırakılır;
-//! `/dönüştür` de aynı kuralı kullanır.
+//! By default Turkish (`tr`) and English (`en`) posts are left as they are; `/dönüştür` follows the
+//! same rule.
+//!
+//! The language names and notes are Turkish on purpose: they appear on the card.
 
-/// Dilin belirlenemediği/çeviriye uygun olmadığı kodlar (X'in sözde dilleri dahil).
+/// Codes without a definite or translatable language (including X's pseudo languages).
 const UNKNOWN_LANGUAGE_CODES: [&str; 7] = ["und", "zxx", "mul", "qme", "qam", "qht", "art"];
 
-/// Dil kodunu sadeleştirir: `tr-TR` / `en_US` → `tr` / `en`; belirsiz kodlar → `None`.
+/// Simplifies a language code: `tr-TR` / `en_US` → `tr` / `en`; undetermined codes → `None`.
 pub fn normalize_language(language: Option<&str>) -> Option<String> {
     let raw = language?.trim();
     if raw.is_empty() {
@@ -29,7 +31,7 @@ pub fn normalize_language(language: Option<&str>) -> Option<String> {
     {
         return None;
     }
-    // Eski ISO 639 kodları (X Endonezce için hâlâ `in` döndürüyor).
+    // Old ISO 639 codes (X still returns `in` for Indonesian).
     let primary = match primary.as_str() {
         "in" => "id".to_string(),
         "iw" => "he".to_string(),
@@ -39,11 +41,11 @@ pub fn normalize_language(language: Option<&str>) -> Option<String> {
     Some(primary)
 }
 
-/// Gönderi hedef dile çevrilmeli mi?
+/// Should the post be translated into the target language?
 ///
-/// Hedef dilden farklı her dil çevrilir. Varsayılan mesaj akışında hedef `tr` iken
-/// İngilizce gönderiler **bilinçli olarak atlanır** (gecikme politikası).
-/// Dili belirsiz gönderiler çevrilmez.
+/// Any language other than the target is translated. With the default target `tr`, English posts
+/// are **skipped on purpose** (latency policy). Posts in an undetermined language are not
+/// translated.
 pub fn needs_translation(language: Option<&str>, target: &str) -> bool {
     let target = normalize_language(Some(target));
     match normalize_language(language) {
@@ -55,10 +57,11 @@ pub fn needs_translation(language: Option<&str>, target: &str) -> bool {
     }
 }
 
-/// Yaygın dil kodları → Türkçe dil adı (kart alt bilgisindeki "…'dan çevrildi" notu için).
+/// Common language codes → Turkish language name (for the "…'dan çevrildi" note in the card
+/// footer).
 ///
-/// X'in `source_lang` alanı BCP-47 birincil kodu verir (`ja`, `de`, `zh-Hans` → `zh`).
-/// Tabloda olmayan kod için ad **uydurulmaz**: çağıran ham kodu gösterir.
+/// X's `source_lang` gives the BCP-47 primary code (`ja`, `de`, `zh-Hans` → `zh`). No name is
+/// **made up** for a code outside the table: the caller shows the raw code.
 const TURKISH_LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("ar", "Arapça"),
     ("az", "Azerice"),
@@ -137,7 +140,7 @@ const TURKISH_LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("zh", "Çince"),
 ];
 
-/// Dil kodunu Türkçe adına çevirir (`ja` → `Japonca`); kod tanınmıyorsa `None`.
+/// Turns a language code into its Turkish name (`ja` → `Japonca`); `None` for an unknown code.
 pub fn turkish_language_name(language: &str) -> Option<&'static str> {
     let code = normalize_language(Some(language))?;
     TURKISH_LANGUAGE_NAMES
@@ -146,15 +149,15 @@ pub fn turkish_language_name(language: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// Kart alt bilgisindeki Türkçe çeviri notu: `Japonca'dan çevrildi`.
+/// Turkish translation note of the card footer: `Japonca'dan çevrildi`.
 ///
-/// Kaynak dili bilinmiyorsa yalnızca `Çevrildi` yazılır; kod tanınmıyorsa ham kod korunur
-/// (ad uydurulmaz) ve ek yine ünlü uyumuna göre seçilir.
+/// Without a source language it is just `Çevrildi`; an unknown code is shown raw, with a suffix
+/// that still follows vowel harmony.
 pub fn translated_from_note(language: Option<&str>) -> String {
     let Some(raw) = language.map(str::trim).filter(|value| !value.is_empty()) else {
         return "Çevrildi".to_string();
     };
-    // Belirsiz/geçersiz kod (`und`, `zxx`, `12`) için ad uydurulmaz: yalnızca "Çevrildi".
+    // No name is made up for an undetermined/invalid code (`und`, `zxx`, `12`): just "Çevrildi".
     let Some(normalized) = normalize_language(Some(raw)) else {
         return "Çevrildi".to_string();
     };
@@ -162,10 +165,11 @@ pub fn translated_from_note(language: Option<&str>) -> String {
     format!("{label}{} çevrildi", ablative_suffix(label))
 }
 
-/// Türkçe ünlü uyumuna göre ablatif eki (`-dan/-den`, kesme işaretli).
+/// Ablative suffix by Turkish vowel harmony (`-dan/-den`, with an apostrophe): `'dan` if the last
+/// vowel is a back vowel (`a ı o u`), `'den` if it is a front vowel (`e i ö ü`).
 ///
-/// Ablatif iki biçimlidir: son ünlü kalınsa (`a ı o u`) `'dan`, inceyse (`e i ö ü`) `'den`.
-/// Dil adları `…ca`/`…ce` ile bittiği için pratikte bu iki ek yeter; son ünlüye bakılması tanınmayan ham kodların da doğru eki almasını sağlar.
+/// Language names end in `…ca`/`…ce`, so these two forms suffice; checking the last vowel also
+/// gives unknown raw codes the right suffix.
 fn ablative_suffix(word: &str) -> &'static str {
     match word.chars().rev().find_map(turkish_vowel) {
         Some('a' | 'ı' | 'o' | 'u') => "'dan",
@@ -173,7 +177,7 @@ fn ablative_suffix(word: &str) -> &'static str {
     }
 }
 
-/// Türkçe ünlüyü küçük harfe indirger (`İ`/`I` dahil); ünsüzde `None`.
+/// Lowercases a Turkish vowel (including `İ`/`I`); `None` for a consonant.
 fn turkish_vowel(ch: char) -> Option<char> {
     match ch.to_lowercase().next()? {
         'a' => Some('a'),
@@ -214,18 +218,18 @@ mod tests {
 
     #[test]
     fn only_foreign_languages_need_translation() {
-        // Türkçe ve İngilizce gönderiler olduğu gibi bırakılır
+        // Turkish and English posts are left as they are
         assert!(!needs_translation(Some("tr"), "tr"));
         assert!(!needs_translation(Some("en-US"), "en"));
         assert!(!needs_translation(Some("TR"), "tr"));
         assert!(!needs_translation(Some("und"), "tr"));
         assert!(!needs_translation(None, "tr"));
-        // Diğer diller çevrilir
+        // Other languages are translated
         assert!(needs_translation(Some("de"), "tr"));
         assert!(needs_translation(Some("ja"), "tr"));
         assert!(needs_translation(Some("ru"), "tr"));
         assert!(needs_translation(Some("ar-SA"), "tr"));
-        // Hedef Türkçeyken İngilizce bilinçli olarak atlanır.
+        // With Turkish as the target, English is skipped on purpose.
         assert!(!needs_translation(Some("en"), "tr"));
     }
 
@@ -235,7 +239,7 @@ mod tests {
         assert_eq!(turkish_language_name("de-DE"), Some("Almanca"));
         assert_eq!(turkish_language_name("PT"), Some("Portekizce"));
         assert_eq!(turkish_language_name("zh-Hans"), Some("Çince"));
-        // Bilinmeyen/belirsiz kodda ad uydurulmaz.
+        // No name is made up for an unknown/undetermined code.
         assert_eq!(turkish_language_name("xx"), None);
         assert_eq!(turkish_language_name("und"), None);
     }
@@ -249,13 +253,13 @@ mod tests {
         assert_eq!(translated_from_note(Some("ru")), "Rusça'dan çevrildi");
         assert_eq!(translated_from_note(Some("zh")), "Çince'den çevrildi");
         assert_eq!(translated_from_note(Some("sw")), "Svahili'den çevrildi");
-        // Tanınmayan ama geçerli kod: ham kod korunur, ek ünlü uyumuna göre seçilir.
+        // Unknown but valid code: shown raw, with a suffix that follows vowel harmony.
         assert_eq!(translated_from_note(Some("xyz")), "xyz'den çevrildi");
         assert_eq!(ablative_suffix("Urdu"), "'dan");
         assert_eq!(ablative_suffix("Kongo"), "'dan");
         assert_eq!(ablative_suffix("Türkü"), "'den");
         assert_eq!(ablative_suffix("Börö"), "'den");
-        // Belirsiz/boş kaynak: yalnızca "Çevrildi".
+        // Undetermined/empty source: just "Çevrildi".
         assert_eq!(translated_from_note(Some("und")), "Çevrildi");
         assert_eq!(translated_from_note(Some("   ")), "Çevrildi");
         assert_eq!(translated_from_note(None), "Çevrildi");

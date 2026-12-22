@@ -1,26 +1,27 @@
-//! Eğlence komutları: kullanıcılar arası mini oyunlar.
+//! Fun commands: mini games between users.
 //!
-//! - `/uyum` ve kullanıcıya sağ tık → **Apps → Uyumumuz**: iki kişinin "kader" uyumu. Skor kullanıcı
-//!   kimliklerinden deterministik üretilir (kaç kez sorulsa da aynı çıkar, sıra fark etmez).
-//!   Kartın altındaki kullanıcı seçici ile tıklayan herkes kendi uyumunu dener.
-//! - `/düello`: gizli seçimli Taş · Kağıt · Makas; ilk iki turu alan kazanır. Bota meydan
-//!   okunursa bot rakip olarak oynar.
-//! - `/sayı-tahmini`: bot bir sayı tutar; herkes butondan açılan **modal** ile tahmin eder,
-//!   kart daralan aralığı ve sıcak/soğuk ipuçlarını gösterir.
-//! - `/8top`: sihirli 8 top.
-//! - `/bomba`: sırayla kablo kesme; her güvenli kablo bombanın uzaklığını ipucu olarak verir,
-//!   bombayı kesen kaybeder. Bota meydan okunursa bot ipuçlarını okuyarak oynar.
-//! - `/refleks`: ışık rastgele bir anda yeşile döner; ilk basan kazanır, erken basan elenir.
-//! - `/fal`: kişiye ve güne göre sabit kahve falı.
+//! - `/uyum` and right-click on a user → **Apps → Uyumumuz**: how well two people match. The score
+//!   is derived deterministically from the user ids (same result every time, in either order). The
+//!   user select below the card lets anyone try their own match.
+//! - `/düello`: Rock · Paper · Scissors with hidden picks; first to win two rounds. If the bot is
+//!   challenged it plays as the opponent.
+//! - `/sayı-tahmini`: the bot picks a number; everyone guesses through a **modal** opened by a
+//!   button, and the card shows the narrowing range and hot/cold hints.
+//! - `/8top`: magic 8 ball.
+//! - `/bomba`: players take turns cutting wires; every safe wire tells the distance to the bomb and
+//!   whoever cuts the bomb loses. If the bot is challenged it plays by reading the hints.
+//! - `/refleks`: the light turns green at a random moment; the first to press wins, pressing early
+//!   eliminates.
+//! - `/fal`: coffee fortune, fixed per person and day.
 //!
-//! Kartlar Components V2 (Container, Media Gallery, Separator) ile ham JSON olarak kurulur;
-//! serenity 0.12 bu bileşenler için builder sunmaz. Etkileşim yanıtı doğrudan
-//! `create_interaction_response` ile verilir, bu yüzden komutlar DM ve user-install
-//! bağlamlarında da çalışır (bot kanal üyesi olmak zorunda değildir).
+//! Cards are Components V2 (Container, Media Gallery, Separator) built as raw JSON, because
+//! serenity 0.12 has no builders for them. Interactions are answered directly with
+//! `create_interaction_response`, so the commands also work in DMs and user installs (the bot need
+//! not be a channel member).
 //!
-//! Oyun durumu bellekte tutulur ve [`GAME_TTL`] sonra düşer; süreç yeniden başlarsa açık
-//! oyunların butonları "süresi doldu" yanıtı verir. Kartlardaki etiketler ping atmaz
-//! (`allowed_mentions.parse = []`); yalnızca düello daveti rakibe bildirim gönderir.
+//! Game state lives in memory and expires after [`GAME_TTL`]; after a restart the buttons of open
+//! games answer that they expired. Mentions on the cards do not ping (`allowed_mentions.parse =
+//! []`); only a duel invitation notifies the opponent.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -40,24 +41,24 @@ use crate::converters::builtin::render::escape_markdown;
 use crate::converters::builtin::v2::COMPONENTS_V2_FLAG;
 use crate::utils::{truncate_chars, unix_millis, unix_secs};
 
-/// Uyum sohbet komutu.
+/// Match chat command.
 pub const COMPAT_COMMAND: &str = "uyum";
-/// Kullanıcıya sağ tık → Apps menüsündeki uyum komutu.
+/// Match command in the Apps menu of a user.
 pub const COMPAT_USER_COMMAND: &str = "Uyumumuz";
-/// Taş · Kağıt · Makas düellosu.
+/// Rock · Paper · Scissors duel.
 pub const DUEL_COMMAND: &str = "düello";
-/// Sayı tahmini oyunu.
+/// Number guessing game.
 pub const GUESS_COMMAND: &str = "sayı-tahmini";
-/// Sihirli 8 top.
+/// Magic 8 ball.
 pub const EIGHT_BALL_COMMAND: &str = "8top";
-/// Bomba imha (kablo kesme) oyunu.
+/// Bomb defusal (wire cutting) game.
 pub const BOMB_COMMAND: &str = "bomba";
-/// Refleks yarışı.
+/// Reflex race.
 pub const REFLEX_COMMAND: &str = "refleks";
-/// Günlük kahve falı.
+/// Daily coffee fortune.
 pub const FORTUNE_COMMAND: &str = "fal";
 
-/// Bu modülün buton/seçici/modal `custom_id` öneki.
+/// `custom_id` prefix of this module's buttons/selects/modals.
 pub const CUSTOM_ID_PREFIX: &str = "fun:";
 
 const PERSON_OPTION: &str = "kişi";
@@ -67,31 +68,31 @@ const QUESTION_OPTION: &str = "soru";
 const DIFFICULTY_OPTION: &str = "zorluk";
 const GUESS_INPUT: &str = "tahmin";
 
-/// Açık oyunların bellekte kalma süresi.
+/// How long an open game stays in memory.
 const GAME_TTL: Duration = Duration::from_secs(15 * 60);
-/// Oyun türü başına aynı anda tutulan en fazla oyun (bellek sınırı).
+/// Maximum games held at once per game type (memory limit).
 const MAX_GAMES: usize = 500;
-/// Düello turu üst sınırı: arka arkaya beraberliklerde oyun sonsuza kadar sürmesin.
+/// Limit of duel rounds, so repeated ties do not go on forever.
 const MAX_DUEL_ROUNDS: usize = 9;
-/// Sayı tahmini kartında gösterilen son tahmin sayısı.
+/// Number of recent guesses shown on the number guessing card.
 const GUESS_LOG_LINES: usize = 6;
 
-// Etkileşim yanıt türleri
+// Interaction response types
 const RESPONSE_MESSAGE: u8 = 4;
 const RESPONSE_UPDATE: u8 = 7;
 const RESPONSE_MODAL: u8 = 9;
 const EPHEMERAL_FLAG: u64 = 1 << 6;
 
-// Buton stilleri
+// Button styles
 const STYLE_PRIMARY: u8 = 1;
 const STYLE_SECONDARY: u8 = 2;
 const STYLE_SUCCESS: u8 = 3;
 const STYLE_DANGER: u8 = 4;
 
-/// Discord'a gönderilen eğlence komutu tanımları.
+/// Definitions of the fun commands sent to Discord.
 ///
-/// Dönüştürme komutlarıyla aynı nedenle `integration_types` ve `contexts` açıkça gönderilir
-/// (bkz. [`super::definitions`]): aksi halde komutlar DM'lerde görünmez.
+/// `integration_types` and `contexts` are sent explicitly for the same reason as with the
+/// conversion commands (see [`super::definitions`]): otherwise the commands do not appear in DMs.
 pub fn definitions() -> Vec<CreateCommand> {
     vec![
         everywhere(CreateCommand::new(COMPAT_COMMAND))
@@ -114,7 +115,7 @@ pub fn definitions() -> Vec<CreateCommand> {
             ),
         everywhere(CreateCommand::new(COMPAT_USER_COMMAND))
             .kind(CommandType::User)
-            // Discord, USER/MESSAGE komutlarında açıklamayı boş string olarak bekler.
+            // Discord expects an empty description for USER/MESSAGE commands.
             .description(""),
         everywhere(CreateCommand::new(DUEL_COMMAND))
             .description("Birine Taş · Kağıt · Makas düellosu teklif et ⚔️")
@@ -175,7 +176,7 @@ pub fn definitions() -> Vec<CreateCommand> {
     ]
 }
 
-/// Bu komut etkileşimi eğlence modülüne mi ait?
+/// Does this command interaction belong to the fun module?
 pub fn is_fun_command(command: &CommandInteraction) -> bool {
     match command.data.kind {
         CommandType::ChatInput => matches!(
@@ -193,7 +194,7 @@ pub fn is_fun_command(command: &CommandInteraction) -> bool {
     }
 }
 
-/// Slash ve kullanıcı komutlarını yanıtlar.
+/// Answers slash and user commands.
 pub async fn handle_command(ctx: &Context, command: &CommandInteraction) {
     let invoker = Profile::of(
         &command.user,
@@ -261,7 +262,7 @@ pub async fn handle_command(ctx: &Context, command: &CommandInteraction) {
     respond(ctx, command.id, &command.token, &response).await;
 }
 
-/// `fun:` önekli buton ve seçici etkileşimlerini yanıtlar.
+/// Answers button and select interactions with the `fun:` prefix.
 pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
     let parts: Vec<&str> = component.data.custom_id.split(':').collect();
     let clicker = component.user.id;
@@ -329,12 +330,12 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
             .create_followup_message(&component.token, &body, Vec::new())
             .await
         {
-            warn!(interaction = %component.id, "Eğlence takip mesajı gönderilemedi: {err:?}");
+            warn!(interaction = %component.id, "Fun follow-up message could not be sent: {err:?}");
         }
     }
 }
 
-/// `fun:` önekli modal gönderimlerini yanıtlar.
+/// Answers modal submissions with the `fun:` prefix.
 pub async fn handle_modal(ctx: &Context, modal: &ModalInteraction) {
     let parts: Vec<&str> = modal.data.custom_id.split(':').collect();
     let ["fun", "tahmin", id, "m"] = parts.as_slice() else {
@@ -362,13 +363,13 @@ async fn respond(ctx: &Context, id: InteractionId, token: &str, body: &Value) {
         .create_interaction_response(id, token, body, Vec::new())
         .await
     {
-        warn!(interaction = %id, "Eğlence etkileşimi yanıtlanamadı: {err:?}");
+        warn!(interaction = %id, "Fun interaction could not be answered: {err:?}");
     }
 }
 
-// ─── Uyum ─────────────────────────────────────────────────────────────────────
+// Match
 
-/// Kartta gösterilen kullanıcı bilgisi.
+/// User information shown on the card.
 struct Profile {
     id: UserId,
     name: String,
@@ -393,7 +394,7 @@ fn resolved_profile(resolved: &CommandDataResolved, id: UserId) -> Option<Profil
     Some(Profile::of(user, nick))
 }
 
-/// Uyum alt başlıkları; her biri genel skorun etrafında dalgalanır.
+/// Subcategories of the match; each fluctuates around the overall score.
 const TRAITS: [&str; 5] = [
     "💬 Sohbet",
     "😂 Mizah",
@@ -407,7 +408,7 @@ struct Compatibility {
     traits: [u8; TRAITS.len()],
 }
 
-/// İki kişinin uyumu: simetrik (sıra fark etmez) ve deterministik.
+/// Match of two people: symmetric and deterministic.
 fn compatibility(a: UserId, b: UserId) -> Compatibility {
     if a == b {
         return Compatibility {
@@ -430,7 +431,7 @@ fn compatibility(a: UserId, b: UserId) -> Compatibility {
     Compatibility { score, traits }
 }
 
-/// Skora göre karar cümlesi ve kart rengi.
+/// Verdict and card color for a score.
 fn verdict(score: u8) -> (&'static str, u32) {
     match score {
         100 => ("💍 Ruh ikizi! Nikah memuru kapıda bekliyor.", 0xFF2E88),
@@ -452,7 +453,7 @@ fn verdict(score: u8) -> (&'static str, u32) {
     }
 }
 
-/// İki adın yarılarından "ship adı" üretir: `Ayşe` + `Mehmet` → `Aymet`.
+/// Builds a "ship name" from the halves of two names: `Ayşe` + `Mehmet` → `Aymet`.
 fn ship_name(a: &str, b: &str) -> String {
     let a: Vec<char> = a.chars().filter(|c| c.is_alphanumeric()).collect();
     let b: Vec<char> = b.chars().filter(|c| c.is_alphanumeric()).collect();
@@ -508,7 +509,7 @@ fn compat_card(a: &Profile, b: &Profile) -> Value {
         a.id, b.id
     )));
 
-    // 5 = kullanıcı seçici.
+    // 5 = user select.
     let picker = row(vec![json!({
         "type": 5,
         "custom_id": "fun:uyum:pick",
@@ -519,7 +520,7 @@ fn compat_card(a: &Profile, b: &Profile) -> Value {
     v2_message(vec![container(Some(accent), children), picker])
 }
 
-/// Kullanıcı seçiciden gelen uyum isteği: tıklayan kişi × seçilen kişi, yeni mesaj olarak.
+/// Match request from the user select: the clicking user × the selected user, as a new message.
 fn compat_pick(component: &ComponentInteraction) -> Value {
     let ComponentInteractionDataKind::UserSelect { values } = &component.data.kind else {
         return notice("Bir kişi seçmelisin 💘");
@@ -537,7 +538,7 @@ fn compat_pick(component: &ComponentInteraction) -> Value {
     compat_response(&clicker, &target)
 }
 
-// ─── Düello (Taş · Kağıt · Makas) ────────────────────────────────────────────
+// Duel (Rock · Paper · Scissors)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Move {
@@ -586,7 +587,7 @@ impl Move {
         )
     }
 
-    /// Kazanan hamlenin anlatımı ("Taş makası ezdi!").
+    /// Description of the winning move ("Taş makası ezdi!").
     fn flavor(self) -> &'static str {
         match self {
             Move::Rock => "🪨 Taş, makası ezdi!",
@@ -608,7 +609,7 @@ enum DuelResult {
 
 struct Duel {
     players: [UserId; 2],
-    /// İkinci oyuncu bu bot mu? (bot her turun başında kendi seçimini yapar)
+    /// Is the second player this bot? (It picks at the start of each round.)
     bot_rival: bool,
     picks: [Option<Move>; 2],
     wins: [u8; 2],
@@ -718,7 +719,7 @@ fn start_duel(
 fn new_duel(id: u64, challenger: UserId, rival: UserId, bot_rival: bool) -> Value {
     let duel = Duel::new(challenger, rival, bot_rival);
     let mut data = duel_card(id, &duel);
-    // Yalnızca davet rakibe bildirim gönderir; tur güncellemeleri sessizdir.
+    // Only the invitation notifies the opponent; round updates are silent.
     if !bot_rival {
         data["allowed_mentions"] = allowed_users(&[rival]);
     }
@@ -726,7 +727,7 @@ fn new_duel(id: u64, challenger: UserId, rival: UserId, bot_rival: bool) -> Valu
     message(RESPONSE_MESSAGE, data)
 }
 
-/// Düello butonu: (yanıt, tıklayana gizli takip mesajı).
+/// Duel button: (response, hidden follow-up for the clicking user).
 fn duel_click(id: &str, code: &str, clicker: UserId) -> (Value, Option<String>) {
     let Ok(id) = id.parse::<u64>() else {
         return (notice("Bu düello bulunamadı."), None);
@@ -887,7 +888,7 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
     v2_message(components)
 }
 
-// ─── Sayı tahmini ─────────────────────────────────────────────────────────────
+// Number guessing
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hint {
@@ -899,7 +900,7 @@ struct Guessing {
     secret: u32,
     max: u32,
     host: UserId,
-    /// Şu ana kadarki tahminlerle daralan olası aralık.
+    /// Possible range, narrowed by the guesses so far.
     low: u32,
     high: u32,
     log: Vec<(UserId, u32, Hint)>,
@@ -958,7 +959,7 @@ impl Guessing {
         GuessOutcome::Wrong(hint)
     }
 
-    /// Tahminin gizli sayıya yakınlığı (aralık genişliğine göre).
+    /// Closeness of a guess to the hidden number (relative to the range).
     fn heat(&self, value: u32) -> &'static str {
         let distance = value.abs_diff(self.secret) * 100 / self.max;
         match distance {
@@ -995,7 +996,7 @@ fn guess_modal(id: &str) -> Value {
         "data": {
             "custom_id": format!("fun:tahmin:{id}:m"),
             "title": "🎯 Tahminin ne?",
-            // 4 = metin girişi.
+            // 4 = text input.
             "components": [row(vec![json!({
                 "type": 4,
                 "custom_id": GUESS_INPUT,
@@ -1134,7 +1135,7 @@ fn guess_card(id: u64, game: &Guessing) -> Value {
     v2_message(components)
 }
 
-/// Olası aralığı `width` hücrelik bir çubukta gösterir: `░░▓▓▓▓▓░░░`.
+/// Shows the possible range in a bar of `width` cells: `░░▓▓▓▓▓░░░`.
 fn range_bar(low: u32, high: u32, max: u32, width: u32) -> String {
     (0..width)
         .map(|cell| {
@@ -1149,7 +1150,7 @@ fn range_bar(low: u32, high: u32, max: u32, width: u32) -> String {
         .collect()
 }
 
-// ─── Sihirli 8 top ────────────────────────────────────────────────────────────
+// Magic 8 ball
 
 const EIGHT_BALL: [(&str, u32); 16] = [
     ("Kesinlikle evet. ✨", 0x57F287),
@@ -1185,9 +1186,9 @@ fn eight_ball_response(asker: UserId, question: &str) -> Value {
     message(RESPONSE_MESSAGE, v2_message(vec![card]))
 }
 
-// ─── Bomba imha ───────────────────────────────────────────────────────────────
+// Bomb defusal
 
-/// Bombadaki kablolar: (emoji, ad). Dizideki sıra, ipuçlarındaki uzaklığın da sırasıdır.
+/// Wires of the bomb: (emoji, name). The array order is also the distance order of the hints.
 const WIRES: [(&str, &str); 9] = [
     ("🔴", "Kırmızı"),
     ("🟠", "Turuncu"),
@@ -1200,7 +1201,7 @@ const WIRES: [(&str, &str); 9] = [
     ("⚪", "Beyaz"),
 ];
 
-/// Güvenli kesilen kablonun bombaya uzaklığı.
+/// Distance of a safely cut wire to the bomb.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Clue {
     Adjacent,
@@ -1234,13 +1235,13 @@ enum BombResult {
 
 struct Bomb {
     players: [UserId; 2],
-    /// İkinci oyuncu bu bot mu? (bot sırası gelince hemen keser)
+    /// Is the second player this bot? (It cuts as soon as it is its turn.)
     bot_rival: bool,
-    /// Patlayan kablonun yeri.
+    /// Position of the bomb.
     armed_wire: usize,
-    /// Sıradaki oyuncunun `players` içindeki yeri.
+    /// Index of the current player in `players`.
     turn: usize,
-    /// Kesilen güvenli kablolar: (oyuncu, kablo, ipucu).
+    /// Safe wires cut so far: (player, wire, hint).
     cuts: Vec<(usize, usize, Clue)>,
     result: Option<BombResult>,
     expires_at: u64,
@@ -1307,7 +1308,7 @@ impl Bomb {
         }
     }
 
-    /// Şu ana kadarki ipuçlarıyla çelişmeyen olası bomba yerleri.
+    /// Possible bomb positions that do not contradict the hints so far.
     fn suspects(&self) -> Vec<usize> {
         (0..WIRES.len())
             .filter(|wire| {
@@ -1320,7 +1321,7 @@ impl Bomb {
             .collect()
     }
 
-    /// Bot ipuçlarını okur: kesin güvenli bir kablo varsa onu, yoksa şansına birini keser.
+    /// The bot reads the hints: cuts a certainly safe wire if there is one, otherwise a random one.
     fn bot_choice(&self) -> usize {
         let suspects = self.suspects();
         let uncut: Vec<usize> = (0..WIRES.len())
@@ -1364,7 +1365,7 @@ fn new_bomb(id: u64, challenger: UserId, rival: UserId, bot_rival: bool) -> Valu
     let first = (random_u64() % 2) as usize;
     let game = Bomb::new(challenger, rival, bot_rival, bomb, first);
     let mut data = bomb_card(id, &game);
-    // Yalnızca davet rakibe bildirim gönderir; kesimler sessizdir.
+    // Only the invitation notifies the opponent; cuts are silent.
     if !bot_rival {
         data["allowed_mentions"] = allowed_users(&[rival]);
     }
@@ -1520,13 +1521,13 @@ fn bomb_card(id: u64, game: &Bomb) -> Value {
     v2_message(components)
 }
 
-// ─── Refleks ──────────────────────────────────────────────────────────────────
+// Reflex
 
-/// Işığın yeşile dönmesinden önceki rastgele bekleme aralığı.
+/// Range of the random wait before the light turns green.
 const REFLEX_DELAY_MS: std::ops::Range<u64> = 2_000..7_000;
-/// Yeşil ışıktan sonra kimse basmazsa turun kapanma süresi.
+/// Time until the round closes if nobody presses after the green light.
 const REFLEX_WINDOW: Duration = Duration::from_secs(30);
-/// Kartta adı yazılan en fazla erken basan.
+/// Maximum early pressers named on the card.
 const REFLEX_SHOWN_FALSE_STARTS: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1540,7 +1541,7 @@ struct Reflex {
     host: UserId,
     phase: ReflexPhase,
     false_starts: Vec<UserId>,
-    /// Kazanan ve tepki süresi (ms).
+    /// Winner and reaction time (ms).
     winner: Option<(UserId, u64)>,
     expires_at: u64,
 }
@@ -1585,10 +1586,10 @@ impl Reflex {
 
 static REFLEXES: LazyLock<GameStore<Reflex>> = LazyLock::new(GameStore::new);
 
-/// Turu açar, sonra arka planda ışığı yakar ve süre dolunca kapatır.
+/// Opens the round, then turns the light on in the background and closes the round on timeout.
 ///
-/// Bekleme kartı hiç güncellenmez (erken basanlara yalnızca gizli uyarı gider); böylece
-/// zamanlayıcının "yeşil" düzenlemesi, geç gelen bir tıklama yanıtıyla geri alınamaz.
+/// The waiting card is never updated (early pressers get only a hidden warning), so the timer's
+/// "green" edit cannot be undone by a late click response.
 async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserId) {
     let key = id.get();
     let game = Reflex::new(host);
@@ -1603,7 +1604,8 @@ async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserI
         let delay = REFLEX_DELAY_MS.start + random_u64() % span;
         tokio::time::sleep(Duration::from_millis(delay)).await;
 
-        // Tur ancak buton Discord'da yeşile dönünce başlar: o ana dek kırmızıya basan elenir.
+        // The round starts only once the button is green in Discord: anyone pressing red before
+        // that is out.
         let Some(card) = REFLEXES.with(key, |game| {
             game.phase = ReflexPhase::Go { at_ms: 0 };
             let card = reflex_card(key, game);
@@ -1616,7 +1618,10 @@ async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserI
             .edit_original_interaction_response(&token, &card, Vec::new())
             .await
         {
-            warn!(interaction = key, "Refleks ışığı yakılamadı: {err:?}");
+            warn!(
+                interaction = key,
+                "Reflex light could not be turned on: {err:?}"
+            );
             REFLEXES.remove(key);
             return;
         }
@@ -1641,7 +1646,10 @@ async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserI
                 .edit_original_interaction_response(&token, &card, Vec::new())
                 .await
             {
-                warn!(interaction = key, "Refleks turu kapatılamadı: {err:?}");
+                warn!(
+                    interaction = key,
+                    "Reflex round could not be closed: {err:?}"
+                );
             }
         }
     });
@@ -1732,9 +1740,9 @@ fn reflex_card(id: u64, game: &Reflex) -> Value {
     v2_message(vec![container(Some(accent), children), row(vec![action])])
 }
 
-// ─── Kahve falı ───────────────────────────────────────────────────────────────
+// Coffee fortune
 
-/// Fincanda çıkabilecek şekiller: (emoji, ad, yorum).
+/// Shapes that can appear in the cup: (emoji, name, meaning).
 const FORTUNE_SYMBOLS: [(&str, &str, &str); 14] = [
     ("🐦", "Kuş", "Yakında kapını güzel bir haber çalacak."),
     ("🐟", "Balık", "Bereket yolda; elin para görecek."),
@@ -1771,14 +1779,14 @@ const FORTUNE_COLORS: [&str; 8] = [
     "Gece mavisi",
 ];
 
-/// Türkiye saati (UTC+3): fal yerel gece yarısında tazelenir.
+/// Turkish time (UTC+3): the fortune renews at local midnight.
 const FORTUNE_UTC_OFFSET: u64 = 3 * 3600;
 
 fn fortune_day(now: u64) -> u64 {
     (now + FORTUNE_UTC_OFFSET) / 86_400
 }
 
-/// Kişinin o günkü falı: aynı gün kaç kez bakılsa da aynı çıkar.
+/// A person's fortune for the day: the same however often it is asked.
 fn fortune_response(user: UserId, asker: UserId, day: u64) -> Value {
     let seed = splitmix64(user.get() ^ splitmix64(day ^ 0x6b61_6876_6566_616c));
     let pick = |salt: u64, len: usize| (splitmix64(seed.wrapping_add(salt)) % len as u64) as usize;
@@ -1827,9 +1835,9 @@ fn fortune_response(user: UserId, asker: UserId, day: u64) -> Value {
     message(RESPONSE_MESSAGE, v2_message(vec![card]))
 }
 
-// ─── Ortak yardımcılar ───────────────────────────────────────────────────────
+// Shared helpers
 
-/// Bellekteki oyunlar: süresi dolanlar her erişimde temizlenir.
+/// Games in memory; expired ones are removed on every access.
 struct GameStore<T> {
     games: Mutex<HashMap<u64, T>>,
 }
@@ -1870,7 +1878,7 @@ impl<T: Expiring> GameStore<T> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, T>> {
-        // Zehirli kilit (panik eden bir tıklama) oyunların tamamını kilitlemesin.
+        // A poisoned lock (a click that panicked) must not lock all games.
         let mut games = self
             .games
             .lock()
@@ -1924,7 +1932,7 @@ fn integer_option(command: &CommandInteraction, name: &str) -> Option<i64> {
         })
 }
 
-/// `▰▰▰▰▱▱` biçiminde yüzde çubuğu.
+/// Percentage bar of the form `▰▰▰▰▱▱`.
 fn bar(percent: u8, width: usize) -> String {
     let filled = (usize::from(percent.min(100)) * width + 50) / 100;
     "▰".repeat(filled) + &"▱".repeat(width - filled)
@@ -1936,7 +1944,7 @@ fn message(kind: u8, data: Value) -> Value {
     message
 }
 
-/// Yalnızca tıklayana görünen düz metin yanıtı.
+/// Plain text response visible only to the clicking user.
 fn notice(content: &str) -> Value {
     message(
         RESPONSE_MESSAGE,
@@ -1985,7 +1993,7 @@ fn button(style: u8, label: &str, emoji: &str, custom_id: &str) -> Value {
 fn random_u64() -> u64 {
     let mut bytes = [0u8; 8];
     if getrandom::fill(&mut bytes).is_err() {
-        // İşletim sistemi rastgeleliği yoksa saat tabanlı tohum yeterli (oyun, güvenlik değil).
+        // Without OS randomness a clock-based seed is good enough (a game, not security).
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos() as u64)
@@ -1995,8 +2003,8 @@ fn random_u64() -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// Kararlı karıştırma fonksiyonu: `DefaultHasher` Rust sürümleri arasında değişebileceği
-/// için uyum skoru bunun üzerine kuruludur (skor güncellemelerle değişmesin).
+/// Stable mixing function: `DefaultHasher` may change between Rust versions, and the match score
+/// must not change with updates.
 fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -2012,7 +2020,7 @@ mod tests {
         UserId::new(id)
     }
 
-    /// Kart gövdesindeki tüm `Text Display` içeriklerinin toplam uzunluğu.
+    /// Total length of all `Text Display` contents in the card body.
     fn text_chars(value: &Value) -> usize {
         match value {
             Value::Object(map) => {
@@ -2050,7 +2058,7 @@ mod tests {
         assert_eq!(ab.traits, ba.traits);
         assert!(ab.score <= 100);
         assert!(ab.traits.iter().all(|value| *value <= 100));
-        // Sabit tohum: skor sürümler arasında değişmemeli.
+        // Fixed seed: the score must not change between versions.
         assert_eq!(compatibility(a, b).score, ab.score);
     }
 
@@ -2091,7 +2099,7 @@ mod tests {
             assert!(!mv.beats(mv));
             assert_eq!(Move::from_code(mv.code()), Some(mv));
             let beaten = Move::ALL.iter().filter(|other| mv.beats(**other)).count();
-            assert_eq!(beaten, 1, "{mv:?} tam olarak bir hamleyi yenmeli");
+            assert_eq!(beaten, 1, "{mv:?} must beat exactly one move");
         }
     }
 
@@ -2104,7 +2112,7 @@ mod tests {
         assert_eq!(duel.wins, [1, 0]);
         assert!(duel.result.is_none());
 
-        // Beraberlik skoru değiştirmez.
+        // A tie does not change the score.
         duel.play(0, Move::Paper);
         duel.play(1, Move::Paper);
         assert_eq!(duel.wins, [1, 0]);
@@ -2137,7 +2145,10 @@ mod tests {
         assert!(duel.picks[1].is_some());
         assert_eq!(duel.play(0, Move::Rock), PlayOutcome::RoundOver);
         if duel.result.is_none() {
-            assert!(duel.picks[1].is_some(), "bot sonraki tur için seçmeli");
+            assert!(
+                duel.picks[1].is_some(),
+                "the bot must pick for the next round"
+            );
         }
     }
 
@@ -2165,7 +2176,7 @@ mod tests {
         assert_eq!((game.low, game.high), (1, 49));
         assert_eq!(game.guess(user(3), 30), GuessOutcome::Wrong(Hint::Higher));
         assert_eq!((game.low, game.high), (31, 49));
-        // Aralık dışı (ama 1..=max içinde) tahmin aralığı genişletmez.
+        // A guess outside the range (but within 1..=max) does not widen it.
         game.guess(user(3), 90);
         assert_eq!((game.low, game.high), (31, 49));
 
@@ -2200,7 +2211,10 @@ mod tests {
         let mut expired = Guessing::new(user(1), 100, 5);
         expired.expires_at = 0;
         store.insert(2, expired);
-        assert!(store.with(2, |_| ()).is_none(), "süresi dolan oyun düşmeli");
+        assert!(
+            store.with(2, |_| ()).is_none(),
+            "an expired game must be dropped"
+        );
     }
 
     #[test]
@@ -2256,15 +2270,18 @@ mod tests {
             eight_ball_response(user(u64::MAX), &"?".repeat(500))["data"].clone(),
         ];
         for card in &cards {
-            assert!(text_chars(card) <= 4000, "metin sınırı aşıldı: {card}");
+            assert!(text_chars(card) <= 4000, "text limit exceeded: {card}");
             let mut ids = Vec::new();
             custom_ids(card, &mut ids);
             for id in ids {
-                assert!(id.len() <= 100, "custom_id çok uzun: {id}");
+                assert!(id.len() <= 100, "custom_id too long: {id}");
                 assert!(id.starts_with(CUSTOM_ID_PREFIX));
             }
             let children = card["components"][0]["components"].as_array().unwrap();
-            assert!(children.len() <= 10, "container en fazla 10 bileşen alır");
+            assert!(
+                children.len() <= 10,
+                "a container holds at most 10 components"
+            );
         }
     }
 
@@ -2281,7 +2298,7 @@ mod tests {
         assert!(label.chars().count() <= 45);
         GUESSES.remove(id);
 
-        // Bitmiş/bilinmeyen oyun modal açmaz, gizli uyarı döner.
+        // A finished/unknown game opens no modal and returns a hidden warning.
         assert_eq!(guess_modal("12345")["data"]["flags"], EPHEMERAL_FLAG);
     }
 
@@ -2306,15 +2323,15 @@ mod tests {
         assert_eq!(game.cuts[1].2, Clue::Adjacent);
         game.cut(0, 4).unwrap();
         assert_eq!(game.result, Some(BombResult::Exploded { loser: 0 }));
-        assert!(game.cut(1, 5).is_err(), "patlamış bomba kesilemez");
+        assert!(game.cut(1, 5).is_err(), "an exploded bomb cannot be cut");
     }
 
     #[test]
     fn suspects_follow_the_clues() {
         let mut game = Bomb::new(user(1), user(2), false, 4, 0);
-        game.cut(0, 3).unwrap(); // bitişik → 2 ya da 4
+        game.cut(0, 3).unwrap(); // adjacent → 2 or 4
         assert_eq!(game.suspects(), vec![2, 4]);
-        game.cut(1, 0).unwrap(); // uzak → 2 elenir
+        game.cut(1, 0).unwrap(); // far → 2 is ruled out
         assert_eq!(game.suspects(), vec![4]);
     }
 
@@ -2323,10 +2340,13 @@ mod tests {
         for _ in 0..200 {
             let mut game = Bomb::new(user(1), user(2), true, 4, 0);
             game.cut(0, 3).unwrap();
-            // "Bitişik" ipucundan sonra bomba 2 ya da 4'tedir; bot kesin güvenli birini keser.
-            assert!(game.result.is_none(), "bot şüpheli kabloyu kesti");
+            // After an "adjacent" hint the bomb is at 2 or 4; the bot cuts a certainly safe wire.
+            assert!(game.result.is_none(), "the bot cut a suspicious wire");
             let (_, wire, _) = game.cuts[1];
-            assert!(![2, 4].contains(&wire), "bot şüpheli kabloyu kesti: {wire}");
+            assert!(
+                ![2, 4].contains(&wire),
+                "the bot cut a suspicious wire: {wire}"
+            );
             assert_eq!(game.turn, 0);
         }
     }
@@ -2335,10 +2355,11 @@ mod tests {
     fn bot_rival_opens_when_it_moves_first() {
         for _ in 0..50 {
             let game = Bomb::new(user(1), user(2), true, 8, 1);
-            // İlk hamlede ipucu yoktur: bot bombayı da kesebilir (1/9), bu oyunun kuralıdır.
+            // There is no hint on the first move: the bot may cut the bomb too (1/9), by the rules
+            // of the game.
             match game.result {
                 Some(BombResult::Exploded { loser }) => assert_eq!(loser, 1),
-                Some(other) => panic!("beklenmeyen sonuç: {other:?}"),
+                Some(other) => panic!("unexpected result: {other:?}"),
                 None => {
                     assert_eq!(game.turn, 0);
                     assert_eq!(game.cuts.len(), 1);
@@ -2367,8 +2388,8 @@ mod tests {
         let days: std::collections::HashSet<String> = (0..10)
             .map(|offset| fortune_response(user(42), user(42), day + offset).to_string())
             .collect();
-        assert!(days.len() > 1, "fal günden güne değişmeli");
-        // 21:00 UTC Türkiye'de gece yarısıdır.
+        assert!(days.len() > 1, "the fortune must change from day to day");
+        // 21:00 UTC is midnight in Turkey.
         assert_eq!(fortune_day(20 * 3600 + 3599), 0);
         assert_eq!(fortune_day(21 * 3600), 1);
     }

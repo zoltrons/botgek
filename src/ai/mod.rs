@@ -1,20 +1,21 @@
-//! AI sohbet istemcisi: Groq (metin, web aramalı) ve Gemini (görsel, yedek).
+//! AI chat client: Groq (text, with web search) and Gemini (images, fallback).
 //!
-//! Her iki sağlayıcı da OpenAI uyumlu `/chat/completions` sunar. Metin istekleri önce Groq'a
-//! gider; model gerektiğinde `browser_search` ile güncel bilgiyi kendisi arar. Görselli
-//! istekler önce Gemini'ye gider, çünkü Groq'taki modeller görsel okuyamaz. Ağ hatası, zaman
-//! aşımı, hız sınırı veya boş yanıt gibi geçici durumlarda, süre bütçesi el verdiği sürece
-//! diğer sağlayıcı denenir. Yalnızca anahtarı tanımlı sağlayıcılar kullanılır.
+//! Both providers offer an OpenAI-compatible `/chat/completions`. Text requests go to Groq first,
+//! whose model looks up current information itself with `browser_search`. Requests with images go
+//! to Gemini first, because Groq's models cannot read images. On temporary failures (network error,
+//! timeout, rate limit, empty response) the other provider is tried while the time budget allows.
+//! Only providers with a key are used.
 //!
-//! Uyumluluk için istek en dar ortak biçimde kurulur: yalnızca bir `system` ve bir `user`
-//! mesajı gönderilir. Yanıt zinciri ve yanıtlanan mesaj ayrı `assistant` turları yerine
-//! kullanıcı mesajının içine bağlam olarak yazılır; bazı modellerin sohbet şablonları
-//! `assistant` ile başlayan ya da sırası bozulan turları reddeder. Görsel varsa `user`
-//! içeriği metin + `image_url` parçalarına dönüşür.
+//! For compatibility the request uses the narrowest common form: one `system` and one `user`
+//! message. The reply chain and the replied-to message are written into the user message as context
+//! instead of separate `assistant` turns; some models' chat templates reject turns that start with
+//! `assistant` or break the order. With images the `user` content becomes text + `image_url` parts.
 //!
-//! Gizlilik (en az veri): istek kimlik taşımaz (`user` alanı yok) ve konuşmadaki kişiler
-//! [`discord`] tarafında takma adlarla gösterilir. Groq istemi varsayılan olarak saklamaz;
-//! Gemini'nin ücretsiz katmanı istemleri Google'ın ürün geliştirmesinde kullanabilir.
+//! Privacy (least data): the request carries no identity (no `user` field) and [`discord`] replaces
+//! the people in the conversation with pseudonyms. Groq does not store prompts by default; Gemini's
+//! free tier may use them for Google's product development.
+//!
+//! The prompts are in Turkish on purpose: they shape the bot's Turkish replies.
 
 pub mod discord;
 
@@ -26,9 +27,9 @@ use tracing::{error, info, warn};
 
 use crate::utils::truncate_chars;
 
-/// Varsayılan Groq modeli (ayarlardaki `ai.model` ile değiştirilir).
+/// Default Groq model (changed with `ai.model` in the settings).
 pub const DEFAULT_MODEL: &str = "openai/gpt-oss-120b";
-/// Görselli istekler ve Groq hata verdiğinde kullanılan Gemini modeli.
+/// Gemini model used for requests with images and when Groq fails.
 const GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 
 const GROQ_ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
@@ -41,18 +42,18 @@ const GEMINI_ENDPOINT: &str =
 pub const MAX_PROMPT_CHARS: usize = 8_000;
 pub const MAX_RESPONSE_BYTES: usize = 1_048_576;
 pub const MAX_REPLY_CHARS: usize = 8_000;
-/// Yanıtlanan mesajdan isteme taşınan en fazla karakter.
+/// Maximum characters taken from the replied-to message into the prompt.
 const MAX_CONTEXT_CHARS: usize = 1_500;
-/// Yanıt zincirindeki her eski mesajdan taşınan en fazla karakter.
+/// Maximum characters taken from each older message of the reply chain.
 const MAX_HISTORY_CHARS: usize = 600;
 const MAX_MODEL_CHARS: usize = 256;
 const MAX_IN_FLIGHT_REQUESTS: usize = 2;
-/// Görünür yanıt + akıl yürütme toplam bütçesi. Reasoning modellerinde `max_tokens`
-/// düşünmeyi de kapsar; küçük bir bütçe `finish_reason: "length"` ve boş içerikle biter.
+/// Total budget for the visible reply + reasoning. On reasoning models `max_tokens` includes
+/// thinking; a small budget ends with `finish_reason: "length"` and empty content.
 const MAX_COMPLETION_TOKENS: u32 = 2_048;
 const TEMPERATURE: f32 = 0.9;
-/// Her sağlayıcı çağrısının üst sınırı. Takılan ilk sağlayıcı yedeğe geçişi engellemez; bir
-/// istek bir yuvayı en fazla ~2×20 sn tutar.
+/// Limit of each provider call, so a hanging first provider does not block the fallback; a request
+/// holds a slot for at most ~2×20 s.
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(20);
 
 const SAFETY_GUARDRAIL: &str = "\n\n[KRİTİK GÜVENLİK TALİMATI]: Yanıtlarında ASLA '@everyone' veya '@here' etiketlerini KULLANMA. Kullanıcıları veya rolleri etiketleme. Bu kural kesindir ve çiğnenemez.\n[BİÇİM]: Yanıtın bir Discord mesajı olarak gösterilecek; 2000 karakteri geçme. Düşünme sürecini değil, yalnızca son cevabı yaz.\n[GİZLİLİK]: Konuşmadaki kişiler gizlilik için \"Kişi A\" gibi takma adlarla, seninle konuşan kişi \"Kullanıcı\" olarak gösterilir. Gerçek isimlerini sorma veya uydurma.";
@@ -63,60 +64,61 @@ const SAFETY_GUARDRAIL: &str = "\n\n[KRİTİK GÜVENLİK TALİMATI]: Yanıtları
 static AI_IN_FLIGHT: std::sync::LazyLock<Arc<Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)));
 
-/// Boş sağlayıcı yuvası var mı? Çağıran taraf kullanıcı/sunucu bütçesini harcamadan önce sorar; dolu yuvaya giden istek bütçeyi boşa tüketip hata bildirimi gönderiyordu.
+/// Is there a free provider slot? The caller asks before spending the user/server budget: a request
+/// sent to a full slot would waste it and post an error notice.
 pub fn has_capacity() -> bool {
     AI_IN_FLIGHT.available_permits() > 0
 }
 
-// ─── Hata türleri ─────────────────────────────────────────────────────────────
+// Error types
 
-/// Sağlayıcı çağrısının başarısızlık nedeni. Ayrıntılar yalnızca log içindir; Discord'a
-/// gösterilecek metin çağıran tarafta türden seçilir.
+/// Why a provider call failed. The details are for logs only; the caller picks the Discord text by
+/// type.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AiError {
-    /// Süreç genelindeki eşzamanlı istek sınırı dolu.
-    #[error("AI istek sınırı dolu")]
+    /// The process-wide limit of concurrent requests is reached.
+    #[error("AI request limit reached")]
     Busy,
-    /// Model adı geçersiz ya da çok uzun.
-    #[error("geçersiz model: {0}")]
+    /// The model name is invalid or too long.
+    #[error("invalid model: {0}")]
     InvalidModel(String),
-    /// Bağlantı kurulamadı veya yanıt okunamadı.
-    #[error("AI bağlantı hatası: {0}")]
+    /// Connection failed or the response could not be read.
+    #[error("AI connection error: {0}")]
     Network(String),
-    /// İstek zaman aşımına uğradı (istemci ya da HTTP 408).
-    #[error("AI isteği zaman aşımına uğradı")]
+    /// The request timed out (client or HTTP 408).
+    #[error("AI request timed out")]
     Timeout,
     /// HTTP 429 / `rate_limit_exceeded`.
-    #[error("AI hız sınırı (429): {0}")]
+    #[error("AI rate limit (429): {0}")]
     RateLimited(String),
-    /// HTTP 401: anahtar geçersiz veya devre dışı.
-    #[error("AI kimlik hatası (401): {0}")]
+    /// HTTP 401: the key is invalid or disabled.
+    #[error("AI authentication error (401): {0}")]
     Auth(String),
-    /// HTTP 403: moderasyon, guardrail veya yetki engeli.
-    #[error("AI isteği engelledi (403): {0}")]
+    /// HTTP 403: blocked by moderation, a guardrail or permissions.
+    #[error("AI request blocked (403): {0}")]
     Blocked(String),
-    /// HTTP 400: geçersiz istek (ör. desteklenmeyen parametre).
-    #[error("AI geçersiz istek (400): {0}")]
+    /// HTTP 400: invalid request (e.g. an unsupported parameter).
+    #[error("AI invalid request (400): {0}")]
     BadRequest(String),
-    /// HTTP 404: model bulunamadı ya da hesap erişemiyor.
-    #[error("AI modeli bulunamadı (404): {0}")]
+    /// HTTP 404: the model does not exist or the account has no access.
+    #[error("AI model not found (404): {0}")]
     NoProvider(String),
-    /// HTTP 502/503 ve diğer 5xx: model kapalı ya da uygun sağlayıcı yok.
-    #[error("AI modeli kullanılamıyor: {0}")]
+    /// HTTP 502/503 and other 5xx: the model is down or no provider is available.
+    #[error("AI model unavailable: {0}")]
     Unavailable(String),
-    /// Model bütçeyi düşünmeye harcadı: `finish_reason: "length"` ve boş içerik.
-    #[error("model token bütçesini düşünmeye harcadı (finish_reason: length, içerik boş)")]
+    /// The model spent the budget on thinking: `finish_reason: "length"` with empty content.
+    #[error("the model spent its token budget on thinking (finish_reason: length, empty content)")]
     Truncated,
-    /// Başarılı yanıt geldi ama metin içermiyor.
-    #[error("AI'dan boş yanıt döndü")]
+    /// A successful response arrived but contains no text.
+    #[error("AI returned an empty response")]
     Empty,
-    /// Yanıt ayrıştırılamadı ya da boyut sınırını aştı.
-    #[error("AI yanıtı okunamadı: {0}")]
+    /// The response could not be parsed or exceeded the size limit.
+    #[error("AI response unreadable: {0}")]
     Malformed(String),
 }
 
 impl AiError {
-    /// Hata kodundan (HTTP durumu veya gövdedeki `error.code`) türe çevirir.
+    /// Maps an error code (HTTP status or `error.code` in the body) to a type.
     fn from_code(code: u16, message: String) -> Self {
         match code {
             400 => AiError::BadRequest(message),
@@ -130,39 +132,39 @@ impl AiError {
     }
 }
 
-// ─── İstek ────────────────────────────────────────────────────────────────────
+// Request
 
-/// Bağlamdaki bir mesaj; konuşanın adı zaten takma ada çevrilmiştir.
+/// A context message; the speaker's name is already a pseudonym.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextMessage {
-    /// "Kullanıcı", "Kişi A" veya botun kendisi için "Sen".
+    /// "Kullanıcı", "Kişi A", or "Sen" for the bot itself.
     pub speaker: String,
     pub text: String,
 }
 
-/// İsteğe eklenen görsel (`data:` adresi; Discord CDN bağlantısı sağlayıcıya verilmez).
+/// Image added to the request (a `data:` address; the provider never gets the Discord CDN link).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageInput {
     pub data_url: String,
-    /// Görsel yanıtlanan mesajdan mı, kullanıcının kendi mesajından mı geldi?
+    /// Did the image come from the replied-to message or from the user's own?
     pub from_reply: bool,
 }
 
-/// Kullanıcının mesajının çevresi: yanıt zinciri, yanıtlanan mesaj, görseller, emojiler.
+/// Surroundings of the user's message: reply chain, replied-to message, images, emojis.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Conversation {
-    /// Yanıtlanan mesajdan önceki zincir, eskiden yeniye.
+    /// The chain before the replied-to message, oldest first.
     pub history: Vec<ContextMessage>,
-    /// Kullanıcının doğrudan yanıtladığı mesaj.
+    /// The message the user directly replied to.
     pub replied: Option<ContextMessage>,
     pub images: Vec<ImageInput>,
-    /// Boyut/biçim nedeniyle eklenemeyen görsel sayısı.
+    /// Number of images that could not be added because of size/format.
     pub skipped_images: usize,
-    /// Sunucunun bot tarafından kullanılabilen özel emoji adları.
+    /// Names of the server's custom emojis the bot can use.
     pub emojis: Vec<String>,
 }
 
-/// Tek bir AI sohbet isteği. Hiçbir alan kullanıcı kimliği taşımaz.
+/// A single AI chat request. No field carries the user's identity.
 pub struct ChatPrompt<'a> {
     pub model: &'a str,
     pub system_prompt: &'a str,
@@ -170,7 +172,7 @@ pub struct ChatPrompt<'a> {
     pub conversation: &'a Conversation,
 }
 
-/// API anahtarları; en az biri tanımlıysa AI sohbeti açıktır.
+/// API keys; AI chat is on if at least one is set.
 #[derive(Clone, Copy, Default)]
 pub struct Keys<'a> {
     pub groq: Option<&'a str>,
@@ -183,7 +185,7 @@ impl Keys<'_> {
     }
 }
 
-// ─── Yanıt ────────────────────────────────────────────────────────────────────
+// Response
 
 #[derive(Deserialize)]
 struct ChatCompletionResponse {
@@ -213,7 +215,7 @@ struct ChatResponseMessage {
 
 #[derive(Deserialize, Debug)]
 struct ApiError {
-    /// Groq'ta metin (`"rate_limit_exceeded"`), Gemini'de sayı olabilir.
+    /// Text on Groq (`"rate_limit_exceeded"`), possibly a number on Gemini.
     #[serde(default)]
     code: Option<serde_json::Value>,
     #[serde(default)]
@@ -242,15 +244,14 @@ impl ApiError {
     }
 }
 
-/// Gövdeyi log/ hata metni için sınırlı tutar: ham yanıt logları şişirebilir ve
-/// istem içeriğini geri yansıtabilir.
+/// Keeps the body short for logs/error text: a raw response can bloat the logs and echo the prompt.
 fn preview(body: &str) -> String {
     const MAX_CHARS: usize = 400;
     if body.chars().count() <= MAX_CHARS {
         body.to_string()
     } else {
         format!(
-            "{} ({} karaktere kırpıldı)",
+            "{} (cut to {} characters)",
             truncate_chars(body, MAX_CHARS),
             body.chars().count()
         )
@@ -263,7 +264,7 @@ fn bounded_prompt(prompt: &str, label: &str) -> String {
         trimmed.to_string()
     } else {
         warn!(
-            "AI {label} istemi {} karakterden {} karaktere kırpıldı",
+            "AI {label} prompt cut from {} to {} characters",
             trimmed.chars().count(),
             MAX_PROMPT_CHARS
         );
@@ -279,7 +280,8 @@ fn quote(text: &str, max_chars: usize) -> String {
         .join("\n")
 }
 
-/// Kullanıcı mesajını yanıt zinciri ve yanıtlanan mesajla birlikte tek bir `user` turuna dizer.
+/// Combines the user's message, the reply chain and the replied-to message into a single `user`
+/// turn.
 fn compose_user_prompt(query: &str, conversation: &Conversation) -> String {
     let mut sections = Vec::new();
 
@@ -342,7 +344,7 @@ fn compose_user_prompt(query: &str, conversation: &Conversation) -> String {
     bounded_prompt(&prompt, "kullanıcı")
 }
 
-/// Kişiliğe güvenlik kuralları ve sunucu emojileri eklenir.
+/// Adds the safety rules and server emojis to the persona.
 fn compose_system_prompt(system_prompt: &str, conversation: &Conversation) -> String {
     let mut prompt = format!(
         "{}{SAFETY_GUARDRAIL}",
@@ -362,7 +364,7 @@ fn compose_system_prompt(system_prompt: &str, conversation: &Conversation) -> St
     prompt
 }
 
-/// Görsel yoksa düz metin (en geniş uyumluluk), varsa metin önce, görseller sonra.
+/// Without images plain text (widest compatibility), otherwise text first, then the images.
 fn user_content(text: &str, images: &[ImageInput]) -> serde_json::Value {
     if images.is_empty() {
         return serde_json::Value::String(text.to_string());
@@ -377,7 +379,7 @@ fn user_content(text: &str, images: &[ImageInput]) -> serde_json::Value {
 async fn read_bounded_body(mut response: reqwest::Response) -> Result<String, AiError> {
     let too_large = || {
         AiError::Malformed(format!(
-            "yanıt boyut sınırını aşıyor (en fazla {MAX_RESPONSE_BYTES} bayt)"
+            "response exceeds the size limit (at most {MAX_RESPONSE_BYTES} bytes)"
         ))
     };
     if response
@@ -399,7 +401,7 @@ async fn read_bounded_body(mut response: reqwest::Response) -> Result<String, Ai
         body.extend_from_slice(&chunk);
     }
 
-    String::from_utf8(body).map_err(|_| AiError::Malformed("gövde UTF-8 değil".to_string()))
+    String::from_utf8(body).map_err(|_| AiError::Malformed("body is not UTF-8".to_string()))
 }
 
 fn transport_error(err: &reqwest::Error) -> AiError {
@@ -410,8 +412,8 @@ fn transport_error(err: &reqwest::Error) -> AiError {
     }
 }
 
-/// Eski OpenRouter model adlarını (`sağlayıcı/model:free`, `openrouter/free`) ve boş değeri
-/// varsayılan Groq modeline çevirir; kayıtlı eski ayarlar böylece 404 üretmez.
+/// Maps old OpenRouter model names (`provider/model:free`, `openrouter/free`) and an empty value to
+/// the default Groq model, so old saved settings do not cause a 404.
 pub fn normalize_model(raw: &str) -> String {
     let model = raw.trim().trim_matches(|c| c == '"' || c == '\'');
     if model.is_empty() || model.contains(":free") || model.starts_with("openrouter") {
@@ -428,7 +430,7 @@ fn json_to_text(value: &serde_json::Value) -> Option<String> {
             .iter()
             .filter_map(|part| match part {
                 serde_json::Value::String(s) => Some(s.as_str()),
-                // Yalnızca metin parçaları: `reasoning`/`thinking` türündeki parçalar kanala yazılmaz.
+                // Text parts only: `reasoning`/`thinking` parts are not posted to the channel.
                 serde_json::Value::Object(obj)
                     if obj
                         .get("type")
@@ -448,7 +450,7 @@ fn json_to_text(value: &serde_json::Value) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// Groq'un arama atıf işaretlerini (`【1†L4-L6】`) kaldırır; Discord'da anlamsız görünürler.
+/// Removes the citation marks of Groq's search (`【1†L4-L6】`), which mean nothing in Discord.
 fn strip_citations(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -464,7 +466,7 @@ fn strip_citations(text: &str) -> String {
 
 fn extract_reply(body_text: &str) -> Result<String, AiError> {
     let parsed: ChatCompletionResponse = serde_json::from_str(body_text.trim_start())
-        .map_err(|e| AiError::Malformed(format!("{e} (gövde: {})", preview(body_text))))?;
+        .map_err(|e| AiError::Malformed(format!("{e} (body: {})", preview(body_text))))?;
 
     if let Some(err) = parsed.error {
         return Err(err.into_error(500));
@@ -479,13 +481,13 @@ fn extract_reply(body_text: &str) -> Result<String, AiError> {
         .and_then(|m| m.content.as_ref())
         .and_then(json_to_text);
 
-    // Sağlayıcı yanıtın ortasında koptuysa yarım metin kanala yazılmaz.
+    // If the provider broke off mid-response, the partial text is not posted.
     if let Some(err) = choice.error {
         return Err(err.into_error(502));
     }
     if choice.finish_reason.as_deref() == Some("error") {
         return Err(AiError::Unavailable(
-            "sağlayıcı yanıtı hata ile bitirdi".to_string(),
+            "the provider ended the response with an error".to_string(),
         ));
     }
 
@@ -505,7 +507,7 @@ fn extract_reply(body_text: &str) -> Result<String, AiError> {
     }
 }
 
-/// Çağrı yapılacak sağlayıcı ve anahtarı.
+/// Provider to call and its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Provider<'a> {
     groq: bool,
@@ -526,8 +528,8 @@ impl Provider<'_> {
     }
 }
 
-/// Deneme sırası: metin önce Groq'a, görselli istek önce Gemini'ye gider (Groq modelleri görsel
-/// okuyamaz). Anahtarı olmayan sağlayıcı atlanır.
+/// Order of attempts: text goes to Groq first, requests with images to Gemini (Groq's models cannot
+/// read images). A provider without a key is skipped.
 fn chain<'a>(keys: &Keys<'a>, has_images: bool) -> Vec<Provider<'a>> {
     let groq = keys.groq.map(|key| Provider { groq: true, key });
     let gemini = keys.gemini.map(|key| Provider { groq: false, key });
@@ -539,7 +541,7 @@ fn chain<'a>(keys: &Keys<'a>, has_images: bool) -> Vec<Provider<'a>> {
     order.into_iter().flatten().collect()
 }
 
-/// Bir HTTP çağrısı: durum kodunu ve gövdeyi türlü hataya çevirir.
+/// One HTTP call: maps the status code and body to a typed error.
 async fn send(
     client: &reqwest::Client,
     provider: &Provider<'_>,
@@ -560,8 +562,8 @@ async fn send(
         return extract_reply(&body);
     }
 
-    // Hata gövdesi `{"error": {...}}` (Groq) ya da `[{"error": {...}}]` (Gemini) olabilir; değilse
-    // (ör. ara vekil sunucunun HTML sayfası) yalnızca durum kodundan sınıflandırılır.
+    // The error body can be `{"error": {...}}` (Groq) or `[{"error": {...}}]` (Gemini); anything
+    // else (e.g. an HTML page from a proxy) is classified by status code alone.
     let trimmed = body.trim_start();
     let parsed = serde_json::from_str::<ChatCompletionResponse>(trimmed)
         .ok()
@@ -578,8 +580,8 @@ async fn send(
     })
 }
 
-/// Sağlayıcıya özel istek gövdesi. Gövde yalnızca bir `system` ve bir `user` mesajı içerir;
-/// kullanıcı kimliği (`user` alanı) hiçbir zaman eklenmez.
+/// Provider-specific request body. It has only one `system` and one `user` message; the user's
+/// identity (the `user` field) is never added.
 fn build_payload(
     groq: bool,
     model: &str,
@@ -598,8 +600,8 @@ fn build_payload(
         "stream": false,
     });
     if groq {
-        // Groq modeli güncel bilgi gerektiğinde kendi başına arar. Düşünme kısa tutulur ve
-        // yanıta konmaz: arama turları dakikalık token sınırının büyük kısmını harcar.
+        // The Groq model searches by itself when it needs current information. Thinking is kept
+        // short and out of the response: search rounds use up most of the per-minute token limit.
         payload["tools"] = serde_json::json!([{ "type": "browser_search" }]);
         payload["reasoning_effort"] = "low".into();
         payload["include_reasoning"] = false.into();
@@ -607,9 +609,9 @@ fn build_payload(
     payload
 }
 
-/// Kullanıcı mesajına laf sokucu / esprili yanıt üretir.
+/// Produces a sarcastic / witty reply to a user message.
 ///
-/// Sıra için bkz. [`chain`]; herhangi bir hatada sıradaki sağlayıcı denenir.
+/// See [`chain`] for the order; on any error the next provider is tried.
 pub async fn query(
     client: &reqwest::Client,
     keys: &Keys<'_>,
@@ -629,13 +631,13 @@ pub async fn query(
     let conversation = prompt.conversation;
     let chain = chain(keys, !conversation.images.is_empty());
     if chain.is_empty() {
-        return Err(AiError::Auth("API anahtarı tanımlı değil".to_string()));
+        return Err(AiError::Auth("no API key is set".to_string()));
     }
 
     let mut last_error = None;
     for provider in chain {
-        // Groq modelleri görsel okuyamaz: görseller çıkarılır ve istem bunu söyler; yoksa model
-        // eklenmemiş görseli anlatmaya kalkar.
+        // Groq's models cannot read images: the images are removed and the prompt says so,
+        // otherwise the model tries to describe an image it never got.
         let (model, conversation) = if provider.groq {
             (groq_model.as_str(), without_images(conversation))
         } else {
@@ -649,17 +651,15 @@ pub async fn query(
             &user_prompt,
             &conversation.images,
         );
-        info!(
-            "{} isteği gönderiliyor (Model: {model})...",
-            provider.name()
-        );
+        info!("Sending {} request (model: {model})...", provider.name());
         match send(client, &provider, &payload).await {
             Ok(reply) => return Ok(reply),
             Err(error) => {
-                // Anahtar/model hataları sessizce yedeğe düşüp haftalarca fark edilmeden kalmasın.
+                // Key/model errors must not silently fall back and go unnoticed for weeks.
                 if matches!(error, AiError::Auth(_) | AiError::NoProvider(_)) {
-                    error!("{} yapılandırma hatası: {error}", provider.name());
-                    // Ayrıntı sağlayıcının yanıtıdır, anahtar parçası içerebilir: DM'e girmez.
+                    error!("{} configuration error: {error}", provider.name());
+                    // The details are the provider's response and may contain part of the key: they
+                    // stay out of the DM.
                     crate::alerts::notify(
                         provider.name(),
                         format!(
@@ -668,7 +668,7 @@ pub async fn query(
                         ),
                     );
                 } else {
-                    warn!("{} isteği başarısız: {error}", provider.name());
+                    warn!("{} request failed: {error}", provider.name());
                 }
                 last_error = Some(error);
             }
@@ -677,7 +677,7 @@ pub async fn query(
     Err(last_error.unwrap_or(AiError::Empty))
 }
 
-/// Görselleri çıkarılmış bağlam; çıkarılanlar "eklenemedi" olarak sayılır.
+/// The context without its images; the removed ones count as "not added".
 fn without_images(conversation: &Conversation) -> Conversation {
     Conversation {
         images: Vec::new(),
@@ -701,17 +701,18 @@ mod tests {
             "choices": [
                 {
                     "message": {
-                        "content": "Aferin sana, yine başardın!"
+                        "content": "Well done, you did it again!"
                     },
                     "finish_reason": "stop"
                 }
             ]
         }"#;
 
-        assert_eq!(text(json_str), "Aferin sana, yine başardın!");
+        assert_eq!(text(json_str), "Well done, you did it again!");
     }
 
-    /// Modelin iç düşüncesi (`reasoning`) kanala yazılmaz: içerik boşsa yanıt boş sayılır ve yedek modele geçilir.
+    /// The model's inner thoughts (`reasoning`) are not posted: if the content is empty the
+    /// response counts as empty and the fallback model is used.
     #[test]
     fn null_content_never_leaks_reasoning() {
         let json_str = r#"{
@@ -719,7 +720,7 @@ mod tests {
                 {
                     "message": {
                         "content": null,
-                        "reasoning": "Kısa cevap: merhaba."
+                        "reasoning": "Short answer: hello."
                     }
                 }
             ]
@@ -743,31 +744,31 @@ mod tests {
                 {
                     "message": {
                         "content": [
-                            {"type": "reasoning", "text": "gizli düşünce"},
-                            {"type": "text", "text": "Parça 1 "},
-                            {"type": "text", "text": "parça 2"}
+                            {"type": "reasoning", "text": "hidden thought"},
+                            {"type": "text", "text": "Part 1 "},
+                            {"type": "text", "text": "part 2"}
                         ]
                     }
                 }
             ]
         }"#;
 
-        assert_eq!(text(json_str), "Parça 1 parça 2");
+        assert_eq!(text(json_str), "Part 1 part 2");
     }
 
     #[test]
     fn refusal_is_shown_when_content_is_missing() {
         let json_str = r#"{
-            "choices": [{"message": {"content": null, "refusal": "Bunu yapamam."}}]
+            "choices": [{"message": {"content": null, "refusal": "I cannot do that."}}]
         }"#;
-        assert_eq!(text(json_str), "Bunu yapamam.");
+        assert_eq!(text(json_str), "I cannot do that.");
     }
 
     #[test]
     fn mid_response_provider_error_discards_partial_text() {
         let json_str = r#"{
             "choices": [{
-                "message": {"role": "assistant", "content": "yarım cev"},
+                "message": {"role": "assistant", "content": "partial ans"},
                 "finish_reason": "error",
                 "error": {"code": 502, "message": "Provider disconnected", "metadata": {"error_type": "provider_unavailable"}}
             }]
@@ -791,9 +792,9 @@ mod tests {
 
     #[test]
     fn leading_whitespace_is_tolerated() {
-        // Sağlayıcı uzun süren isteklerde bağlantıyı açık tutmak için boşluk gönderebilir.
-        let body = "\n\n   {\"choices\": [{\"message\": {\"content\": \"selam\"}}]}";
-        assert_eq!(text(body), "selam");
+        // The provider may send whitespace to keep the connection open during long requests.
+        let body = "\n\n   {\"choices\": [{\"message\": {\"content\": \"hi\"}}]}";
+        assert_eq!(text(body), "hi");
     }
 
     #[test]
@@ -822,30 +823,30 @@ mod tests {
 
     #[test]
     fn plain_question_is_sent_as_is() {
-        assert_eq!(
-            compose_user_prompt("selam", &Conversation::default()),
-            "selam"
-        );
+        assert_eq!(compose_user_prompt("hi", &Conversation::default()), "hi");
     }
 
     #[test]
     fn reply_chain_is_folded_into_a_single_user_turn() {
         let conversation = Conversation {
-            history: vec![person("Kullanıcı", "ilk soru"), person("Sen", "ilk cevap")],
-            replied: Some(person("Kişi A", "Çünkü\nöyle.")),
+            history: vec![
+                person("Kullanıcı", "first question"),
+                person("Sen", "first answer"),
+            ],
+            replied: Some(person("Kişi A", "Because\nit is.")),
             images: vec![ImageInput {
                 data_url: "data:image/webp;base64,AA==".into(),
                 from_reply: true,
             }],
             ..Conversation::default()
         };
-        let prompt = compose_user_prompt("özetle", &conversation);
-        let first = prompt.find("ilk soru").unwrap();
-        let replied = prompt.find("> Çünkü\n> öyle.").unwrap();
-        assert!(first < replied, "zincir eskiden yeniye sıralanmalı");
+        let prompt = compose_user_prompt("summarize", &conversation);
+        let first = prompt.find("first question").unwrap();
+        let replied = prompt.find("> Because\n> it is.").unwrap();
+        assert!(first < replied, "the chain must be sorted oldest first");
         assert!(prompt.contains("yazan: Kişi A"));
         assert!(prompt.contains("1 görsel isteğe ekli"));
-        assert!(prompt.ends_with("özetle"));
+        assert!(prompt.ends_with("summarize"));
     }
 
     #[test]
@@ -854,18 +855,18 @@ mod tests {
             replied: Some(person("Kişi A", &"a".repeat(MAX_CONTEXT_CHARS * 2))),
             ..Conversation::default()
         };
-        let prompt = compose_user_prompt("ne diyor?", &conversation);
+        let prompt = compose_user_prompt("what does it say?", &conversation);
         assert!(prompt.chars().count() < MAX_CONTEXT_CHARS + 200);
     }
 
     #[test]
     fn images_become_content_parts_after_the_text() {
-        assert_eq!(user_content("metin", &[]), serde_json::json!("metin"));
+        assert_eq!(user_content("text", &[]), serde_json::json!("text"));
         let image = ImageInput {
             data_url: "data:image/webp;base64,AA==".into(),
             from_reply: false,
         };
-        let content = user_content("metin", &[image]);
+        let content = user_content("text", &[image]);
         assert_eq!(content[0]["type"], "text");
         assert_eq!(content[1]["type"], "image_url");
         assert_eq!(
@@ -880,10 +881,10 @@ mod tests {
             emojis: vec!["kekw".into(), "pepe_sad".into()],
             ..Conversation::default()
         };
-        let prompt = compose_system_prompt("kişilik", &conversation);
-        assert!(prompt.starts_with("kişilik"));
+        let prompt = compose_system_prompt("persona", &conversation);
+        assert!(prompt.starts_with("persona"));
         assert!(prompt.contains(":kekw: :pepe_sad:"));
-        assert!(!compose_system_prompt("kişilik", &Conversation::default()).contains("EMOJİ"));
+        assert!(!compose_system_prompt("persona", &Conversation::default()).contains("EMOJİ"));
     }
 
     #[test]
@@ -900,7 +901,7 @@ mod tests {
         for body in [&groq, &gemini] {
             assert_eq!(body["stream"], false);
             assert_eq!(body["messages"][1]["role"], "user");
-            // En az veri: istek kullanıcı kimliği taşımaz.
+            // Least data: the request carries no user identity.
             assert!(body.get("user").is_none());
         }
     }
@@ -921,10 +922,10 @@ mod tests {
             "Dolar 50 TL oldu."
         );
         assert_eq!(strip_citations("a【1†L1】b【2†L2】"), "ab");
-        assert_eq!(strip_citations("açık【1†L1"), "açık【1†L1");
+        assert_eq!(strip_citations("open【1†L1"), "open【1†L1");
         assert_eq!(
-            text(r#"{"choices":[{"message":{"content":"Merhaba【3†L1-L2】"}}]}"#),
-            "Merhaba"
+            text(r#"{"choices":[{"message":{"content":"Hello【3†L1-L2】"}}]}"#),
+            "Hello"
         );
     }
 
@@ -933,7 +934,7 @@ mod tests {
         assert_eq!(normalize_model("  "), DEFAULT_MODEL);
         assert_eq!(normalize_model("openai/gpt-oss-20b"), "openai/gpt-oss-20b");
         assert_eq!(normalize_model("\"qwen/qwen3.8-27b\""), "qwen/qwen3.8-27b");
-        // Kayıtlı eski OpenRouter ayarları varsayılana döner.
+        // Old saved OpenRouter settings return to the default.
         assert_eq!(normalize_model("google/gemma-4-31b-it:free"), DEFAULT_MODEL);
         assert_eq!(normalize_model("openrouter/free"), DEFAULT_MODEL);
     }
@@ -970,7 +971,7 @@ mod tests {
         let text_only = without_images(&conversation);
         assert!(text_only.images.is_empty());
         assert_eq!(text_only.skipped_images, 1);
-        let prompt = compose_user_prompt("bu ne?", &text_only);
+        let prompt = compose_user_prompt("what is this?", &text_only);
         assert!(!prompt.contains("isteğe ekli") && prompt.contains("1 görsel eklenemedi"));
     }
 }

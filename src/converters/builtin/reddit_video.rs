@@ -1,18 +1,18 @@
-//! Reddit (v.redd.it) videolarını **sesli tek MP4**'e birleştirir.
+//! Merges Reddit (v.redd.it) videos into a **single MP4 with sound**.
 //!
-//! Reddit video ve sesi ayrı akışlarda tutar: `CMAF_{h}.m3u8/mp4` **video-only**, `CMAF_AUDIO_*`
-//! **ses-only**. Projede **ffmpeg yok**; bu yüzden birleştirme, saf Rust **`hls-transmux`** ile
-//! **yeniden kodlama yapılmadan** (örnekler opak kalır, yalnızca konteyner yeniden yazılır)
-//! yapılır: master playlist çözülür, video ve ses medya playlist'leri **iki ayrı girdi** olarak
-//! (`MultiTrackInputs::with_audio`) tek oturuma verilir ve çıktı tek MP4 olur.
+//! Reddit keeps video and audio in separate streams: `CMAF_{h}.m3u8/mp4` is **video-only**,
+//! `CMAF_AUDIO_*` is **audio-only**. The project has **no ffmpeg**, so pure-Rust **`hls-transmux`**
+//! merges them **without re-encoding** (samples stay opaque, only the container is rewritten): the
+//! master playlist is resolved, the video and audio media playlists go into one session as **two
+//! inputs** (`MultiTrackInputs::with_audio`) and the output is a single MP4.
 //!
-//! Kaynaklar (master playlist + parçalar) v.redd.it CDN'inden **kimliksiz** erişilebilir; ek
-//! proxy gerekmez. HTTP, kendi `reqwest` istemcimizle sağlanır (`Source` uygulaması): böylece
-//! crate'in opsiyonel `default-source` özelliği kapalı kalır ve ikinci bir `reqwest` sürümü
-//! indirilmez.
+//! The sources (master playlist + segments) are available from the v.redd.it CDN **without
+//! authentication**; no proxy is needed. HTTP goes through our own `reqwest` client (a `Source`
+//! implementation), so the crate's optional `default-source` feature stays off and no second
+//! `reqwest` version is pulled in.
 //!
-//! Birleştirme **yalnızca video ek olarak gönderilecekken** çağrılır (`attach_videos`); sığmazsa
-//! ya da hata olursa çağıran taraf sessiz kart videosuna düşer.
+//! Merging happens **only when the video will be sent as an attachment** (`attach_videos`); if it
+//! does not fit or fails, the caller falls back to the silent card video.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -38,24 +38,26 @@ use super::media::MediaFile;
 use super::{REQUEST_TIMEOUT, USER_AGENT};
 use crate::utils::read_limited_bytes;
 
-/// Tek bir parça (segment) okuması için üst sınır: 16 MB.
+/// Upper limit for reading a single segment: 16 MB.
 ///
-/// HLS parçaları genelde birkaç yüz KB'dir; BYTERANGE kullanılmayan listelerde parça tek dosyanın
-/// tamamı olabilir — bu yüzden kart medya sınırından (`MAX_BODY_BYTES` = 2 MB) geniş tutulur.
+/// HLS segments are usually a few hundred KB; in lists without BYTERANGE a segment can be the whole
+/// file, so this is larger than the card media limit (`MAX_BODY_BYTES` = 2 MB).
 const MAX_PART_BYTES: usize = 16 * 1024 * 1024;
-/// Oturum kuyruğundaki en fazla parça (video + ses); boyut ve süre bütçesi asıl sınırı koyar.
+/// Maximum segments (video + audio) in the session queue; the size and time budgets are the real
+/// limit.
 const MAX_QUEUED_SEGMENTS: usize = 2048;
-/// En küçük varyant dışındakilerin payı: iki üst kaliteden sonra en küçüğe bütçenin üçte biri kalır.
+/// Share of every variant but the smallest: after the top two qualities a third of the budget is
+/// left for it.
 const UPPER_VARIANT_BUDGET: Duration = Duration::from_millis(1_666);
 const MERGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-/// Birleştirmeler arasında v.redd.it bağlantısının havuzda tutulduğu süre.
+/// How long the v.redd.it connection stays in the pool between merges.
 const MERGE_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 static MERGE_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 
-/// `v.redd.it/{id}/...` bağlantısından video kimliğini çıkarır (`4ilyyn689buh1` gibi). Yorumlara
-/// gömülü videolar `v.redd.it/link/{gönderi}/asset/{id}/...` altında durur; kimlik o zaman bu
-/// yolun tamamıdır, master playlist de aynı klasörde bulunur.
+/// Extracts the video id from a `v.redd.it/{id}/...` link (such as `4ilyyn689buh1`). Videos
+/// embedded in comments live under `v.redd.it/link/{post}/asset/{id}/...`; the id is then that
+/// whole path, and the master playlist is in the same folder.
 fn video_id_from_url(url: &str) -> Option<String> {
     let rest = url.split("v.redd.it/").nth(1)?;
     let path = rest.split(['?', '#']).next()?;
@@ -70,23 +72,23 @@ fn video_id_from_url(url: &str) -> Option<String> {
         .then(|| id.join("/"))
 }
 
-/// Video kimliğinden HLS master playlist bağlantısını üretir.
+/// Builds the HLS master playlist link from the video id.
 fn master_playlist_url(video_id: &str) -> String {
     format!("https://v.redd.it/{video_id}/HLSPlaylist.m3u8")
 }
 
-/// Master playlist'ten seçilebilir bir varyant.
+/// A selectable variant of the master playlist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Variant {
-    /// Bildirilen bant genişliği (bps) — yüksekten düşüğe sıralama için kullanılır.
+    /// Declared bandwidth (bps), used to sort from high to low.
     bandwidth: u64,
-    /// Video medya playlist adresi (master'a göre göreli olabilir).
+    /// Address of the video media playlist (may be relative to the master).
     video: String,
-    /// Bu varyantın `AUDIO="grup"` eşleşmesinden bulunan ses medya playlist adresi.
+    /// Address of the audio media playlist matched by this variant's `AUDIO="group"`.
     audio: Option<String>,
 }
 
-/// `KEY=VALUE,KEY="VALUE"` biçimindeki HLS özniteliklerini çözer.
+/// Parses HLS attributes of the form `KEY=VALUE,KEY="VALUE"`.
 fn parse_attributes(input: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let mut key = String::new();
@@ -117,10 +119,10 @@ fn parse_attributes(input: &str) -> HashMap<String, String> {
     map
 }
 
-/// HLS **master** playlist'ini çözümler.
+/// Parses an HLS **master** playlist.
 ///
-/// Reddit sesi ayrı rendition olarak verir (`#EXT-X-MEDIA:TYPE=AUDIO`); bu yüzden
-/// `EXT-X-STREAM-INF` satırındaki `AUDIO="grup"` değeri ilgili ses playlist'ine eşlenir.
+/// Reddit offers audio as a separate rendition (`#EXT-X-MEDIA:TYPE=AUDIO`), so `AUDIO="group"` in
+/// the `EXT-X-STREAM-INF` line is mapped to the matching audio playlist.
 fn parse_master_playlist(text: &str) -> Vec<Variant> {
     let mut audio_groups: HashMap<String, String> = HashMap::new();
     let mut variants: Vec<Variant> = Vec::new();
@@ -156,7 +158,7 @@ fn parse_master_playlist(text: &str) -> Vec<Variant> {
             continue;
         }
 
-        // Varyant URI'si `EXT-X-STREAM-INF` satırından sonraki ilk yorum olmayan satırdır.
+        // The variant URI is the first non-comment line after `EXT-X-STREAM-INF`.
         if let Some((bandwidth, audio_group)) = pending.take() {
             let audio = audio_group.and_then(|group| audio_groups.get(&group).cloned());
             variants.push(Variant {
@@ -170,8 +172,8 @@ fn parse_master_playlist(text: &str) -> Vec<Variant> {
     variants
 }
 
-/// En yüksek bant genişlikli video varyantının sessiz MP4 dosya adı (`CMAF_720.m3u8` →
-/// `CMAF_720.mp4`); Reddit her video listesinin yanında aynı adlı MP4'ü de yayınlar.
+/// Silent MP4 file name of the video variant with the highest bandwidth (`CMAF_720.m3u8` →
+/// `CMAF_720.mp4`); Reddit publishes an MP4 of the same name next to every video playlist.
 pub(super) fn top_video_mp4(master: &str) -> Option<String> {
     let top = parse_master_playlist(master)
         .into_iter()
@@ -181,12 +183,12 @@ pub(super) fn top_video_mp4(master: &str) -> Option<String> {
     safe.then(|| format!("{stem}.mp4"))
 }
 
-/// Denenecek varyant sırası: en yüksek, orta ve en düşük kalite (yinelenen adresler atılır).
+/// Variants to try: highest, middle and lowest quality (duplicate addresses dropped).
 ///
-/// Böylece yüksek kalite Discord ek limitini aşarsa doğrudan en düşüğe düşmek yerine ara
-/// çözünürlük denenir. Son basamak **toplam** bant genişliği en düşük eşleşmedir: Reddit aynı
-/// videoyu iki ses kalitesiyle listeler ve en düşük video 128 kbps sesle sınırı aşabilir
-/// (ölçülen: 5,5 dk'lık videoda 220p + 128k = 10,2 MB, 220p + 64k = 7,45 MB).
+/// If the high quality exceeds Discord's attachment limit, a middle resolution is tried before the
+/// lowest. The last step is the combination with the lowest **total** bandwidth: Reddit lists the
+/// same video with two audio qualities, and the lowest video with 128 kbps audio can exceed the
+/// limit (measured on a 5.5 min video: 220p + 128k = 10.2 MB, 220p + 64k = 7.45 MB).
 fn variant_ladder(variants: &[Variant]) -> Vec<&Variant> {
     let mut sorted: Vec<&Variant> = variants.iter().collect();
     sorted.sort_by_key(|a| std::cmp::Reverse(a.bandwidth));
@@ -207,7 +209,7 @@ fn variant_ladder(variants: &[Variant]) -> Vec<&Variant> {
     ladder
 }
 
-/// Medya playlist'indeki `#EXTINF` sürelerinin toplamı (saniye).
+/// Sum of the `#EXTINF` durations in a media playlist (seconds).
 fn playlist_duration_secs(text: &str) -> f64 {
     text.lines()
         .filter_map(|line| line.trim().strip_prefix("#EXTINF:"))
@@ -216,8 +218,8 @@ fn playlist_duration_secs(text: &str) -> f64 {
         .sum()
 }
 
-/// Playlist'in `BYTERANGE` uzunluklarının toplamı (init parçası dahil): indirilecek gerçek bayt.
-/// Parçalar ayrı dosyaysa (`BYTERANGE` yoksa) `None`.
+/// Sum of the playlist's `BYTERANGE` lengths (init segment included): the actual bytes to download.
+/// `None` if the segments are separate files (no `BYTERANGE`).
 fn playlist_bytes(text: &str) -> Option<u64> {
     let lengths: Vec<u64> = text
         .lines()
@@ -236,12 +238,12 @@ fn playlist_bytes(text: &str) -> Option<u64> {
     (!lengths.is_empty()).then(|| lengths.iter().sum())
 }
 
-/// `BANDWIDTH` (bps) ve süreden tahmini çıktı boyutu (bayt).
+/// Output size (bytes) estimated from `BANDWIDTH` (bps) and duration.
 fn estimated_bytes(bandwidth_bps: u64, duration_secs: f64) -> u64 {
     (bandwidth_bps as f64 / 8.0 * duration_secs) as u64
 }
 
-/// Konumdan URL üretir (yerel dosya konumları desteklenmez).
+/// Builds a URL from a location (local file locations are not supported).
 fn location_url(location: &SourceLocation) -> Result<Url, HlsError> {
     match location {
         SourceLocation::Url(url)
@@ -257,23 +259,24 @@ fn location_url(location: &SourceLocation) -> Result<Url, HlsError> {
             "Reddit media must stay on v.redd.it".into(),
         )),
         SourceLocation::File(path) => Err(HlsError::InvalidInput(format!(
-            "yerel dosya konumu desteklenmiyor: {}",
+            "local file location not supported: {}",
             path.display()
         ))),
     }
 }
 
-/// Bayt aralıklı playlist'te dosyanın bir kez bütün indirileceği en büyük boyut. Parçalar tek
-/// dosyanın ardışık aralıklarıdır; her biri ayrı istekle alınınca 83+83 parçalı 5,5 dk'lık video
-/// 5 sn'lik birleştirme bütçesini aşıyordu. Daha büyük dosya parça parça istenir (bellekte dosya
-/// ve çıktı birlikte durur). Üç katı bellek (video, ses, çıktı) sınırı aşmasın.
+/// Largest size at which the file of a byte-range playlist is downloaded whole, once. The segments
+/// are consecutive ranges of a single file; with one request each, a 5.5 min video with 83+83
+/// segments exceeded the 5 s merge budget. Larger files are requested segment by segment (file and
+/// output are in memory together). Three times this size (video, audio, output) must fit the memory
+/// limit.
 const WHOLE_FILE_MAX_BYTES: usize = 50 * 1024 * 1024;
 
-/// Bir dosyanın tek seferlik bütün indirmesi; `None` = indirilemedi ya da çok büyük.
+/// One-time whole download of a file; `None` = download failed or too large.
 type WholeFile = Arc<tokio::sync::OnceCell<Option<Arc<Vec<u8>>>>>;
 
-/// Botun kendi `reqwest` istemcisini kullanan `Source` uygulaması. Bir birleştirme işi boyunca
-/// yaşar; bütün indirilen dosyalar işle birlikte bırakılır.
+/// `Source` implementation on the bot's own `reqwest` client. Lives for one merge job; whole
+/// downloaded files are released with the job.
 #[derive(Debug)]
 struct ReqwestSource {
     client: reqwest::Client,
@@ -288,7 +291,7 @@ impl ReqwestSource {
         }
     }
 
-    /// Dosyayı bir kez bütün indirir; eşzamanlı parça istekleri aynı indirmeyi bekler.
+    /// Downloads the file whole, once; concurrent segment requests wait for the same download.
     async fn whole_file(&self, url: &Url) -> Option<Arc<Vec<u8>>> {
         let cell = self
             .files
@@ -388,15 +391,16 @@ impl Source for ReqwestSource {
             let bytes = read_limited_bytes(response, MAX_PART_BYTES)
                 .await
                 .map_err(HlsError::Http)?;
-            // Reddit'in AAC parçalarındaki `sbgp`(roll) kutuları motorun "resource-only" profiline
-            // takılır; kutu **silinmez**, aynı boyutta `free` kutusuna çevrilir (bkz.
-            // `neutralize_sample_group_boxes`): dönen bayt sayısı istenen aralıkla birebir aynı kalmalı.
+            // The `sbgp`(roll) boxes in Reddit's AAC segments fail the engine's "resource-only"
+            // profile. The box is **not removed** but turned into a `free` box of the same size
+            // (see `neutralize_sample_group_boxes`): the number of returned bytes must match the
+            // requested range exactly.
             Ok(neutralize_sample_group_boxes(&bytes).unwrap_or(bytes))
         })
     }
 }
 
-/// fMP4 kutusu başlığını okur: (boyut, tip). Geçersiz/taşan kutuda `None`.
+/// Reads an fMP4 box header: (size, type). `None` for an invalid/overflowing box.
 fn read_box(data: &[u8], offset: usize) -> Option<(usize, [u8; 4])> {
     let header = data.get(offset..offset.checked_add(8)?)?;
     let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -406,26 +410,25 @@ fn read_box(data: &[u8], offset: usize) -> Option<(usize, [u8; 4])> {
     Some((size, [header[4], header[5], header[6], header[7]]))
 }
 
-/// `sbgp`/`sgpd` (örnek grubu) kutularını **bayt sayısını değiştirmeden** `free` kutusuna çevirir.
+/// Turns `sbgp`/`sgpd` (sample group) boxes into `free` boxes **without changing the byte count**.
 ///
-/// `hls-transmux` "resource-only" profilinde örnek grubu kutularını kabul etmez; Reddit'in **AAC**
-/// parçaları `sbgp`(**roll**) taşır (video parçalarında yoktur), bu yüzden parça doğrulamada
-/// reddedilir. Roll grubu yalnızca kodek primerleme ipucudur: kutu etkisizleştirilirken örnek
-/// verisi hiç değişmez.
+/// In its "resource-only" profile `hls-transmux` rejects sample group boxes; Reddit's **AAC**
+/// segments contain `sbgp`(**roll**) (video segments do not), so they fail validation. The roll
+/// group is only a codec priming hint: neutralizing the box leaves the sample data untouched.
 ///
-/// Kutu **silinemez**, yalnızca türü değiştirilebilir:
-/// - Reddit video ve sesi artık tek dosyada `#EXT-X-BYTERANGE` ile sunuyor; motor, istenen
-///   aralığın **tam olarak** aynı sayıda baytla dönmesini şart koşuyor. Silme kısa yanıt üretir
-///   ve motor birleştirmeyi `InvalidRange` ile düşürür (sahada görülen hata).
-/// - Silme ayrıca `moof`/`traf` boyutlarını ve `trun.data_offset` alanlarını kaydırır; tüm
-///   offset'lerin yeniden hesaplanması gerekirdi.
+/// The box **cannot be removed**, only its type can change:
+/// - Reddit now serves video and audio as one file each with `#EXT-X-BYTERANGE`, and the engine
+///   requires **exactly** the requested number of bytes. Removal shortens the response and the
+///   merge fails with `InvalidRange` (seen in production).
+/// - Removal would also shift the `moof`/`traf` sizes and `trun.data_offset`; every offset would
+///   have to be recomputed.
 ///
-/// ISO-BMFF'te `free` kutusu yok sayılır: yalnızca 4 baytlık kutu türü değişir; kutu boyutları,
-/// örnek verisi ve tüm offset'ler aynı kalır. Değişiklik gerekmiyorsa ya da yapı beklenmedikse
-/// `None` döner (çağıran özgün baytları kullanır).
+/// ISO-BMFF ignores a `free` box: only the 4-byte box type changes; sizes, sample data and offsets
+/// stay the same. Returns `None` if no change is needed or the structure is unexpected (the caller
+/// uses the original bytes).
 fn neutralize_sample_group_boxes(data: &[u8]) -> Option<Vec<u8>> {
-    // Önce yalnızca taranır: video parçaları (en büyük trafik) hiç kopyalanmaz, çünkü onlarda
-    // örnek grubu kutusu yoktur.
+    // Scan first: video segments (most of the traffic) have no sample group boxes and are never
+    // copied.
     let mut groups: Vec<usize> = Vec::new();
     let mut cursor = 0;
     while cursor < data.len() {
@@ -472,34 +475,37 @@ fn neutralize_sample_group_boxes(data: &[u8]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-/// Crate hatalarını tek biçime indirger (yalnızca loglanır; akışı bozmaz).
+/// Reduces crate errors to one form (they are only logged).
 fn hls_err<E: fmt::Debug>(err: E) -> HlsError {
     HlsError::InvalidInput(format!("{err:?}"))
 }
 
-/// Motor hatalarını, tanılamayı **kaybetmeden** çevirir.
+/// Converts engine errors **without losing** the diagnostics.
 ///
-/// `ContinuousError`'ın `Debug` çıktısı bilinçli olarak yalnızca tür ve parça yuvasını yazar;
-/// asıl neden `resource_error()` içindedir (kaynak türü, parça adresi, HTTP/doğrulama hatası).
-/// Bu ayrıntı loglanmazsa saha teşhisi "continuous session Resource" satırından öteye geçmez.
+/// The `Debug` output of `ContinuousError` shows only the kind and segment slot; the actual cause
+/// is in `resource_error()` (resource kind, segment address, HTTP/validation error). Without it the
+/// log would say no more than "continuous session Resource".
 fn engine_err(err: &ContinuousError) -> HlsError {
     let mut detail = format!("{err:?}");
     if let Some(resource) = err.resource_error() {
-        detail.push_str(&format!(" | kaynak türü: {:?}", resource.kind()));
+        detail.push_str(&format!(" | resource kind: {:?}", resource.kind()));
         if let Some(resource) = resource.resource() {
-            detail.push_str(&format!(" | konum: {}", resource.location().diagnostic()));
+            detail.push_str(&format!(
+                " | position: {}",
+                resource.location().diagnostic()
+            ));
         }
         if let Some(cause) = resource.raw_cause() {
-            detail.push_str(&format!(" | neden: {cause}"));
+            detail.push_str(&format!(" | cause: {cause}"));
         }
     }
     if let Some(cause) = err.raw_cause() {
-        detail.push_str(&format!(" | neden: {cause}"));
+        detail.push_str(&format!(" | cause: {cause}"));
     }
     HlsError::InvalidInput(detail)
 }
 
-/// Şifreleme yok: Reddit akışları şifresizdir, anahtar hiçbir zaman sağlanmaz.
+/// No encryption: Reddit streams are unencrypted, so no key is ever supplied.
 struct NoKeys;
 
 impl KeyProvider for NoKeys {
@@ -508,7 +514,7 @@ impl KeyProvider for NoKeys {
     }
 }
 
-/// Anahtar ömrü hesabı için saat (şifresiz içerikte kullanılmaz).
+/// Clock for key lifetimes (unused for unencrypted content).
 struct Clock;
 
 impl KeyClock for Clock {
@@ -517,8 +523,8 @@ impl KeyClock for Clock {
     }
 }
 
-/// Motorun beklemeleri için basit uyutucu (çok-izli oturumda **zorunludur**, aksi halde motor
-/// `InvalidOptions` döner).
+/// Simple sleeper for the engine's waits (**required** in a multi-track session, otherwise the
+/// engine returns `InvalidOptions`).
 struct Waiter;
 
 impl ContinuousWait for Waiter {
@@ -527,31 +533,33 @@ impl ContinuousWait for Waiter {
     }
 }
 
-/// Birleştirme oturumunun seçenekleri.
+/// Options of the merge session.
 ///
-/// Kuyruk sınırı video ve ses parçalarının **toplamına** uygulanır. Varsayılan 128 parça, 4 sn'lik
-/// parçalarla ~4 dakikadan uzun videoda ses izini `WouldBlock` ile reddettirip videoyu sessiz bırakıyordu.
+/// The queue limit applies to the **sum** of video and audio segments. With 4 s segments the
+/// default of 128 made the audio track fail with `WouldBlock` for videos over ~4 minutes, leaving
+/// them silent.
 fn session_options() -> ContinuousOptions {
     let limits = ContinuousLimits::default().with_queue(MAX_QUEUED_SEGMENTS, 4 * 1024 * 1024);
-    // Çok-izli oturumda `waiter` zorunludur (aksi halde motor `InvalidOptions` döner).
+    // `waiter` is required in a multi-track session (otherwise the engine returns
+    // `InvalidOptions`).
     ContinuousOptions::default()
         .with_limits(limits)
         .with_waiter(Arc::new(Waiter), Duration::from_secs(30))
 }
 
-/// Reddit videosunu **sesli** tek MP4'e birleştirir.
+/// Merges a Reddit video into a single MP4 **with sound**.
 ///
-/// `hls-transmux`'ın future'ları `Send` **değildir**; bu yüzden birleştirme, kendi current-thread
-/// Tokio runtime'ına sahip kalıcı iş parçacığında ([`MERGE_WORKER`]) yürütülür ve sonuç kanalla
-/// geri taşınır — böylece çağıran taraf (serenity olay döngüsü) `Send` kalır.
+/// The futures of `hls-transmux` are **not** `Send`, so merging runs on a permanent thread with its
+/// own current-thread Tokio runtime ([`MERGE_WORKER`]) and the result comes back over a channel;
+/// the caller (the serenity event loop) stays `Send`.
 ///
-/// Master playlist çözülür; en yüksek → orta → en düşük kalite sırasıyla denenir ve Discord ek
-/// limitine (`max_bytes`) sığan ilk sonuç döner. Herhangi bir hata `None` döner: çağıran taraf
-/// sessiz kart videosuna (Reddit'in video-only mp4'ü) düşer, akış bozulmaz.
+/// Tries the highest → middle → lowest quality and returns the first result that fits Discord's
+/// attachment limit (`max_bytes`). Any error returns `None`: the caller falls back to the silent
+/// card video (Reddit's video-only mp4).
 pub async fn merge(client: &reqwest::Client, video_url: &str, max_bytes: u64) -> Option<MediaFile> {
     let video_id = video_id_from_url(video_url)?;
-    // Çağıranın istemcisi kullanılmaz: birleştirme kendi runtime'ında yürür (bağlantı havuzu
-    // runtime'a bağlıdır), ayrıca burada yalnızca v.redd.it'e izin veren yönlendirme kuralı gerekir.
+    // The caller's client is not used: merging runs on its own runtime (a connection pool is tied
+    // to its runtime) and needs a redirect policy that allows only v.redd.it.
     let _ = client;
     // Reject overload rather than creating an unbounded queue of merge jobs.
     let permit = MERGE_SLOTS.clone().try_acquire_owned().ok()?;
@@ -573,28 +581,27 @@ pub async fn merge(client: &reqwest::Client, video_url: &str, max_bytes: u64) ->
     receiver.await.ok().flatten()
 }
 
-/// Kalıcı birleştirme iş parçacığına gönderilen iş.
+/// Job sent to the permanent merge thread.
 struct MergeJob {
     video_id: String,
     max_bytes: u64,
-    /// İş bitene kadar [`MERGE_SLOTS`] yuvasını tutar.
+    /// Holds a [`MERGE_SLOTS`] slot until the job ends.
     permit: tokio::sync::OwnedSemaphorePermit,
-    /// Çağıran vazgeçerse (kart bütçesi doldu) kapanır ve iş iptal edilir.
+    /// Closed when the caller gives up (card budget exhausted), which cancels the job.
     cancelled: tokio::sync::oneshot::Receiver<()>,
     reply: tokio::sync::oneshot::Sender<Option<MediaFile>>,
 }
 
-/// Birleştirmeleri yürüten **tek, kalıcı** iş parçacığı.
+/// The **single, permanent** thread that runs the merges.
 ///
-/// `hls-transmux`'ın future'ları `Send` olmadığından birleştirmeler kendi current-thread
-/// runtime'ında `spawn_local` ile yürür. Runtime ve istemci kalıcı olduğu için v.redd.it
-/// bağlantısı birleştirmeler arasında havuzda kalır: her videoda iş parçacığı + runtime +
-/// istemci kurup soğuk TLS el sıkışması ödenmez. İş parçacığı kurulamazsa `None` döner ve
-/// [`merge`] sessiz videoya düşer.
+/// The futures of `hls-transmux` are not `Send`, so merges run with `spawn_local` on its own
+/// current-thread runtime. Runtime and client are permanent, so the v.redd.it connection stays
+/// pooled between merges instead of paying for a thread, runtime, client and cold TLS handshake per
+/// video. `None` if the thread cannot be created; [`merge`] then falls back to the silent video.
 static MERGE_WORKER: LazyLock<Option<tokio::sync::mpsc::UnboundedSender<MergeJob>>> =
     LazyLock::new(spawn_merge_worker);
 
-/// v.redd.it'ten başka hosta yönlendirmeyi izlemeyen birleştirme istemcisi.
+/// Merge client that does not follow redirects to hosts other than v.redd.it.
 fn merge_client() -> Option<reqwest::Client> {
     reqwest::Client::builder()
         .tls_backend_rustls()
@@ -609,7 +616,7 @@ fn merge_client() -> Option<reqwest::Client> {
                 attempt.follow()
             }
         }))
-        // Yanıt vermeyen bir CDN düğümü 5 sn'lik birleştirme bütçesinin tamamını bağlantı kurmaya harcamasın.
+        // An unresponsive CDN node must not spend the whole 5 s merge budget on connecting.
         .connect_timeout(MERGE_CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .pool_idle_timeout(MERGE_POOL_IDLE_TIMEOUT)
@@ -627,11 +634,15 @@ fn spawn_merge_worker() -> Option<tokio::sync::mpsc::UnboundedSender<MergeJob>> 
                 .enable_all()
                 .build()
             else {
-                warn!("Reddit birleştirme runtime'ı kurulamadı; videolar sessiz gönderilecek");
+                warn!(
+                    "Reddit merge runtime could not be created; videos will be sent without sound"
+                );
                 return;
             };
             let Some(client) = runtime.block_on(async { merge_client() }) else {
-                warn!("Reddit birleştirme istemcisi kurulamadı; videolar sessiz gönderilecek");
+                warn!(
+                    "Reddit merge client could not be created; videos will be sent without sound"
+                );
                 return;
             };
             let local = tokio::task::LocalSet::new();
@@ -673,7 +684,7 @@ async fn cancellable_merge(
     }
 }
 
-/// Birleştirmenin asıl akışı (ayrı iş parçacığında, current-thread runtime üzerinde çalışır).
+/// The actual merge flow (runs on a separate thread, on a current-thread runtime).
 async fn merge_inner(
     client: &reqwest::Client,
     video_id: &str,
@@ -685,7 +696,7 @@ async fn merge_inner(
     let variants = parse_master_playlist(&master_text);
     let ladder = variant_ladder(&variants);
     if ladder.is_empty() {
-        debug!("Reddit master playlist'inde varyant bulunamadı: {video_id}");
+        debug!("No variant found in the Reddit master playlist: {video_id}");
         return None;
     }
 
@@ -695,7 +706,8 @@ async fn merge_inner(
     for (index, variant) in ladder.into_iter().enumerate() {
         let video_uri = variant.video.clone();
         let audio_uri = variant.audio.clone();
-        // `BANDWIDTH` tepe değerdir ve boyutu abartabilir; bu yüzden son (en küçük) varyant tahmine bakılmadan yine de denenir.
+        // `BANDWIDTH` is a peak value and can exaggerate the size, so the last (smallest) variant
+        // is tried regardless of the estimate.
         let size_guard = (index < last && variant.bandwidth > 0).then_some(variant.bandwidth);
         let render = render_variant(
             &master_url,
@@ -705,12 +717,13 @@ async fn merge_inner(
             max_bytes,
             size_guard,
         );
-        // Üst kalite bütçeyi tüketirse hiç ses kalmaz: en küçük varyanta süre bırakılır.
+        // If the top quality used up the budget there would be no sound at all: leave time for the
+        // smallest variant.
         let rendered = if index < last {
             if let Ok(rendered) = tokio::time::timeout(UPPER_VARIANT_BUDGET, render).await {
                 rendered
             } else {
-                debug!("Reddit varyantı süresine sığmadı, küçüğü deneniyor: {video_uri}");
+                debug!("Reddit variant ran out of time, trying a smaller one: {video_uri}");
                 continue;
             }
         } else {
@@ -720,7 +733,7 @@ async fn merge_inner(
             Ok(None) => {}
             Ok(Some(bytes)) if bytes.len() as u64 <= max_bytes => {
                 debug!(
-                    "Reddit videosu sesli MP4 olarak birleştirildi ({} bayt): {video_id}",
+                    "Reddit video merged into an MP4 with sound ({} bytes): {video_id}",
                     bytes.len()
                 );
                 return Some(MediaFile {
@@ -730,19 +743,20 @@ async fn merge_inner(
                 });
             }
             Ok(Some(bytes)) => debug!(
-                "Reddit videosu ek limitini aşıyor ({} bayt > {max_bytes}), daha küçük varyant deneniyor: {video_id}",
+                "Reddit video exceeds the attachment limit ({} bytes > {max_bytes}), trying a smaller variant: {video_id}",
                 bytes.len()
             ),
-            Err(err) => warn!("Reddit videosu birleştirilemedi ({video_id}): {err:?}"),
+            Err(err) => warn!("Reddit video could not be merged ({video_id}): {err:?}"),
         }
     }
 
     None
 }
 
-/// Tek bir varyantı (video medya playlist'i + varsa ses medya playlist'i) tek MP4'e birleştirir.
+/// Merges a single variant (video media playlist + audio media playlist, if any) into one MP4.
 ///
-/// `size_guard` (bps) verilmişse ve tahmini boyut `max_bytes`'ı aşıyorsa parçalar indirilmeden `Ok(None)` döner: 5 sn'lik bütçe sığmayacak bir varyanta harcanmaz, küçük varyant sıra bulur.
+/// If `size_guard` (bps) is given and the estimated size exceeds `max_bytes`, returns `Ok(None)`
+/// without downloading segments: the 5 s budget is not wasted on a variant that will not fit.
 async fn render_variant(
     master_url: &Url,
     video_uri: &str,
@@ -756,9 +770,9 @@ async fn render_variant(
         .map(|uri| master_url.join(uri))
         .transpose()
         .map_err(hls_err)?;
-    // Video ve ses listeleri **aynı anda** istenir: sıralı istemek 5 sn'lik birleştirme
-    // bütçesinden her varyantta bir gidiş-dönüş daha yiyordu. Boyut tahmini varyantı elerse
-    // ses listesi boşa gitmiş olur; bu küçük bir metin isteğidir.
+    // The video and audio lists are requested **at the same time**: one after the other cost an
+    // extra round trip of the 5 s merge budget per variant. If the size estimate rules the variant
+    // out, only a small text request is wasted.
     let video_location = SourceLocation::Url(video_url.clone());
     let audio_location = audio_url.clone().map(SourceLocation::Url);
     let (video_text, audio_text) = tokio::join!(source.read_text(&video_location), async {
@@ -770,8 +784,9 @@ async fn render_variant(
     let video_text = video_text?.content;
     let audio_text = audio_text.transpose()?.map(|text| text.content);
 
-    // Gerçek boyut biliniyorsa her basamakta (sonuncu dahil) ona bakılır: sığmayacak video
-    // indirilmeden atlanır. Bilinmiyorsa son basamak dışında bant genişliği tahminine düşülür.
+    // A known actual size is checked at every step (including the last): a video that will not fit
+    // is skipped without downloading. Otherwise the bandwidth estimate is used, except at the last
+    // step.
     let exact = playlist_bytes(&video_text).and_then(|video| match &audio_text {
         Some(audio) => playlist_bytes(audio).map(|audio| video + audio),
         None => Some(video),
@@ -783,7 +798,7 @@ async fn render_variant(
         && estimate > max_bytes
     {
         debug!(
-            "Reddit varyantı ek limitini aşıyor ({estimate} bayt > {max_bytes}), atlanıyor: {video_uri}"
+            "Reddit variant exceeds the attachment limit ({estimate} bytes > {max_bytes}), skipping: {video_uri}"
         );
         return Ok(None);
     }
@@ -800,7 +815,7 @@ async fn render_variant(
 
     let mut inputs = MultiTrackInputs::new(
         ContinuousInput::new(video_id_input.clone(), source.clone()),
-        // Video akışı ses içermez; ses ayrı bir girdi olarak eklenir.
+        // The video stream has no audio; audio is added as a separate input.
         EmbeddedAudio::Exclude,
     );
     let mut audio_track = None;
@@ -837,8 +852,8 @@ async fn render_variant(
         .handle()
         .accept_snapshot(&video_id_input, &video_snapshot)
         .map_err(|err| engine_err(&err))?;
-    // Sonlu (VOD) girdi: snapshot kabul edildikten sonra EOF bildirilir; aksi halde oturum
-    // hiçbir zaman tamamlanmaz ve çıktı üretilmez.
+    // Finite (VOD) input: EOF is signalled once the snapshot is accepted; otherwise the session
+    // never completes and produces no output.
     session
         .handle()
         .end_input(&video_id_input)
@@ -860,7 +875,7 @@ async fn render_variant(
         .await
         .map_err(|err| engine_err(&err))?;
     debug!(
-        "Reddit birleştirme raporu: {} bayt, {} iz",
+        "Reddit merge report: {} bytes, {} tracks",
         bytes.len(),
         report.tracks().len()
     );
@@ -894,23 +909,24 @@ mod tests {
 
         let result = neutralize_sample_group_boxes(&data).unwrap();
 
-        // Motor, `#EXT-X-BYTERANGE` ile istenen aralığın **aynı bayt sayısıyla** dönmesini şart
-        // koşar; kutu silinseydi yanıt kısalır ve birleştirme `InvalidRange` ile düşerdi.
-        assert_eq!(result.len(), data.len(), "bayt sayısı korunmalı");
+        // The engine requires a range requested with `#EXT-X-BYTERANGE` to come back with the
+        // **same byte count**; if the box were removed the response would shrink and the merge
+        // would fail with `InvalidRange`.
+        assert_eq!(result.len(), data.len(), "the byte count must be preserved");
         assert_eq!(
             read_box(&result, 0).unwrap().0,
             moof.len(),
-            "moof boyutu sabit"
+            "moof size unchanged"
         );
         assert!(
             !result.windows(4).any(|s| s == b"sbgp"),
-            "sbgp türü kalmamalı"
+            "no sbgp type may remain"
         );
         assert!(
             result.windows(4).any(|s| s == b"free"),
-            "kutu `free` olarak etkisizleştirilmeli"
+            "the box must be neutralized as `free`"
         );
-        // `mfhd`/`traf`/`trun` yerleşimi ve `trun.data_offset` hiç kaymamalı.
+        // The `mfhd`/`traf`/`trun` layout and `trun.data_offset` must not shift.
         assert_eq!(read_box(&result, 8).unwrap(), (40, *b"traf"));
         assert_eq!(read_box(&result, 48).unwrap(), (28, *b"traf"));
         for pos in [8, 48] {
@@ -920,7 +936,7 @@ mod tests {
         assert_eq!(
             &result[result.len() - 8..],
             &[42; 8],
-            "örnek verisi değişmemeli"
+            "the sample data must not change"
         );
     }
 
@@ -928,14 +944,14 @@ mod tests {
     fn malformed_boxes_and_absent_sample_groups_are_safe() {
         assert!(neutralize_sample_group_boxes(&[0; 7]).is_none());
         assert!(read_box(&[0; 8], usize::MAX).is_none());
-        // Örnek grubu yoksa yeniden yazım gerekmez: çağıran özgün baytları kullanır.
+        // Without a sample group nothing is rewritten: the caller uses the original bytes.
         let plain = [
             mp4_box(*b"moof", &mp4_box(*b"traf", &mp4_box(*b"trun", &[0; 8]))),
             mp4_box(*b"mdat", &[1; 4]),
         ]
         .concat();
         assert!(neutralize_sample_group_boxes(&plain).is_none());
-        // Bozuk iç kutu boyutu güvenle reddedilir (panik yok).
+        // A corrupt inner box size is rejected safely (no panic).
         let mut broken = mp4_box(*b"moof", &[0, 0, 0, 99, b't', b'r', b'a', b'f']);
         broken.truncate(16);
         assert!(neutralize_sample_group_boxes(&broken).is_none());
@@ -985,8 +1001,8 @@ mod tests {
         );
     }
 
-    /// Reddit'in gerçek master playlist'i (kısaltılmış): iki ses rendition'ı (`GROUP-ID` 5/6) ve
-    /// bu gruplara `AUDIO=` ile bağlanan video varyantları.
+    /// Reddit's real master playlist (shortened): two audio renditions (`GROUP-ID` 5/6) and the
+    /// video variants that refer to them with `AUDIO=`.
     const MASTER: &str = r#"#EXTM3U
 #EXT-X-VERSION:4
 #EXT-X-MEDIA:URI="CMAF_AUDIO_64.m3u8",TYPE=AUDIO,GROUP-ID="5",NAME="audio 0",DEFAULT=YES,AUTOSELECT=YES
@@ -1021,14 +1037,14 @@ CMAF_720.m3u8"#;
             video_id_from_url("https://v.redd.it/link/1y6quwt/asset/hnvft7osm54i1/CMAF_720.mp4")
                 .as_deref(),
             Some("link/1y6quwt/asset/hnvft7osm54i1"),
-            "yorum videosu"
+            "comment video"
         );
         assert_eq!(video_id_from_url("https://example.com/x/y.mp4"), None);
         assert_eq!(video_id_from_url("https://v.redd.it/"), None);
         assert_eq!(
-            video_id_from_url("https://v.redd.it/kötü-id/x.mp4"),
+            video_id_from_url("https://v.redd.it/bád-id/x.mp4"),
             None,
-            "alfabe dışı karakter reddedilir"
+            "a character outside the alphabet is rejected"
         );
     }
 
@@ -1043,7 +1059,7 @@ CMAF_720.m3u8"#;
     #[test]
     fn master_playlist_parses_variants_and_audio_groups() {
         let variants = parse_master_playlist(MASTER);
-        assert_eq!(variants.len(), 3, "üç video varyantı olmalı");
+        assert_eq!(variants.len(), 3, "there must be three video variants");
 
         let v480 = variants
             .iter()
@@ -1053,7 +1069,7 @@ CMAF_720.m3u8"#;
         assert_eq!(
             v480.audio.as_deref(),
             Some("CMAF_AUDIO_128.m3u8"),
-            "AUDIO=6 grubu 128k ses rendition'ına eşlenmeli"
+            "the AUDIO=6 group must map to the 128k audio rendition"
         );
 
         let v720 = variants
@@ -1063,7 +1079,7 @@ CMAF_720.m3u8"#;
         assert_eq!(v720.bandwidth, 2_387_007);
         assert_eq!(v720.audio.as_deref(), Some("CMAF_AUDIO_64.m3u8"));
 
-        // Öznitelikler tırnaklı değerlerle birlikte doğru çözülür.
+        // Attributes with quoted values are parsed correctly.
         let attributes = parse_attributes(r#"A=1,B="x,y",C="z""#);
         assert_eq!(attributes.get("A").map(String::as_str), Some("1"));
         assert_eq!(attributes.get("B").map(String::as_str), Some("x,y"));
@@ -1088,7 +1104,7 @@ CMAF_720.m3u8"#;
         assert_eq!(playlist_bytes("#EXTM3U\n#EXTINF:4,\nseg0.ts\n"), None);
     }
 
-    /// En düşük basamak, aynı videonun en düşük sesli eşleşmesidir.
+    /// The lowest step is the same video paired with its lowest audio.
     #[test]
     fn lowest_rung_uses_the_lowest_audio_for_the_smallest_video() {
         let master = "#EXTM3U\n\
@@ -1106,7 +1122,7 @@ CMAF_720.m3u8"#;
 
     #[test]
     fn playlist_duration_and_size_estimate() {
-        let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.000,\nCMAF_720_0.m4s\n#EXTINF:2.5,\nCMAF_720_1.m4s\n#EXTINF:bozuk,\nx.m4s\n#EXT-X-ENDLIST";
+        let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.000,\nCMAF_720_0.m4s\n#EXTINF:2.5,\nCMAF_720_1.m4s\n#EXTINF:broken,\nx.m4s\n#EXT-X-ENDLIST";
         assert_eq!(playlist_duration_secs(playlist), 6.5);
         assert_eq!(playlist_duration_secs("#EXTM3U"), 0.0);
         // 2 Mbps × 6,5 sn = 1,625 MB.
@@ -1114,7 +1130,8 @@ CMAF_720.m3u8"#;
         assert_eq!(estimated_bytes(0, 6.5), 0);
     }
 
-    /// 67 video + 67 ses parçalı (~4,5 dk) video: ses izi kuyruğa sığmazsa kart sessiz kalır.
+    /// Video with 67 video + 67 audio segments (~4.5 min): if the audio does not fit the queue the
+    /// card is silent.
     #[test]
     fn long_video_fits_both_tracks_in_the_session_queue() {
         let snapshot = |name: &str, input: &InputId| {
@@ -1163,10 +1180,10 @@ CMAF_720.m3u8"#;
         session
             .handle()
             .accept_snapshot(&audio, &snapshot("a", &audio))
-            .expect("ses izi kuyruğa sığmalı");
+            .expect("the audio track must fit the queue");
     }
 
-    /// Canlı liste üzerinden video gönderisi bulup kimliğini döner (yoksa `None`).
+    /// Finds a video post in the live list and returns its id (`None` if there is none).
     async fn live_video_id(client: &reqwest::Client) -> Option<String> {
         let token =
             super::super::reddit::oauth_token(client, super::super::reddit::DEFAULT_CLIENT_ID)
@@ -1187,9 +1204,9 @@ CMAF_720.m3u8"#;
             })
     }
 
-    /// Canlı test: Reddit videosu **ses izi içeren** tek MP4 olarak birleştirilmeli.
+    /// Live test: a Reddit video must be merged into a single MP4 **with an audio track**.
     ///
-    /// Ağ/upstream erişilemezse (ör. kısıtlı CI) test sessizce atlanır.
+    /// Skipped silently if the network/upstream is unreachable (e.g. restricted CI).
     #[tokio::test]
     #[ignore = "requires live Reddit video access; run explicitly"]
     async fn live_reddit_video_is_merged_with_audio() {
@@ -1207,16 +1224,23 @@ CMAF_720.m3u8"#;
             .await
             .expect("live video merge failed");
         println!(
-            "{video_id}: sesli MP4 birleştirildi — {} bayt",
+            "{video_id}: MP4 with sound merged — {} bytes",
             merged.bytes.len()
         );
 
         assert_eq!(merged.mime, "video/mp4");
         assert_eq!(merged.filename, format!("{video_id}.mp4"));
-        assert!(merged.bytes.len() > 64 * 1024, "makul boyutta MP4 beklenir");
-        assert_eq!(&merged.bytes[4..8], b"ftyp", "MP4 konteyneri (ftyp) olmalı");
+        assert!(
+            merged.bytes.len() > 64 * 1024,
+            "expected an MP4 of reasonable size"
+        );
+        assert_eq!(
+            &merged.bytes[4..8],
+            b"ftyp",
+            "it must be an MP4 container (ftyp)"
+        );
 
-        // Ses gerçekten eklenmiş mi? AAC kodek kutusu (`mp4a`) ve ses izi işleyicisi (`soun`).
+        // Was the audio really added? AAC codec box (`mp4a`) and audio track handler (`soun`).
         let has = |needle: &[u8]| {
             merged
                 .bytes
@@ -1225,8 +1249,11 @@ CMAF_720.m3u8"#;
         };
         assert!(
             has(b"mp4a"),
-            "AAC ses kodek kutusu bulunmalı (ses birleştirildi)"
+            "the AAC codec box must be present (audio merged)"
         );
-        assert!(has(b"soun"), "ses izi işleyicisi (soun) bulunmalı");
+        assert!(
+            has(b"soun"),
+            "the audio track handler (soun) must be present"
+        );
     }
 }

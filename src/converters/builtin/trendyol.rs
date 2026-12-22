@@ -1,11 +1,13 @@
-//! Trendyol ürün bağlantısı (`trendyol.com/{marka}/{ad}-p-{id}`).
+//! Trendyol product link (`trendyol.com/{brand}/{name}-p-{id}`).
 //!
-//! Trendyol botun isteğine 403 döner; sayfa datacat vekilinden (`read_markdown`) Markdown olarak okunur.
-//! Fiyat, puan, stok, teslimat, satıcı ve künye bu metinden çıkarılır ve Amazon'un onaylı ürün
-//! kartı (`shop::build_card`, v1 embed) aynen kullanılır; yalnız renk ve buton değişir.
+//! Trendyol answers the bot with 403; the page is read as Markdown from the datacat proxy
+//! (`read_markdown`). Price, rating, stock, delivery, seller and details come from that text and
+//! use the same product card as Amazon (`shop::build_card`, v1 embed); only the color and button
+//! differ.
 //!
-//! Satır düzeni datacat'in Markdown çıktısına ve mağazanın sayfa düzenine bağlı: başlık bulunamazsa
-//! kart çıkmaz (hata), fiyat ya da görsel okunamazsa `shop::product_post` uyarı loglar.
+//! The line layout depends on datacat's Markdown output and the shop's page: without a title there
+//! is no card (an error), and an unreadable price or image makes `shop::product_post` log a
+//! warning.
 
 use std::sync::LazyLock;
 
@@ -21,42 +23,43 @@ const MAX_SPECS: usize = 6;
 const MAX_SPEC_KEY: usize = 22;
 const MAX_SPEC_VALUE: usize = 30;
 
-/// `# [**Marka**](marka-linki) Ürün adı`
+/// `# [**Brand**](brand-link) Product name`
 static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-    // Markanın kendi sayfası yoksa ad bağlantısız gelir: "# **TP Tekinoğlu Plastik** …".
+    // If the brand has no page of its own the name comes without a link: "# **TP Tekinoğlu
+    // Plastik** …".
     Regex::new(r"^# (?:\[\*\*(.+?)\*\*\]\([^)]*\)|\*\*(.+?)\*\*)\s*(.+)$")
-        .expect("geçerli başlık regex")
+        .expect("valid title regex")
 });
-/// Ürün görselinin küçültülmüş adresi; `mnresize/G/Y/` atılınca özgün boyut kalır.
+/// Resized address of the product image; without `mnresize/W/H/` the original size remains.
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"https://cdn\.dsmcdn\.com/mnresize/[0-9]+/[0-9]+/(ty[0-9]+/(?:[a-z]+/)*prod/[^)\s]+)",
     )
-    .expect("geçerli görsel regex")
+    .expect("valid image regex")
 });
 static LOW_STOCK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Son ([0-9]+) Ürün!?$").expect("geçerli stok regex"));
-/// Yalnızca tutardan oluşan fiyat satırı: "82.172,02 TL", "Sepette 116,42 TL", "122,55 TL129 TL".
-/// Taksit ("9x 9.130,22 TL") ve kredi satırları bu kalıba uymaz.
+    LazyLock::new(|| Regex::new(r"^Son ([0-9]+) Ürün!?$").expect("valid stock regex"));
+/// Price line made only of amounts: "82.172,02 TL", "Sepette 116,42 TL", "122,55 TL129 TL".
+/// Instalment ("9x 9.130,22 TL") and credit lines do not match.
 static PRICE_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Sepette\s+)?(?:[0-9][0-9.]*(?:,[0-9]+)? TL\s*)+$")
-        .expect("geçerli fiyat satırı regex")
+        .expect("valid price line regex")
 });
 static AMOUNT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([0-9][0-9.]*(?:,[0-9]+)?) TL").expect("geçerli tutar regex"));
+    LazyLock::new(|| Regex::new(r"([0-9][0-9.]*(?:,[0-9]+)?) TL").expect("valid amount regex"));
 static SELLER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[([^\]\[]+)\]\(https://www\.trendyol\.com/magaza/").expect("geçerli satıcı regex")
+    Regex::new(r"\[([^\]\[]+)\]\(https://www\.trendyol\.com/magaza/").expect("valid seller regex")
 });
-/// Değerlendirme linkindeki asıl ürün yolu (eski id yeni ürüne yönlenebilir).
+/// Actual product path in the review link (an old id may redirect to a new product).
 static CANONICAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"https://www\.trendyol\.com/([a-z0-9-]+/[a-z0-9-]+-p-[0-9]+)/yorumlar")
-        .expect("geçerli canonical regex")
+        .expect("valid canonical regex")
 });
 
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     let url = &parsed.original_url;
     let product = super::read_markdown(client, url, |markdown| {
-        parse_product(markdown, url).ok_or_else(|| format!("Trendyol ürünü okunamadı: {url}"))
+        parse_product(markdown, url).ok_or_else(|| format!("Trendyol product unreadable: {url}"))
     })
     .await?;
     Ok(product_post(Platform::Trendyol, "Trendyol", &product))
@@ -72,13 +75,13 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     let caps = TITLE.captures(lines[title_at])?;
     let (before, after) = (&lines[..title_at], &lines[title_at + 1..]);
 
-    // Satın alma bloğu: başlıktan ek hizmetlere / sepet butonuna kadar.
+    // Purchase block: from the title to the extra services / cart button.
     let buy_end = after
         .iter()
         .position(|l| l.starts_with("Ek Hizmetler") || l.starts_with("Şimdi Al"))
         .unwrap_or(after.len());
     let (price_now, price_was) = prices(&after[..buy_end]);
-    // Teslimat bilgisi sepet butonundan sonra, ilk "##" bölümünden önce.
+    // Delivery information is after the cart button and before the first "##" section.
     let info_end = after
         .iter()
         .position(|l| l.starts_with("## "))
@@ -91,7 +94,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     let free = info.contains(&"Ücretsiz Kargo");
 
     Some(Product {
-        // "… Kedi Damla 50 ml | Anti Hairball | Biotin Damla": "|" sonrası arama etiketidir.
+        // "… Kedi Damla 50 ml | Anti Hairball | Biotin Damla": anything after "|" is a search tag.
         title: truncate_chars(
             caps[3].split(" | ").next().unwrap_or("").trim(),
             MAX_TITLE_CHARS,
@@ -139,8 +142,8 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     })
 }
 
-/// Ödenecek fiyat ilk tutar, eski fiyat (daha yüksekse) son tutar. "Trendyol Plus'a Özel" fiyat
-/// yalnız üyelere geçerli olduğu için atlanır.
+/// The price to pay is the first amount, the old price (if higher) the last one. The "Trendyol
+/// Plus'a Özel" price is skipped because it is valid only for members.
 fn prices(block: &[&str]) -> (Option<String>, Option<String>) {
     let mut amounts = Vec::new();
     let mut skip_next = false;
@@ -165,7 +168,7 @@ fn prices(block: &[&str]) -> (Option<String>, Option<String>) {
     )
 }
 
-/// İlk "… Özellikleri" bölümündeki `anahtar` / `değer` satır çiftleri, kısa olanlar.
+/// Short `key` / `value` line pairs of the first "… Özellikleri" section.
 fn specs(lines: &[&str]) -> Vec<(String, String)> {
     let Some(start) = lines
         .iter()
@@ -197,7 +200,7 @@ mod tests {
     use super::*;
     use crate::converters::builtin::shop::{build_card, description};
 
-    /// Gerçek bir Trendyol ürün sayfasının datacat çıktısından kısaltılmış örnek.
+    /// Sample shortened from datacat's output for a real Trendyol product page.
     const SAMPLE: &str = r"URL Source: https://www.trendyol.com/apple/iphone-16-pro-max-256gb-siyah-titanyum-p-857296077
 Markdown Content:
 [![marketing info](https://cdn.dsmcdn.com/ty1000506/1795422012547-eg_4.gun.gif)](https://www.trendyol.com/sr)
@@ -293,7 +296,7 @@ Ekran Boyutu
             p.image.as_deref(),
             Some("https://cdn.dsmcdn.com/ty1804/prod/QC_PREP/20251225/16/8a98/1_org_zoom.jpg")
         );
-        // Uzun anahtar ("Ana Kamera Çözünürlük Aralığı") atlanır.
+        // A long key ("Ana Kamera Çözünürlük Aralığı") is skipped.
         assert_eq!(
             p.specs,
             vec![

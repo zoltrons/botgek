@@ -1,5 +1,5 @@
-//! Taklit webhook'u: hedef kanalı çözer, botun webhook'unu bulur ya da oluşturur, önbellekte tutar
-//! ve kartı onunla gönderir.
+//! Impersonation webhook: resolves the target channel, finds or creates the bot's webhook, caches
+//! it and sends the card through it.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -11,38 +11,36 @@ use super::{Impersonation, coordination, is_thread_kind, raw};
 use crate::config::Config;
 use crate::telemetry::Cache;
 
-/// Taklit için kullanılan webhook adı (kanalda tek bir tane tutulup yeniden kullanılır).
+/// Webhook name used for impersonation (a single one is kept and reused per channel).
 const WEBHOOK_NAME: &str = "Botgek Native Embed";
 
-/// Kanaldaki taklit webhook'u (kimlik + token).
+/// Impersonation webhook of a channel (id + token).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NamedWebhook {
     pub(super) id: WebhookId,
     pub(super) token: String,
 }
 
-/// Taklit webhook'unun hedefi.
+/// Target of the impersonation webhook.
 ///
-/// Alt başlıklarda (`thread`, forum gönderileri) webhook **üst kanalda** tutulur: Discord bu
-/// kanallarda webhook oluşturmayı desteklemez, bu yüzden webhook üst kanalda aranır/oluşturulur
-/// ve mesaj `thread_id` ile alt başlığa gönderilir. Aksi hâlde taklit gönderimi reddedilir ve
-/// kart bot adına gönderiliyordu.
+/// For threads (including forum posts) the webhook lives in the **parent channel**: Discord does
+/// not support creating webhooks in threads, so it is looked up/created in the parent and the
+/// message is sent with `thread_id`. Otherwise the impersonated send would be rejected and the card
+/// sent as the bot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WebhookTarget {
-    /// Webhook'un sahibi olan kanal (alt başlıklarda üst kanal: metin / duyuru / forum).
+    /// Channel that owns the webhook (for threads the parent: text / announcement / forum).
     pub(super) channel_id: ChannelId,
-    /// Mesajın gönderileceği alt başlık (forum gönderisi dâhil).
+    /// Thread that receives the message (including forum posts).
     pub(super) thread_id: Option<ChannelId>,
 }
 
-/// Veri çekilirken başlatılan webhook çözümlemesinin sonucu.
+/// Resolution state of the impersonation webhook, started while the data is fetched.
 ///
-/// Sonuç gönderim aşamasına taşınır; böylece soğuk thread/forum kanallarında hedef kanal
-/// ikinci kez REST'ten çözülmez ve warmup ile gerçek gönderim arasında yarış oluşmaz.
-/// Taklit webhook'unun gönderim öncesi çözüm durumu.
-///
-/// Sıcak önbellekte (99% istek) ya da kesin yetkisiz/DM kanallarda görev (`tokio::spawn`)
-/// açılmadan eşzamanlı çözülür; yalnızca önbellek ıskasında arka plan görevi başlar.
+/// The result is carried over to the send phase, so in cold thread/forum channels the target is not
+/// resolved through REST twice and warmup does not race with the actual send. With a warm cache
+/// (99% of requests) or in channels known to be unauthorized/DMs it is resolved synchronously
+/// without a task (`tokio::spawn`); only a cache miss starts one in the background.
 pub(super) enum WebhookResolution {
     Ready(WebhookTarget, NamedWebhook),
     Unavailable,
@@ -50,9 +48,8 @@ pub(super) enum WebhookResolution {
 }
 
 impl WebhookTarget {
-    /// Kanal türü ve üst kanalına göre hedefi belirler.
-    ///
-    /// Üst kanalı bilinmeyen bir alt başlıkta eski davranışa düşülür (kanalın kendisi denenir).
+    /// Determines the target from the channel type and parent channel. A thread with an unknown
+    /// parent falls back to the channel itself.
     pub(super) fn new(
         channel_id: ChannelId,
         kind: ChannelType,
@@ -71,7 +68,7 @@ impl WebhookTarget {
     }
 }
 
-/// Kanalın taklit hedefini yalnızca `ctx.cache`'ten (ağ isteği atmadan) çözer.
+/// Resolves the channel's impersonation target from `ctx.cache` only (no network request).
 fn cached_webhook_target(ctx: &Context, msg: &Message) -> Option<WebhookTarget> {
     let channel_id = msg.channel_id;
     let guild = ctx.cache.guild(msg.guild_id?)?;
@@ -83,10 +80,8 @@ fn cached_webhook_target(ctx: &Context, msg: &Message) -> Option<WebhookTarget> 
     Some(WebhookTarget::new(channel_id, kind, parent_id))
 }
 
-/// Mesajın bulunduğu kanalın taklit hedefini çözer.
-///
-/// Önbellek çoğu durumda yeterli (kanallar ve üst kanal kimlikleri önbellekte durur); soğuk
-/// önbellekte kanal REST'ten okunur.
+/// Resolves the impersonation target of the message's channel. The cache usually suffices (channels
+/// and parent ids are in it); otherwise the channel is read through REST.
 pub(super) async fn webhook_target(ctx: &Context, msg: &Message) -> WebhookTarget {
     if let Some(target) = cached_webhook_target(ctx, msg) {
         return target;
@@ -103,7 +98,7 @@ pub(super) async fn webhook_target(ctx: &Context, msg: &Message) -> WebhookTarge
         },
         Err(err) => {
             warn!(
-                "Kanal bilgisi alınamadı ({}): {} — taklit webhook'u kanalın kendisinde denenecek",
+                "Channel info could not be fetched ({}): {} — trying the impersonation webhook in the channel itself",
                 channel_id, err
             );
             WebhookTarget {
@@ -114,10 +109,10 @@ pub(super) async fn webhook_target(ctx: &Context, msg: &Message) -> WebhookTarge
     }
 }
 
-/// Çözülmüş webhook'un önbellekte kalma süresi.
+/// How long a resolved webhook stays cached.
 const WEBHOOK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Webhook kullanılamayan kanal (yetki yok/DM) kaydının süresi: 403 döngüsünü önler,
-/// izin verilince makul sürede yeniden denenir.
+/// How long a channel without a usable webhook (no permission/DM) is remembered: avoids a 403 loop,
+/// yet retries reasonably soon after the permission is granted.
 const WEBHOOK_NEGATIVE_TTL: Duration = Duration::from_secs(15 * 60);
 
 struct WebhookExpiry;
@@ -176,11 +171,11 @@ fn count_hit(entry: Option<&NamedWebhook>) {
     });
 }
 
-/// Taklit webhook'unu döner: önbellekte yoksa botun kendi webhook'unu arar,
-/// hiç yoksa oluşturur. `refresh` önbelleği zorla yeniler (eskimiş token için).
+/// Returns the impersonation webhook: from the cache, else the bot's own existing webhook, else a
+/// new one. `refresh` forces a cache refresh (for a stale token).
 ///
-/// `channel_id` webhook'un **sahibi** olan kanaldır ([`WebhookTarget::channel_id`]): alt
-/// başlıklarda webhook oluşturulamadığı için orada üst kanal verilir.
+/// `channel_id` is the channel that **owns** the webhook ([`WebhookTarget::channel_id`]): the
+/// parent for threads, where webhooks cannot be created.
 pub(super) async fn channel_webhook(
     ctx: &Context,
     client: &reqwest::Client,
@@ -214,7 +209,7 @@ pub(super) async fn channel_webhook(
         }
         Err(err) => {
             warn!(
-                "Taklit webhook'u kullanılamıyor ({}): {} — mesaj bot adına gönderilecek",
+                "Impersonation webhook unavailable ({}): {} — the message will be sent as the bot",
                 channel_id, err
             );
             if matches!(err, raw::DiscordError::Rejected(_)) {
@@ -235,7 +230,7 @@ async fn resolve_webhook(
     let hooks = raw::list_channel_webhooks(client, &config.discord_token, channel_id).await?;
     let bot_id = ctx.cache.current_user().id.get();
 
-    // Yalnızca bu botun oluşturduğu, token'ı olan gelen (incoming) webhook'lar yeniden kullanılır.
+    // Only incoming webhooks created by this bot that have a token are reused.
     let existing = hooks.iter().find(|hook| {
         hook.get("type").and_then(serde_json::Value::as_u64) == Some(1)
             && hook
@@ -261,10 +256,10 @@ async fn resolve_webhook(
     }
 }
 
-/// Webhook üzerinden ham gövde gönderir; token eskimişse bir kez yenileyip tekrar dener.
+/// Sends a raw body through the webhook; if the token is stale, refreshes it and tries once more.
 ///
-/// Mesajın bulunduğu kanal bir alt başlık veya forum gönderisiyse webhook **üst kanalda**
-/// çözümlenir ve gönderim `thread_id` ile o alt başlığa yapılır (bkz. [`webhook_target`]).
+/// If the message's channel is a thread or forum post, the webhook is resolved in the **parent
+/// channel** and the message is sent there with `thread_id` (see [`webhook_target`]).
 pub(super) async fn send_via_webhook(
     ctx: &Context,
     client: &reqwest::Client,
@@ -292,7 +287,7 @@ pub(super) async fn send_via_webhook(
                 Ok(Ok((_, None))) => return Err(raw::DiscordError::Unavailable),
                 Ok(Err(err)) => {
                     warn!(
-                        "Webhook warmup görevi başarısız oldu: {err}; gönderim sırasında yeniden çözümlenecek"
+                        "Webhook warmup task failed: {err}; it will be resolved again when sending"
                     );
                     let target = webhook_target(ctx, msg).await;
                     let webhook =
@@ -300,11 +295,11 @@ pub(super) async fn send_via_webhook(
                     (target, webhook)
                 }
                 Err(_) => {
-                    // Veri hazır ama webhook hâlâ çözümleniyor: kartı bekletmek yerine bot adına
-                    // gönder. Warmup görevi arka planda sürer ve sonucu önbelleğe yazar, böylece
-                    // sonraki kart yeniden çözümleme maliyeti ödemez.
+                    // The data is ready but the webhook is still being resolved: send as the bot
+                    // instead of holding the card. The warmup task goes on in the background and
+                    // caches its result for the next card.
                     info!(
-                        "Taklit webhook'u {} ms içinde hazır olmadı; kart bot adına gönderilecek ({})",
+                        "Impersonation webhook not ready within {} ms; the card will be sent as the bot ({})",
                         wait.as_millis(),
                         msg.id
                     );
@@ -321,9 +316,8 @@ pub(super) async fn send_via_webhook(
 
     for attempt in 0..2 {
         let webhook = if attempt == 0 {
-            // Warmup başarısızsa (ör. geçici ağ hatası) mevcut davranışı koru ve gönderim
-            // anında bir kez daha çözümle; kalıcı negatif önbellek varsa bu yalnızca ucuz bir
-            // cache hit olur.
+            // If warmup failed (e.g. a temporary network error), resolve once more at send time;
+            // with a persistent negative cache entry that is only a cheap cache hit.
             match warmed.take() {
                 Some(webhook) => Some(webhook),
                 None => channel_webhook(ctx, client, config, target.channel_id, false).await,
@@ -352,13 +346,13 @@ pub(super) async fn send_via_webhook(
         }
     }
 
-    // İki denemede de başarısız: önbelleği bırak, sonraki mesajda yeniden çözümlenir.
+    // Both attempts failed: drop the cache entry so the next message resolves it again.
     CHANNEL_WEBHOOKS.invalidate(&target.channel_id);
     Err(last_error)
 }
 
-/// Botun ilgili kanalda `MANAGE_WEBHOOKS` iznine sahip olup olmadığını önbellekten okur.
-/// Sunucu, kanal veya bot üyesi önbellekte yoksa `None` döner (REST yolu çalışır).
+/// Reads from the cache whether the bot has `MANAGE_WEBHOOKS` in the channel. `None` if the server,
+/// channel or bot member is not cached (the REST path is used).
 fn cached_can_manage_webhooks(
     ctx: &Context,
     guild_id: serenity::all::GuildId,
@@ -375,12 +369,11 @@ fn cached_can_manage_webhooks(
     )
 }
 
-/// Taklit webhook'unu **veri çekmeyle paralel** önceden çözer (önbelleğe yazar).
+/// Resolves the impersonation webhook ahead of time, **in parallel with fetching** (and caches it).
 ///
-/// Soğuk kanalda webhook çözümlemesi 1-2 REST çağrısıdır (listele + gerekirse oluştur) ve
-/// eskiden gönderim anında bekleniyordu; artık dönüşümün kritik yolundan çıkar: kart
-/// gönderilirken webhook hazır olur. Başarısızlık önbelleğe yazılır ([`channel_webhook`]),
-/// bu yüzden gönderim yine tek denemede bot mesajına düşer.
+/// In a cold channel this takes 1-2 REST calls (list + create if needed); resolving early keeps
+/// them off the critical path. A failure is cached ([`channel_webhook`]), so sending falls back to
+/// a bot message in one step.
 pub(super) fn spawn_webhook_warmup(
     ctx: &Context,
     client: &reqwest::Client,
@@ -390,7 +383,7 @@ pub(super) fn spawn_webhook_warmup(
     let Some(guild_id) = msg.guild_id else {
         return WebhookResolution::Unavailable;
     };
-    // Sıcak yol: hedef ve webhook önbellekteyse görev açmadan, klonlamadan 0 ms'de dön.
+    // Hot path: with target and webhook cached, return in 0 ms without a task or cloning.
     if let Some(target) = cached_webhook_target(ctx, msg) {
         if let Some(entry) = CHANNEL_WEBHOOKS.get(&target.channel_id) {
             count_hit(entry.as_ref());

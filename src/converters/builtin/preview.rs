@@ -191,7 +191,7 @@ fn media_url(raw: &str, video: bool) -> Option<String> {
     Some(link_url(&url))
 }
 
-/// OG/meta değerini tek satıra indirir, boşsa `None`, uzunsa `limit` karaktere kısaltır.
+/// Reduces an OG/meta value to one line; `None` if empty, shortened to `limit` characters if long.
 pub(super) fn meta_value(value: Option<String>, limit: usize) -> Option<String> {
     value
         .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -211,14 +211,14 @@ pub(super) fn plain_text(raw: &str) -> String {
         .to_string()
 }
 
-/// Önizleme metni için kaçış: paylaşılan `escape_markdown` sözleşmesi + **yalnızca satır
-/// başındaki** `#`.
+/// Escaping for preview text: the shared `escape_markdown` contract + `#`, but **only at the start
+/// of a line**.
 ///
-/// `_` bilerek kaçırılmaz: Discord (CommonMark) kelime içi alt çizgiyi vurgu başlatıcı saymadığı
-/// için kaçış gereksizdir ve kartta kaynakta olmayan bir `\` gösterir
-/// (`world_record_egg` → `world\_record\_egg`, bkz. `render::escape_markdown` ve 2026-10-09
-/// kararı). Aynı nedenle satır ortasındaki `#` de kaçırılmaz; ancak satır başındaki (en fazla
-/// üç boşluk girintili) `#` kartta başlık oluşturabildiği için kaçırılır.
+/// `_` is left alone on purpose: Discord (CommonMark) does not treat an intra-word underscore as
+/// emphasis, and an escape would show a `\` that is not in the source (`world_record_egg` →
+/// `world\_record\_egg`, see `render::escape_markdown`). A `#` in the middle of a line is not
+/// escaped for the same reason; at the start of a line (indented by up to three spaces) it can
+/// create a heading.
 pub(super) fn escape_preview_markdown(raw: &str) -> String {
     let escaped = super::render::escape_markdown(&plain_text(raw));
     let mut out = String::with_capacity(escaped.len());
@@ -305,8 +305,8 @@ pub(super) fn from_html(
                 .as_deref()
                 .is_none_or(|text| generic(text, platform)))
     {
-        // Reddedilen başlık hataya eklenir: sayfa sunucunun ağından farklı gelebiliyor (giriş,
-        // onay veya bot sayfası) ve log, hangisi olduğunu ancak böyle gösterir.
+        // The rejected title is part of the error: the page can look different from the server's
+        // network (login, consent or bot page) and only this shows which one it was.
         return Err(format!(
             "no meaningful public post metadata (title: {:?}, description: {})",
             title
@@ -444,26 +444,27 @@ mod tests {
 
     #[test]
     fn preview_text_follows_the_shared_markdown_contract() {
-        // Kelime içi/kenar alt çizgi kaçırılmaz: kaçış kartta kaynakta olmayan bir `\` gösterir.
+        // Underscores inside/around a word are not escaped: an escape shows a `\` that is not in
+        // the source.
         assert_eq!(
             escape_preview_markdown("world_record_egg"),
             "world_record_egg"
         );
-        assert_eq!(escape_preview_markdown("_öne çıkan_"), "_öne çıkan_");
-        // Biçimi gerçekten bozabilecek karakterler yine kaçırılır.
+        assert_eq!(escape_preview_markdown("_featured_"), "_featured_");
+        // Characters that can really break the formatting are still escaped.
         assert_eq!(
-            escape_preview_markdown("**kalın** [link]"),
-            "\\*\\*kalın\\*\\* \\[link\\]"
+            escape_preview_markdown("**bold** [link]"),
+            "\\*\\*bold\\*\\* \\[link\\]"
         );
-        // Yalnızca satır başındaki `#` başlık oluşturabilir (satır ortasındaki kaçırılmaz).
-        assert_eq!(escape_preview_markdown("# Başlık"), "\\# Başlık");
-        assert_eq!(escape_preview_markdown("C# dili"), "C# dili");
+        // Only a `#` at the start of a line can create a heading.
+        assert_eq!(escape_preview_markdown("# Title"), "\\# Title");
+        assert_eq!(escape_preview_markdown("C# language"), "C# language");
         assert_eq!(escape_preview_markdown("a\n# b"), "a\n\\# b");
         assert_eq!(
-            escape_preview_markdown("a\n    # girinti"),
-            "a\n    # girinti"
+            escape_preview_markdown("a\n    # indent"),
+            "a\n    # indent"
         );
-        // Bahsetme enjeksiyonu ve açılı parantezler etkisizleştirilir.
+        // Mention injection and angle brackets are neutralized.
         assert_eq!(escape_preview_markdown("@everyone"), "@\u{200b}everyone");
     }
 

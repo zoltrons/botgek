@@ -29,8 +29,8 @@ pub struct Auth {
     sessions: Mutex<HashMap<String, Instant>>,
     /// Failed logins per client address: only failures count, so neither successful logins nor another address can lock the administrator out.
     failures: Mutex<HashMap<IpAddr, (Instant, u32)>>,
-    /// `WEB_TRUSTED_PROXIES`: `X-Forwarded-For`'a yalnızca bu adreslerden güvenilir. `None`
-    /// (tanımsız) eski davranıştır: her yerel/özel bağlantının başlığına güvenilir.
+    /// `WEB_TRUSTED_PROXIES`: `X-Forwarded-For` is trusted only from these addresses. `None`
+    /// (unset) keeps the old behavior: the header of any local/private connection is trusted.
     trusted_proxies: Option<Vec<IpAddr>>,
 }
 
@@ -83,8 +83,8 @@ impl Auth {
         if failures.len() >= MAX_TRACKED_ADDRESSES && !failures.contains_key(&ip) {
             failures.retain(|_, (started, _)| started.elapsed() < FAILURE_WINDOW);
             if failures.len() >= MAX_TRACKED_ADDRESSES {
-                // Aktif kilitleri (count >= FAILURES_PER_WINDOW) asla düşürme; yalnızca kilitlenmemiş
-                // en eski girdiyi çıkar. Tüm tablo aktif kilitlerle doluysa tablo sınırlı kalır.
+                // Never drop active locks (count >= FAILURES_PER_WINDOW); remove only the oldest
+                // entry that is not locked. If the whole table is active locks, it stays bounded.
                 if let Some(oldest) = failures
                     .iter()
                     .filter(|(_, (_, count))| *count < FAILURES_PER_WINDOW)
@@ -109,9 +109,9 @@ impl Auth {
     }
 }
 
-/// Deneme sayacının anahtarı. Tek bir IPv6 istemcisi genellikle koca bir /64 bloğuna sahiptir;
-/// tam adresle saymak, her denemede adres değiştirerek kilidi atlatmaya izin veriyordu.
-/// IPv4 ile eşlenmiş IPv6 adresleri (`::ffff:a.b.c.d`) de IPv4 adresi olarak sayılır.
+/// Key of the attempt counter. A single IPv6 client usually owns a whole /64 block; counting full
+/// addresses let it avoid the lock by changing address on every attempt. IPv4-mapped IPv6 addresses
+/// (`::ffff:a.b.c.d`) count as IPv4.
 fn rate_key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
@@ -122,12 +122,12 @@ fn rate_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Başarısız girişin sayılacağı adres. Ters proxy arkasında tüm ziyaretçiler proxy'nin adresiyle
-/// gelir ve tek saldırgan yöneticiyi kilitleyebilirdi. Yerel/özel bir bağlantıda bu yüzden
-/// `X-Forwarded-For`'un son girdisi (proxy'nin gördüğü adres) esas alınır; dışarıdan gelen
-/// bağlantının başlığına güvenilmez. `WEB_TRUSTED_PROXIES` tanımlıysa yalnızca listedeki
-/// proxy'lerin başlığına güvenilir; tanımsızken yerel ağdaki bir istemci başlığı sahteleyip sınırı
-/// aşabilir (geriye uyumluluk için böyle bırakıldı).
+/// Address a failed login is counted against. Behind a reverse proxy all visitors share the proxy's
+/// address and a single attacker could lock the admin out. On a local/private connection the last
+/// entry of `X-Forwarded-For` (the address the proxy saw) is therefore used; the header of an
+/// outside connection is not trusted. With `WEB_TRUSTED_PROXIES` only the listed proxies are
+/// trusted; without it a client on the local network can forge the header and bypass the limit
+/// (kept for backward compatibility).
 fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: Option<&[IpAddr]>) -> IpAddr {
     let peer_canonical = peer.to_canonical();
     let trusted = match trusted {
@@ -196,7 +196,8 @@ pub struct Login {
 
 pub async fn login(
     State(state): State<super::WebState>,
-    // axum 0.8: `ConnectInfo` isteğe bağlı çıkarılamaz; sunucunun eklediği istek uzantısından okunur (testlerde yoktur).
+    // axum 0.8: `ConnectInfo` cannot be extracted optionally; it is read from the request extension
+    // added by the server (absent in tests).
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(input): Json<Login>,
@@ -309,7 +310,7 @@ mod tests {
         assert!(!auth.token_matches(""));
     }
 
-    /// Yalnızca başarısız denemeler sayılır ve kilit adres başınadır.
+    /// Only failed attempts count and the lock is per address.
     #[tokio::test]
     async fn failures_lock_out_only_the_offending_address() {
         let auth = Auth::new("a".repeat(32), false, None).unwrap();
@@ -323,7 +324,7 @@ mod tests {
         assert!(!auth.locked_out(admin).await);
     }
 
-    /// Proxy başlığına yalnızca yerel bağlantıda güvenilir; son girdi esas alınır.
+    /// The proxy header is trusted only on a local connection; the last entry counts.
     #[test]
     fn forwarded_address_is_trusted_only_from_local_peers() {
         let mut headers = HeaderMap::new();
@@ -348,10 +349,11 @@ mod tests {
         let proxy: IpAddr = "127.0.0.1".parse().unwrap();
         assert_eq!(client_ip(proxy, &HeaderMap::new(), None), proxy);
         let mut broken = HeaderMap::new();
-        broken.insert("x-forwarded-for", "bozuk".parse().unwrap());
+        broken.insert("x-forwarded-for", "broken".parse().unwrap());
         assert_eq!(client_ip(proxy, &broken, None), proxy);
 
-        // Liste tanımlıysa yalnızca listedeki proxy'ye güvenilir; diğer yerel istemci sahteleyemez.
+        // With a list only the listed proxy is trusted; another local client cannot forge the
+        // header.
         let trusted = ["172.17.0.1".parse().unwrap()];
         assert_eq!(
             client_ip(
@@ -366,7 +368,7 @@ mod tests {
         assert_eq!(client_ip(lan, &headers, Some(&[])), lan);
     }
 
-    /// Aynı /64 içindeki adres değişimi kilidi atlatamaz; komşu /64 etkilenmez.
+    /// Changing addresses within a /64 does not avoid the lock; a neighboring /64 is unaffected.
     #[tokio::test]
     async fn ipv6_failures_are_counted_per_prefix() {
         let auth = Auth::new("a".repeat(32), false, None).unwrap();

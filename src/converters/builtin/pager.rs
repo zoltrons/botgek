@@ -1,9 +1,10 @@
-//! Görsel galerisi sayfalama: galeri sınırından (10) fazla görseli olan gönderilerde ◀ ▶ butonlarıyla
-//! galerinin içeriği yerinde değiştirilir. Durum mesajda tutulmaz: `custom_id` sayfa ile
-//! gönderi bağlantısını taşır, tıklamada gönderi (önbellekten) yeniden alınır.
+//! Image gallery paging: for posts with more images than the gallery limit (10), ◀ ▶ buttons
+//! replace the gallery content in place. No state is kept in the message: the `custom_id` carries
+//! the page and post link, and a click fetches the post again (from the cache).
 //!
-//! Reddit ve Steam haberi metin sayfalama: kartta kısaltılan gövdenin tamamı "Devamını oku" ile yalnız tıklayana
-//! görünen bir mesajda ◀ ▶ sayfalarıyla okunur (bkz. [`text_page`]); kart değişmez.
+//! Text paging for Reddit and Steam news: "Devamını oku" opens the full body of a shortened card in
+//! a message visible only to the clicking user, with ◀ ▶ pages (see [`text_page`]); the card does
+//! not change.
 
 use serde_json::{Value, json};
 
@@ -14,21 +15,23 @@ use crate::converters::parser::parse_message;
 use crate::settings::EngineSettings;
 use crate::utils::truncate_chars;
 
-/// Yerinde güncellenen bileşenlerin `id`'leri (bkz. `miniflux::BODY_COMPONENT_ID`).
+/// `id`s of the components updated in place (see `miniflux::BODY_COMPONENT_ID`).
 pub const GALLERY_COMPONENT_ID: u64 = 7411;
 const PAGER_COMPONENT_ID: u64 = 7412;
-/// `imgs:{sayfa}:{bağlantı (https:// olmadan)}`; Discord `custom_id` sınırı 100 karakterdir.
+/// `imgs:{page}:{link (without https://)}`; Discord limits `custom_id` to 100 characters.
 pub const CUSTOM_ID_PREFIX: &str = "imgs:";
 const CUSTOM_ID_LIMIT: usize = 100;
-/// Media Gallery en fazla 10 öğe alır: 10 görsele kadar tek galeri, fazlası ek sayfalarda.
+/// A Media Gallery holds at most 10 items: up to 10 images make one gallery, more go onto extra
+/// pages.
 const GALLERY_LIMIT: usize = 10;
-/// `rtext:{sayfa}:{s = gizli | a = açık}:{yol}` (bkz. [`text_path`]).
+/// `rtext:{page}:{s = hidden | a = open}:{path}` (see [`text_path`]).
 pub const TEXT_CUSTOM_ID_PREFIX: &str = "rtext:";
-/// Embed açıklaması en çok 4096 karakter; gizli metinde başlık (≤ 300) da açıklamaya girer.
+/// An embed description has at most 4096 characters; for hidden text the title (≤ 300) goes into it
+/// too.
 const TEXT_PAGE_CHARS: usize = 3500;
 const EMBED_TITLE_LIMIT: usize = 256;
 
-/// Gönderinin sayfalanabilir görselleri: yalnızca hepsi düz görselse (video/GIF yoksa).
+/// Pageable images of the post: only if all media are plain images (no video/GIF).
 pub fn all_images(post: &BuiltinPost) -> Vec<&str> {
     if post
         .media
@@ -40,7 +43,7 @@ pub fn all_images(post: &BuiltinPost) -> Vec<&str> {
     post.media.iter().map(|media| media.url.as_str()).collect()
 }
 
-/// Sayfa butonu satırı; sayfalanacak bir şey yoksa ya da `custom_id` sığmıyorsa `None`.
+/// Page button row; `None` if there is nothing to page or the `custom_id` does not fit.
 pub fn pager_row(post: &BuiltinPost, page: usize) -> Option<Value> {
     let total = all_images(post).len();
     let pages = total.div_ceil(GALLERY_LIMIT);
@@ -54,7 +57,8 @@ pub fn pager_row(post: &BuiltinPost, page: usize) -> Option<Value> {
     Some(row)
 }
 
-/// ◀ n/N ▶ satırı; `target` sayfa düğmesinin `custom_id`'sini, `indicator` ortadaki pasif düğmeninkini verir.
+/// ◀ n/N ▶ row; `target` supplies the `custom_id` of a page button, `indicator` that of the
+/// disabled middle one.
 fn nav_row(page: usize, pages: usize, target: impl Fn(usize) -> String, indicator: &str) -> Value {
     json!({
         "type": ACTION_ROW,
@@ -66,7 +70,7 @@ fn nav_row(page: usize, pages: usize, target: impl Fn(usize) -> String, indicato
     })
 }
 
-/// Buton tıklaması: gönderiyi yeniden alır, galeri öğelerini ve sayfa satırını değiştirir.
+/// Button click: fetches the post again and replaces the gallery items and the page row.
 pub async fn turn_page(
     client: &reqwest::Client,
     config: &Config,
@@ -77,26 +81,26 @@ pub async fn turn_page(
     let (page, rest) = custom_id
         .strip_prefix(CUSTOM_ID_PREFIX)
         .and_then(|tail| tail.split_once(':'))
-        .ok_or("geçersiz sayfa kimliği")?;
-    let page: usize = page.parse().map_err(|_| "geçersiz sayfa")?;
-    let parsed = parse_message(&format!("https://{rest}")).ok_or("bağlantı çözülemedi")?;
+        .ok_or("invalid page id")?;
+    let page: usize = page.parse().map_err(|_| "invalid page")?;
+    let parsed = parse_message(&format!("https://{rest}")).ok_or("link could not be parsed")?;
     let post = super::fetch(client, &parsed, engine, config).await?;
     let images = all_images(&post);
-    let row = pager_row(&post, page).ok_or("sayfalanacak görsel yok")?;
+    let row = pager_row(&post, page).ok_or("no images to page")?;
     let slice = images
         .get(page * GALLERY_LIMIT..)
         .filter(|s| !s.is_empty())
-        .ok_or("sayfa yok")?;
+        .ok_or("no such page")?;
     let slice = &slice[..slice.len().min(GALLERY_LIMIT)];
     if swap(components, slice, &row) {
         Ok(())
     } else {
-        Err("galeri mesajda bulunamadı".into())
+        Err("gallery not found in the message".into())
     }
 }
 
-/// Metni en fazla `max` karakterlik sayfalara böler; kesim önce paragraf, sonra satır, sonra
-/// boşluk sınırında yapılır.
+/// Splits text into pages of at most `max` characters, preferably at a paragraph, then a line, then
+/// a space.
 pub fn paginate(text: &str, max: usize) -> Vec<String> {
     let mut pages = Vec::new();
     let mut rest = text.trim();
@@ -115,7 +119,7 @@ pub fn paginate(text: &str, max: usize) -> Vec<String> {
     pages
 }
 
-/// Sayfa sınırında bölünen `||spoiler||` iki yanda da kapalı kalır.
+/// A `||spoiler||` split at a page boundary stays closed on both sides.
 fn close_spoilers(pages: &mut [String]) {
     let mut open = false;
     for page in pages {
@@ -129,12 +133,12 @@ fn close_spoilers(pages: &mut [String]) {
     }
 }
 
-/// Metni sayfalanabilen gönderinin alan adı olmadan kısa yolu.
+/// Short path, without the domain, of a post whose text can be paged.
 fn text_path(url: &str) -> Option<String> {
     reddit::compact_path(url).or_else(|| steam_news::compact_path(url))
 }
 
-/// [`text_path`]'in tersi; yol, kartın ürettiği kısa biçimle birebir aynı değilse `None`.
+/// Inverse of [`text_path`]; `None` unless the path has exactly the short form the card produces.
 fn text_url(path: &str) -> Option<String> {
     let host = match path.split('/').next()? {
         "comments" => "www.reddit.com",
@@ -146,7 +150,7 @@ fn text_url(path: &str) -> Option<String> {
     (text_path(&url).as_deref() == Some(path)).then_some(url)
 }
 
-/// Kısaltılmış gövdenin altındaki "Devamını oku" satırı; gönderi yolu çıkarılamazsa `None`.
+/// "Devamını oku" row below a shortened body; `None` if no post path can be derived.
 pub fn read_more_row(post: &BuiltinPost, hidden: bool) -> Option<Value> {
     let path = text_path(&post.url)?;
     let flag = if hidden { 's' } else { 'a' };
@@ -160,7 +164,8 @@ pub fn read_more_row(post: &BuiltinPost, hidden: bool) -> Option<Value> {
     }))
 }
 
-/// "Devamını oku" ya da sayfa tıklaması: gönderiyi yeniden alır, istenen sayfanın mesaj gövdesini döndürür.
+/// Click on "Devamını oku" or a page: fetches the post again and returns the message body of that
+/// page.
 pub async fn text_page(
     client: &reqwest::Client,
     config: &Config,
@@ -169,14 +174,14 @@ pub async fn text_page(
 ) -> Result<Value, String> {
     let mut parts = custom_id
         .strip_prefix(TEXT_CUSTOM_ID_PREFIX)
-        .ok_or("geçersiz metin kimliği")?
+        .ok_or("invalid text id")?
         .splitn(3, ':');
     let (Some(page), Some(flag), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
-        return Err("geçersiz metin kimliği".into());
+        return Err("invalid text id".into());
     };
-    let page: usize = page.parse().map_err(|_| "geçersiz sayfa")?;
-    let url = text_url(path).ok_or("geçersiz gönderi yolu")?;
-    let parsed = parse_message(&url).ok_or("bağlantı çözülemedi")?;
+    let page: usize = page.parse().map_err(|_| "invalid page")?;
+    let url = text_url(path).ok_or("invalid post path")?;
+    let parsed = parse_message(&url).ok_or("link could not be parsed")?;
     let post = super::fetch(client, &parsed, engine, config).await?;
     let mut pages = paginate(&post.text, TEXT_PAGE_CHARS);
     close_spoilers(&mut pages);
@@ -197,7 +202,8 @@ fn text_payload(
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .unwrap_or(&post.author.name);
-    // Embed başlığı spoiler'a alınamaz: gizli gönderide başlık da metinle birlikte gizlenir.
+    // An embed title cannot be a spoiler: on a hidden post the title is hidden together with the
+    // text.
     let embed = if spoiler {
         let body = format!("**{}**\n{}", escape_markdown(title), pages[page]);
         json!({ "description": format!("||{}||", body.replace("||", "")) })
@@ -222,7 +228,7 @@ fn text_payload(
     json!({ "embeds": [embed], "components": components, "allowed_mentions": { "parse": [] } })
 }
 
-/// Bileşen ağacında galeri öğelerini (spoiler durumu korunarak) ve sayfa satırını değiştirir.
+/// Replaces the gallery items (keeping their spoiler state) and the page row in the component tree.
 fn swap(tree: &mut Value, urls: &[&str], row: &Value) -> bool {
     match tree {
         Value::Array(items) => items
@@ -307,18 +313,18 @@ mod tests {
         );
 
         let mut post = post(0);
-        post.title = Some("Başlık".into());
-        let pages = vec!["bir".to_string(), "iki".to_string()];
+        post.title = Some("Title".into());
+        let pages = vec!["one".to_string(), "two".to_string()];
         let open = text_payload(&post, &pages, 0, false, "comments/abc");
-        assert_eq!(open["embeds"][0]["title"], "Başlık");
-        assert_eq!(open["embeds"][0]["description"], "bir");
+        assert_eq!(open["embeds"][0]["title"], "Title");
+        assert_eq!(open["embeds"][0]["description"], "one");
         let row = &open["components"][0]["components"];
         assert_eq!(row[0]["disabled"], true);
         assert_eq!(row[2]["custom_id"], "rtext:1:a:comments/abc");
 
         let hidden = text_payload(&post, &pages, 9, true, "comments/abc");
         assert!(hidden["embeds"][0].get("title").is_none());
-        assert_eq!(hidden["embeds"][0]["description"], "||**Başlık**\niki||");
+        assert_eq!(hidden["embeds"][0]["description"], "||**Title**\ntwo||");
         assert_eq!(hidden["components"][0]["components"][2]["disabled"], true);
     }
 

@@ -1,9 +1,9 @@
-//! Kick klibi: sitenin herkese açık `api/v2/clips/{id}` ucundan okunur (oturum gerekmez).
+//! Kick clip: read from the site's public `api/v2/clips/{id}` endpoint (no session needed).
 //!
-//! Kick videoyu yalnızca HLS (`.m3u8` + `.ts` parçaları) olarak verir; Discord bunu oynatamaz. Bu
-//! yüzden kart, parçaları yeniden kodlamadan tek MP4 olarak sunan clkick.com adresini kullanır
-//! (TikTok'taki fxTikTok gibi). Video dosya sınırına sığıyorsa sonradan karta eklenir (bkz.
-//! `keep_video`); 1080p60 klipler genelde sığmaz ve uzaktan oynamaya devam eder.
+//! Kick offers videos only as HLS (`.m3u8` + `.ts` segments), which Discord cannot play. The card
+//! uses clkick.com, which serves the segments as a single MP4 without re-encoding (like fxTikTok
+//! for TikTok). A video that fits the file limit is attached to the card later (see `keep_video`);
+//! 1080p60 clips usually do not fit and keep playing remotely.
 
 use serde::Deserialize;
 
@@ -44,14 +44,15 @@ struct User {
     profile_picture: Option<String>,
 }
 
-/// Klibi çeker ve karta dönüştürür. Okunamazsa hata döner ve özgün mesaj kalır.
+/// Fetches the clip and turns it into a card. On failure returns an error and the original message
+/// stays.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
-    let id = clip_id(&parsed.original_url).ok_or("Kick klip kimliği okunamadı")?;
+    let id = clip_id(&parsed.original_url).ok_or("Kick clip id unreadable")?;
     let response: Response = super::get_json(client, &format!("{API_URL}{id}")).await?;
     clip_post(&parsed.original_url, id, &response.clip)
 }
 
-/// `https://kick.com/{kanal}/clips/{kimlik}` (ayrıştırıcının kanonik biçimi) → kimlik.
+/// `https://kick.com/{channel}/clips/{id}` (the parser's canonical form) → id.
 fn clip_id(url: &str) -> Option<&str> {
     let (_, id) = url.split_once("/clips/")?;
     let valid =
@@ -62,7 +63,7 @@ fn clip_id(url: &str) -> Option<&str> {
 fn clip_post(url: &str, id: &str, clip: &Clip) -> Result<BuiltinPost, String> {
     let title = clip.title.as_deref().unwrap_or_default().trim();
     if title.is_empty() {
-        return Err(format!("Kick klip başlığı okunamadı: {id}"));
+        return Err(format!("Kick clip title unreadable: {id}"));
     }
     let slug = clip.channel.slug.as_str();
     let mut author = Author::new(clip.channel.username.as_str(), slug);
@@ -98,7 +99,7 @@ mod tests {
     use super::*;
 
     const URL: &str = "https://kick.com/mertgunhan/clips/clip_01HV54NQ1YQ65DSM3JRKZ1CBFX";
-    /// Canlı API yanıtından kısaltılmış örnek.
+    /// Sample shortened from a live API response.
     const CLIP_JSON: &str = r#"{"clip":{"id":"clip_01HV54NQ1YQ65DSM3JRKZ1CBFX",
         "title":"Mert günhan yanlışlıkla tüm diziyi tahmin ediyor",
         "video_url":"https://clips.kick.com/clips/9f/clip_01HV54NQ1YQ65DSM3JRKZ1CBFX/playlist.m3u8",
@@ -157,8 +158,10 @@ mod tests {
     async fn live_clip_plays_as_mp4() {
         let client = reqwest::Client::new();
         let parsed = crate::converters::parser::parse_message(URL).unwrap();
-        let post = fetch(&client, &parsed).await.expect("klip okunmalı");
+        let post = fetch(&client, &parsed)
+            .await
+            .expect("the clip must be read");
         let file = crate::converters::builtin::media::download(&post.media[0].url, 50 << 20).await;
-        assert!(file.is_some(), "clkick MP4 vermeli");
+        assert!(file.is_some(), "clkick must return an MP4");
     }
 }

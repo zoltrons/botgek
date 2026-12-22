@@ -1,14 +1,14 @@
-//! YouTube topluluk gönderisi: gönderi sayfasının sunucu tarafında gömdüğü `ytInitialData`
-//! içindeki `backstagePostRenderer` okunur (oturum gerektirmez). Kanal adı/kullanıcı adı,
-//! bağlantıları korunmuş metin, beğeni sayısı, görsel/çoklu görsel, paylaşılan video ve anket
-//! seçenekleri karta taşınır.
+//! YouTube community post: reads `backstagePostRenderer` in the `ytInitialData` that the server
+//! embeds in the post page (no session needed). Channel name/handle, text with its links, like
+//! count, image(s), shared video and poll options go onto the card.
 //!
-//! Sayfa `hl=en` ile istenir: beğeni ve tarih metinleri İngilizce biçimde okunur. YouTube yalnızca
-//! göreli tarih verir (`4 days ago`); kartın göreli zamanı bundan türetilir. Gönderi okunamazsa
-//! (üyelere özel, kaldırılmış) sayfanın genel önizlemesine düşülür.
+//! The page is requested with `hl=en`, so likes and dates are parsed in English. YouTube gives only
+//! a relative date (`4 days ago`), from which the card's relative time is derived. If the post is
+//! unreadable (members only, removed) the page's generic preview is used.
 //!
-//! Shorts: bilgiler izleme sayfasından okunur, video [`SHORTS_VIDEO`] adresinden uzaktan oynar.
-//! İkisinden biri alınamazsa hata dönülür ve özgün mesaj Discord'un kendi oynatıcısıyla kalır.
+//! Shorts: the details come from the watch page and the video plays remotely from [`SHORTS_VIDEO`].
+//! If either is missing an error is returned and the original message stays with Discord's own
+//! player.
 
 use serde_json::Value;
 use tracing::debug;
@@ -20,19 +20,19 @@ use super::{
 use crate::converters::parser::{ParsedPost, Platform};
 
 const YOUTUBE: &str = "https://www.youtube.com";
-/// ytfx (github.com/yiangwow/ytfx): `<kimlik>?shorts=1` için oynatılabilir 720p MP4 verir.
+/// ytfx (github.com/yiangwow/ytfx): returns a playable 720p MP4 for `<id>?shorts=1`.
 const SHORTS_VIDEO: &str = "https://xyyoutube.com/proxy/video/";
-/// Shorts en fazla 3 dakikadır; `/shorts/` yoluna yazılmış uzun videolar karta çevrilmez.
+/// Shorts last at most 3 minutes; long videos written with a `/shorts/` path are not converted.
 const SHORTS_MAX_SECONDS: u64 = 180;
-/// YouTube izleme sayfasını ara sıra (~%10) 2,3 MB'lık `/shorts/` sayfasına yönlendirir; ortak
-/// 2 MB sınırı bu yanıtı reddederdi.
+/// YouTube sometimes (~10%) redirects the watch page to the 2.3 MB `/shorts/` page, which the
+/// shared 2 MB limit would reject.
 const SHORTS_PAGE_BYTES: usize = 4 * 1024 * 1024;
-/// Kartta en fazla gösterilecek görsel (Discord medya galerisi sınırı).
+/// Maximum images on the card (Discord's media gallery limit).
 const MAX_IMAGES: usize = 10;
-/// Kartta gösterilecek en geniş görsel sürümü (piksel).
+/// Widest image version shown on the card (pixels).
 const MAX_IMAGE_WIDTH: u64 = 2048;
 
-/// Topluluk gönderisini ya da Shorts videosunu çeker ve karta dönüştürür.
+/// Fetches the community post or Shorts video and turns it into a card.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
     if let Some(id) = short_id(&parsed.original_url) {
         return fetch_short(client, id).await;
@@ -47,13 +47,15 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     match result {
         Ok(post) => Ok(post),
         Err(reason) => {
-            debug!("YouTube topluluk gönderisi okunamadı, genel önizlemeye düşülüyor: {reason}");
+            debug!(
+                "YouTube community post unreadable, falling back to the generic preview: {reason}"
+            );
             preview::fetch(parsed, Platform::YouTube).await
         }
     }
 }
 
-/// `https://www.youtube.com/post/{id}` (ayrıştırıcının kanonik biçimi) → id.
+/// `https://www.youtube.com/post/{id}` (the parser's canonical form) → id.
 fn post_id(url: &str) -> Option<String> {
     let id = url.strip_prefix(YOUTUBE)?.strip_prefix("/post/")?;
     let valid = (1..=64).contains(&id.len())
@@ -63,7 +65,7 @@ fn post_id(url: &str) -> Option<String> {
     valid.then(|| id.to_string())
 }
 
-/// `https://www.youtube.com/shorts/{id}` (ayrıştırıcının kanonik biçimi) → id.
+/// `https://www.youtube.com/shorts/{id}` (the parser's canonical form) → id.
 fn short_id(url: &str) -> Option<&str> {
     let id = url.strip_prefix(YOUTUBE)?.strip_prefix("/shorts/")?;
     let valid = id.len() == 11
@@ -86,15 +88,15 @@ async fn short_page(client: &reqwest::Client, id: &str) -> Result<String, String
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| format!("Shorts sayfası alınamadı: {e}"))?;
+        .map_err(|e| format!("Shorts page could not be fetched: {e}"))?;
     let bytes = crate::utils::read_limited_bytes(response, SHORTS_PAGE_BYTES)
         .await
-        .map_err(|e| format!("Shorts sayfası okunamadı: {e}"))?;
-    String::from_utf8(bytes).map_err(|_| "Shorts sayfası UTF-8 değil".into())
+        .map_err(|e| format!("Shorts page unreadable: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| "Shorts page is not UTF-8".into())
 }
 
-/// Servis yeni bir videoyu 6-10 saniyede hazırlar. Tek baytlık istek hem bunu bekler (Discord
-/// hazır dosyayı bulur) hem de videonun gerçekten alınabildiğini doğrular.
+/// The service prepares a new video in 6-10 seconds. A one-byte request waits for that (Discord
+/// then finds the finished file) and verifies that the video is really available.
 async fn prepare_short(client: &reqwest::Client, id: &str) -> Result<(), String> {
     let response = client
         .get(format!("{SHORTS_VIDEO}{id}?shorts=1"))
@@ -103,7 +105,7 @@ async fn prepare_short(client: &reqwest::Client, id: &str) -> Result<(), String>
         .timeout(MEDIA_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Shorts videosu alınamadı: {e}"))?;
+        .map_err(|e| format!("Shorts video could not be fetched: {e}"))?;
     let is_video = response
         .headers()
         .get("content-type")
@@ -111,20 +113,23 @@ async fn prepare_short(client: &reqwest::Client, id: &str) -> Result<(), String>
     if response.status().is_success() && is_video {
         Ok(())
     } else {
-        Err(format!("Shorts video servisi {} döndü", response.status()))
+        Err(format!(
+            "Shorts video service returned {}",
+            response.status()
+        ))
     }
 }
 
 fn short_from_html(id: &str, html: &str) -> Result<BuiltinPost, String> {
     let player = page_json(html, "var ytInitialPlayerResponse = ")
-        .ok_or("ytInitialPlayerResponse bulunamadı")?;
+        .ok_or("ytInitialPlayerResponse not found")?;
     let details = player
         .get("videoDetails")
-        .ok_or("Shorts bilgisi bulunamadı")?;
+        .ok_or("Shorts details not found")?;
     let number = |value: Option<&Value>| value?.as_str()?.parse::<u64>().ok();
     let duration = number(details.get("lengthSeconds"))
         .filter(|seconds| (1..=SHORTS_MAX_SECONDS).contains(seconds))
-        .ok_or("video Shorts uzunluğunda değil")?;
+        .ok_or("the video is not of Shorts length")?;
     let micro = find(&player, "playerMicroformatRenderer").unwrap_or(&Value::Null);
 
     let handle = str_at(micro, &["ownerProfileUrl"])
@@ -132,7 +137,7 @@ fn short_from_html(id: &str, html: &str) -> Result<BuiltinPost, String> {
         .map_or("", |(_, handle)| handle);
     let name = clean(str_at(details, &["author"]).unwrap_or_default());
     let mut author = Author::new(name.trim(), urlencoding::decode(handle).unwrap_or_default());
-    // Avatar izleme sayfasında ve yönlendirilen `/shorts/` sayfasında ayrı yerlerdedir.
+    // The avatar is in different places on the watch page and on the redirected `/shorts/` page.
     author.avatar = initial_data(html).and_then(|data| {
         let image = match find(&data, "videoOwnerRenderer") {
             Some(owner) => owner.get("thumbnail"),
@@ -164,8 +169,8 @@ fn initial_data(html: &str) -> Option<Value> {
     page_json(html, "var ytInitialData = ")
 }
 
-/// Sayfadaki `var ytInitialData = {...};` gibi, `marker` ile başlayan nesneyi okur. Nesnenin sonu JSON çözücüyle bulunur:
-/// metin içinde geçen `;</script>` değeri erken kesmez.
+/// Reads an object that starts with `marker`, such as `var ytInitialData = {...};` on the page. The
+/// JSON parser finds its end, so a `;</script>` inside a text does not cut it short.
 fn page_json(html: &str, marker: &str) -> Option<Value> {
     let start = html.find(marker)? + marker.len();
     serde_json::Deserializer::from_str(&html[start..])
@@ -174,7 +179,7 @@ fn page_json(html: &str, marker: &str) -> Option<Value> {
         .ok()
 }
 
-/// Ağaçtaki ilk `key` değerini derinlik öncelikli arar.
+/// Finds the first `key` value in the tree, depth first.
 fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     match value {
         Value::Object(map) => map
@@ -191,7 +196,7 @@ fn str_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
         .as_str()
 }
 
-/// `{runs: [{text}]}` ya da `{simpleText}` biçimindeki düz metin.
+/// Plain text of the form `{runs: [{text}]}` or `{simpleText}`.
 fn plain(value: Option<&Value>) -> String {
     let Some(value) = value else {
         return String::new();
@@ -210,15 +215,16 @@ fn plain(value: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-/// Yönlendirme/bahsetme işaretleri (`\u{202a}@kanal\u{202c}`) kartta görünmez karakter bırakır.
+/// Direction/mention marks (`\u{202a}@channel\u{202c}`) would leave invisible characters on the
+/// card.
 fn clean(text: &str) -> String {
     text.chars()
         .filter(|ch| !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{200e}' | '\u{200f}'))
         .collect()
 }
 
-/// Metin parçasının hedef bağlantısı: dış bağlantılar YouTube'un `redirect?q=` sarmalayıcısından
-/// çıkarılır, iç bağlantılar (kanal, hashtag, video) tam adrese çevrilir.
+/// Target link of a text run: external links are taken out of YouTube's `redirect?q=` wrapper,
+/// internal ones (channel, hashtag, video) become full addresses.
 fn run_link(run: &Value) -> Option<String> {
     let endpoint = run.get("navigationEndpoint")?;
     if let Some(url) = str_at(endpoint, &["urlEndpoint", "url"]) {
@@ -237,7 +243,7 @@ fn run_link(run: &Value) -> Option<String> {
     (path.starts_with('/') && !path.starts_with("//")).then(|| format!("{YOUTUBE}{path}"))
 }
 
-/// Gönderi metni: bağlantılı parçalar Markdown bağlantısı, kalanlar kaçırılmış düz metindir.
+/// Post text: linked runs become Markdown links, the rest is escaped plain text.
 fn content_markdown(content: Option<&Value>) -> String {
     let Some(runs) = content
         .and_then(|c| c.get("runs"))
@@ -248,10 +254,11 @@ fn content_markdown(content: Option<&Value>) -> String {
     let mut out = String::new();
     for run in runs {
         let text = clean(run.get("text").and_then(Value::as_str).unwrap_or_default());
-        // Adres Markdown'a kaçışsız girer; `link_url` parantez ve köşeli ayraçları kodlar.
+        // The address goes into the Markdown unescaped; `link_url` encodes parentheses and
+        // brackets.
         let link = run_link(run).and_then(|url| url::Url::parse(&url).ok());
         match link {
-            // Adresin kendisi yazılıysa Discord onu zaten bağlantı yapar.
+            // If the text is the address itself, Discord links it anyway.
             Some(url) if text.trim().starts_with("http") => out.push_str(&preview::link_url(&url)),
             Some(url) if !text.trim().is_empty() => out.push_str(&format!(
                 "[{}]({})",
@@ -264,8 +271,8 @@ fn content_markdown(content: Option<&Value>) -> String {
     out.trim().to_string()
 }
 
-/// Metin parçasını kaçırır. `escape_preview_markdown` kenar boşluklarını kırptığı için
-/// kullanılmaz: parçalar arasındaki boşluklar (`watch ` + `@kanal`) korunmalıdır.
+/// Escapes a text run. `escape_preview_markdown` trims whitespace at the edges and is not used: the
+/// spaces between runs (`watch ` + `@channel`) must be kept.
 fn escape_run(text: &str) -> String {
     let text: String = text
         .chars()
@@ -279,8 +286,8 @@ fn escape_run(text: &str) -> String {
     )
 }
 
-/// Küçük resim listesindeki (küçükten büyüğe sıralı) en büyük görsel; liste 4500 px'e kadar
-/// çıktığı için 2048 px'i aşmayan sonuncu seçilir. Protokolsüz adresler `https:` ile tamamlanır.
+/// Largest image in a thumbnail list (sorted from small to large); the list goes up to 4500 px, so
+/// the last one not over 2048 px is picked. Addresses without a protocol get `https:`.
 fn best_thumbnail(value: Option<&Value>) -> Option<String> {
     let value = value?;
     let thumbs: Vec<(u64, &str)> = value
@@ -324,7 +331,7 @@ fn image(url: String) -> Media {
     }
 }
 
-/// `4 days ago`, `1 month ago (edited)` → yaklaşık unix zamanı.
+/// `4 days ago`, `1 month ago (edited)` → approximate unix time.
 fn relative_time(text: &str, now: i64) -> Option<i64> {
     let mut words = text.split_whitespace();
     let amount: i64 = words.next()?.parse().ok()?;
@@ -342,8 +349,8 @@ fn relative_time(text: &str, now: i64) -> Option<i64> {
     (words.next() == Some("ago")).then(|| now - amount * seconds)
 }
 
-/// Beğeni düğmesinin erişilebilirlik metni tam sayıyı taşır
-/// (`Like this post along with 4,347 other people`); yoksa kısaltılmış `4.3K` okunur.
+/// The accessibility text of the like button has the full number (`Like this post along with 4,347
+/// other people`); otherwise the abbreviated `4.3K` is read.
 fn like_count(post: &Value) -> u64 {
     let label = str_at(
         post,
@@ -366,7 +373,7 @@ fn like_count(post: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// Ekler: görsel(ler) galeriye girer; paylaşılan video ve anket metne eklenir.
+/// Attachments: images go into the gallery; a shared video and a poll are added to the text.
 fn attachment(post: &Value, media: &mut Vec<Media>, blocks: &mut Vec<String>) {
     let Some(attachment) = post.get("backstageAttachment") else {
         return;
@@ -431,8 +438,8 @@ fn attachment(post: &Value, media: &mut Vec<Media>, blocks: &mut Vec<String>) {
 }
 
 fn post_from_html(id: &str, html: &str, now: i64) -> Result<BuiltinPost, String> {
-    let data = initial_data(html).ok_or("ytInitialData bulunamadı")?;
-    let post = find(&data, "backstagePostRenderer").ok_or("topluluk gönderisi bulunamadı")?;
+    let data = initial_data(html).ok_or("ytInitialData not found")?;
+    let post = find(&data, "backstagePostRenderer").ok_or("community post not found")?;
 
     let name = clean(&plain(post.get("authorText")));
     let channel_path = str_at(
@@ -455,7 +462,7 @@ fn post_from_html(id: &str, html: &str, now: i64) -> Result<BuiltinPost, String>
     }
     attachment(post, &mut built.media, &mut blocks);
     if blocks.is_empty() && built.media.is_empty() {
-        return Err("topluluk gönderisi boş".into());
+        return Err("community post is empty".into());
     }
     built.text = blocks.join("\n\n");
     built.created_at = relative_time(&plain(post.get("publishedTimeText")), now);
@@ -470,7 +477,7 @@ mod tests {
 
     const NOW: i64 = 1_793_000_000;
 
-    /// Canlı sayfadan kısaltılmış `backstagePostRenderer` (çoklu görsel + bahsetme + bağlantı).
+    /// `backstagePostRenderer` shortened from a live page (several images + mention + link).
     const PAGE: &str = r#"<script>var ytInitialData = {"contents":{"x":[{"backstagePostThreadRenderer":{"post":{"backstagePostRenderer":{
         "postId":"UgkxYyo1fnjWfHtrybG1kENO14IS9HH8eJvP",
         "authorText":{"runs":[{"text":"YouTube"}]},
@@ -504,7 +511,7 @@ mod tests {
 
     #[test]
     fn community_post_becomes_a_full_card() {
-        // Bahsetmeyi saran yön işaretleri kaynakta görünmez karakter olarak bırakılmaz.
+        // The direction marks around a mention must not remain as invisible characters.
         let page = PAGE
             .replace("[LRE]", "\u{202a}")
             .replace("[PDF]", "\u{202c}");
@@ -538,7 +545,7 @@ mod tests {
                 "https://yt3.ggpht.com/one=s2048",
                 "https://yt3.ggpht.com/two=s2048"
             ],
-            "güvenilmeyen ana bilgisayar atlanır"
+            "an untrusted host is skipped"
         );
     }
 
@@ -572,7 +579,7 @@ mod tests {
             relative_time("2 weeks ago (edited)", NOW),
             Some(NOW - 14 * 86_400)
         );
-        assert_eq!(relative_time("4 gün önce", NOW), None);
+        assert_eq!(relative_time("vor 4 Tagen", NOW), None);
         let post = serde_json::json!({"voteCount":{"simpleText":"4.3K"}});
         assert_eq!(like_count(&post), 4_300);
     }
@@ -583,7 +590,7 @@ mod tests {
         assert!(post_from_html("x", "var ytInitialData = {\"a\":1};", NOW).is_err());
     }
 
-    /// Canlı izleme sayfasından kısaltılmış.
+    /// Shortened from a live watch page.
     const SHORT: &str = r#"<script>var ytInitialPlayerResponse = {"videoDetails":{
         "videoId":"_ZUqEla8nko","title":"Guess *The* Flag","lengthSeconds":"54","author":"MrBeast",
         "channelId":"UCX6OQ3DkcsbYNE6H8uQQuVA",
@@ -628,7 +635,7 @@ mod tests {
                 .avatar
                 .as_deref(),
             Some("https://yt3.ggpht.com/a=s176"),
-            "yönlendirilen /shorts/ sayfası"
+            "redirected /shorts/ page"
         );
 
         let adult = SHORT.replace("\"isFamilySafe\":true", "\"isFamilySafe\":false");
@@ -653,7 +660,7 @@ mod tests {
     async fn live_short() {
         let post = fetch_short(&reqwest::Client::new(), "_ZUqEla8nko")
             .await
-            .expect("Shorts okunmalı");
+            .expect("the Shorts video must be read");
         println!("{post:#?}");
         assert_eq!(post.author.handle, "MrBeast");
         assert!(post.author.avatar.is_some());
@@ -672,7 +679,7 @@ mod tests {
         };
         let post = fetch(&reqwest::Client::new(), &parsed)
             .await
-            .expect("gönderi okunmalı");
+            .expect("the post must be read");
         println!("{post:#?}");
         assert_eq!(post.author.handle, "YouTube");
         assert!(post.stats.likes > 0);

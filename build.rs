@@ -1,16 +1,16 @@
-// Derleme zamanı sürüm bilgisi (`cargo:rustc-env`).
+// Build-time version information (`cargo:rustc-env`).
 //
-// **Tek kaynak:** sürüm türetme mantığı `build-support/version-parse.rs` içindedir ve aynı
-// dosya `src/version.rs` tarafından da `include!` edilir. Böylece gömülen sürüm ile çalışma
-// zamanında raporlanan sürüm ayrışamaz (`src/version.rs` testi bunu doğrular).
+// **Single source:** the derivation logic is in `build-support/version-parse.rs`, which
+// `src/version.rs` also `include!`s, so the embedded and the reported version cannot diverge
+// (tested in `src/version.rs`).
 //
-// Girdi önceliği:
-//   1. `BOTGEK_BUILD_VERSION` — CI/Docker tag derlemesi (ör. `v0.2.0`).
-//   2. `git describe`         — yerel ağaç: commit sayısı + kısa sha + `dirty`.
-//   3. `Cargo.toml` sürümü    — git yoksa (tarball/Docker bağlamı) güvenli taban.
+// Input precedence:
+// 1. `BOTGEK_BUILD_VERSION`: CI/Docker tag build (e.g. `v0.2.0`).
+// 2. `git describe`: local tree, commit count + short sha + `dirty`.
+// 3. `Cargo.toml` version: safe base without git (tarball/Docker context).
 //
-// Sürüm senkronu denetlenir: etiket/override `Cargo.toml` ile ayrışırsa derleme **uyarı**
-// verir (sessiz sapma olmaz). Bu dosya dış bağımlılık kullanmaz.
+// If the tag/override differs from `Cargo.toml` the build prints a **warning**. No external
+// dependencies.
 include!("build-support/version-parse.rs");
 
 use std::env;
@@ -45,15 +45,15 @@ fn main() {
 
     let package_semver = normalize_semver(&pkg_version);
 
-    // Sürüm senkronu: tag/override ile `Cargo.toml` ayrışırsa uyar (release script'i ikisini
-    // birlikte günceller; elle tag atmak sürümü sessizce kaydırabilirdi).
+    // Version sync: warn if the tag/override differs from `Cargo.toml` (the release script updates
+    // both; tagging by hand could silently shift the version).
     match (&override_version, &derived) {
         (Some(raw), _) if normalize_semver(raw) != package_semver => println!(
-            "cargo:warning=BOTGEK_BUILD_VERSION ({}) ile Cargo.toml ({}) ayrışık — sürüm senkron değil",
+            "cargo:warning=BOTGEK_BUILD_VERSION ({}) and Cargo.toml ({}) differ — versions out of sync",
             derived.semver, pkg_version
         ),
         (None, d) if !d.semver.is_empty() && d.semver != package_semver => println!(
-            "cargo:warning=en yakın etiket ({}) ile Cargo.toml ({}) ayrışık — release script'ini kullanın",
+            "cargo:warning=nearest tag ({}) and Cargo.toml ({}) differ — use the release script",
             derived.semver, pkg_version
         ),
         _ => {}
@@ -108,7 +108,8 @@ fn main() {
         ),
     );
 
-    // Ham girdiler: çalışma zamanı aynı fonksiyonla yeniden çözebilsin (teşhis + test).
+    // Raw inputs, so runtime can derive the version again with the same function (diagnostics +
+    // tests).
     emit(
         "BOTGEK_VERSION_OVERRIDE",
         override_version.as_deref().unwrap_or(""),
@@ -117,8 +118,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build-support/version-parse.rs");
-    // `.git` yoksa (Docker bağlamı) yönergeleri yazmayız: aksi hâlde build script her derlemede
-    // gereksiz yeniden çalışır ve önbellek etkisizleşir.
+    // Without `.git` (Docker context) the directives are not written: otherwise the build script
+    // would run on every build and defeat the cache.
     if Path::new(&manifest_dir).join(".git").exists() {
         for path in [
             ".git/HEAD",
@@ -139,7 +140,7 @@ fn main() {
     }
 }
 
-/// Boş/whitespace değerleri `None` sayan ortam okuması.
+/// Environment lookup that treats empty/whitespace values as `None`.
 fn non_empty_env(key: &str) -> Option<String> {
     env::var(key)
         .ok()
@@ -147,7 +148,7 @@ fn non_empty_env(key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Git komutunu çalıştırır; başarısızsa (git yok, depo yok) `None` döner.
+/// Runs a git command; `None` if it fails (no git, no repository).
 fn git(dir: &str, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .current_dir(dir)
@@ -161,7 +162,7 @@ fn git(dir: &str, args: &[&str]) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
-/// Değeri crate'e gömülecek ortam değişkeni olarak yazdırır (satır sonu içermez).
+/// Prints a value as an environment variable to embed into the crate (no line breaks).
 fn emit(key: &str, value: &str) {
     println!("cargo:rustc-env={key}={value}");
 }

@@ -1,8 +1,7 @@
-//! Kısa ömürlü gönderi önbelleği.
+//! Short-lived post cache.
 //!
-//! Aynı link kısa süre içinde tekrar paylaşıldığında (veya aynı gönderi başka bir kanalda
-//! tekrar yazıldığında) ağ isteği hiç yapılmaz: dönüşüm anında tamamlanır. Önbellek
-//! `Instant` tabanlı TTL ile temizlenir ve boyutu sınırlıdır.
+//! When a link is shared again within a short time (or in another channel) no network request is
+//! made. Entries expire by an `Instant`-based TTL and the size is bounded.
 
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -13,14 +12,15 @@ use moka::sync::Cache;
 
 use super::BuiltinPost;
 
-/// Gönderi verisinin önbellekte kalma süresi (metrikler bu süre içinde güncellenmez).
+/// How long post data stays cached (metrics are not updated within this time).
 const TTL: Duration = Duration::from_secs(600);
-/// Neredeyse hiç değişmeyen ve medyası süreli imza taşımayan platformlar (film/parça sayfası)
-/// daha uzun tutulur: tekrar paylaşılan bağlantıda veri fazı 0 ms olur.
+/// Platforms that hardly ever change and whose media have no expiring signature (film/track pages)
+/// are kept longer:
+/// the data phase of a repeated link takes 0 ms.
 const STABLE_TTL: Duration = Duration::from_secs(3600);
-/// Önbellekte tutulacak en fazla gönderi sayısı.
+/// Maximum cached posts.
 const MAX_ENTRIES: u64 = 512;
-/// Başarısız çekimin hatırlanma süresi.
+/// How long a failed fetch is remembered.
 const FAILURE_TTL: Duration = Duration::from_secs(30);
 
 struct PostExpiry;
@@ -85,7 +85,7 @@ static FAILURES: LazyLock<Cache<String, String>> = LazyLock::new(|| {
         .build()
 });
 
-/// Önbellekten gönderiyi döndürür (süresi dolmuşsa siler).
+/// Returns a cached post (deleting it if expired).
 pub fn get(key: &str) -> Option<Arc<BuiltinPost>> {
     if let Some(post) = CACHE.get(key) {
         crate::telemetry::cache(
@@ -102,7 +102,7 @@ pub fn get(key: &str) -> Option<Arc<BuiltinPost>> {
     }
 }
 
-/// Gönderiyi önbelleğe yazar; sınır aşılırsa süresi dolanlar ve en eski girdiler atılır.
+/// Caches a post; beyond the limit, expired and the oldest entries are dropped.
 pub fn put(key: String, post: Arc<BuiltinPost>) {
     crate::telemetry::cache(
         crate::telemetry::CacheKind::Post,
@@ -111,7 +111,7 @@ pub fn put(key: String, post: Arc<BuiltinPost>) {
     CACHE.insert(key, post);
 }
 
-/// Yakın zamanda başarısız olmuş anahtarın hata metnini döndürür.
+/// Error text of a key that failed recently.
 pub fn recent_failure(key: &str) -> Option<String> {
     let reason = FAILURES.get(key)?;
     crate::telemetry::cache(
@@ -121,12 +121,12 @@ pub fn recent_failure(key: &str) -> Option<String> {
     Some(reason)
 }
 
-/// Başarısız çekimi kısa süre için kaydeder (boyut sınırlı).
+/// Remembers a failed fetch for a short time (bounded).
 pub fn put_failure(key: String, reason: String) {
     FAILURES.insert(key, reason);
 }
 
-/// Anahtarın başarılı ve başarısız kaydını siler: Apps → Yenile güncel veriyle yeniden çeksin.
+/// Deletes the success and failure entries of a key, so Apps → Yenile fetches fresh data.
 pub fn forget(key: &str) {
     CACHE.invalidate(key);
     FAILURES.invalidate(key);
@@ -141,8 +141,8 @@ mod tests {
     fn post() -> BuiltinPost {
         BuiltinPost::new(
             Platform::Twitter,
-            "https://x.com/kullanici/status/1",
-            Author::new("Ad", "kullanici"),
+            "https://x.com/user/status/1",
+            Author::new("Ad", "user"),
         )
     }
 
@@ -154,10 +154,10 @@ mod tests {
         put(key.clone(), Arc::new(post()));
         assert!(get(&key).is_some());
 
-        // Farklı anahtar etkilenmez
+        // Another key is unaffected
         assert!(get("baska-anahtar").is_none());
 
-        // Aynı anahtar tazelenebilir
+        // The same key can be refreshed
         put(key.clone(), Arc::new(post()));
         assert!(get(&key).is_some());
     }

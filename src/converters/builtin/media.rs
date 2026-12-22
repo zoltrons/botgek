@@ -1,16 +1,17 @@
-//! Medya indirme ve Discord dosya eki yardımcıları.
+//! Helpers for downloading media and attaching files in Discord.
 //!
-//! Görselleri/videoları uzak CDN'den indirip mesaja dosya olarak eklemek, embed'in
-//! önizleme kartıyla sınırlı kalmamasını sağlar (tam çözünürlük, video oynatma).
+//! Attaching a downloaded file to the message avoids the limits of an embed preview (full
+//! resolution, video playback).
 
 use serenity::all::CreateAttachment;
 
 use super::{MEDIA_TIMEOUT, USER_AGENT};
 
-/// Discord'un dosya başına varsayılan sınırı (20 MiB). Sınır mesaj toplamına değil, her eke uygulanır.
+/// Discord's default limit per file (20 MiB). It applies to each attachment, not to the message
+/// total.
 pub const DISCORD_FILE_LIMIT: u64 = 20 * 1024 * 1024;
 
-/// Sunucunun boost seviyesindeki dosya başına sınır (2. seviye 50, 3. seviye 100 MiB).
+/// Limit per file at the server's boost level (level 2: 50, level 3: 100 MiB).
 pub fn guild_file_limit(tier: serenity::all::PremiumTier) -> u64 {
     use serenity::all::PremiumTier;
     match tier {
@@ -20,7 +21,7 @@ pub fn guild_file_limit(tier: serenity::all::PremiumTier) -> u64 {
     }
 }
 
-/// İndirilmiş medya dosyası.
+/// A downloaded media file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaFile {
     pub bytes: Vec<u8>,
@@ -28,8 +29,8 @@ pub struct MediaFile {
     pub mime: String,
 }
 
-/// İndirilen dosyayı mesaj eki hâline getirir. Hassas gönderilerde dosya adı
-/// `SPOILER_` ön ekiyle sarılır (serenity bunu spoiler olarak yorumlar).
+/// Turns a downloaded file into a message attachment. For sensitive posts the file name gets the
+/// `SPOILER_` prefix (which serenity treats as a spoiler).
 pub fn to_attachment(file: MediaFile, spoiler: bool) -> CreateAttachment {
     let filename = if spoiler {
         format!("SPOILER_{}", file.filename)
@@ -39,18 +40,14 @@ pub fn to_attachment(file: MediaFile, spoiler: bool) -> CreateAttachment {
     CreateAttachment::bytes(file.bytes, filename)
 }
 
-/// Kart görsellerinde kullanılan X CDN varyantı.
-///
-/// vxTwitter ve fxTwitter ile uyumlu olarak orijinal yüksek çözünürlük (`orig`) kullanılır.
-/// Böylece hem kart içinde keskin ve kaliteli görünür hem de kullanıcı Discord'da görsele
-/// tıkladığında/büyüttüğünde tam çözünürlüklü asıl görsel açılır.
+/// X CDN variant used for card images: the original resolution (`orig`), like vxTwitter and
+/// fxTwitter. Sharp on the card, and opening the image in Discord shows it in full resolution.
 pub const CARD_IMAGE_SIZE: &str = "orig";
 
-/// Görseli, Discord'da en yüksek kalitede görünmesi için orijinal çözünürlüğe (`name=orig`) çevirir.
+/// Switches an image to its original resolution (`name=orig`).
 ///
-/// X/Twitter görsellerinde parametre verilmediğinde veya `name=medium` kullanıldığında
-/// Twitter CDN görseli sıkıştırıp 1200 px sınırına indirir; bu nedenle vx/fxTwitter gibi
-/// `name=orig` varyantı sağlanır. X dışı CDN'ler olduğu gibi kalır.
+/// Without a parameter or with `name=medium` the Twitter CDN compresses images and limits them to
+/// 1200 px. CDNs other than X stay as they are.
 pub fn card_image_url(url: &str) -> String {
     if !url.contains("pbs.twimg.com") {
         return url.to_string();
@@ -69,8 +66,8 @@ pub fn card_image_url(url: &str) -> String {
     format!("{url}?name={CARD_IMAGE_SIZE}")
 }
 
-/// İndirme sırasında tam çözünürlüğü ister (Twitter `name=large` yerine `name=orig`).
-/// Profil resimleri `name` parametresini tanımaz (404); boyut adın içindedir (`_normal`).
+/// Asks for the full resolution when downloading (Twitter `name=orig` instead of `name=large`).
+/// Avatars do not know the `name` parameter (404); their size is in the file name (`_normal`).
 pub fn download_url(url: &str) -> String {
     if url.contains("pbs.twimg.com") && !url.contains("/profile_images/") {
         let base = url.split('?').next().unwrap_or(url);
@@ -79,14 +76,14 @@ pub fn download_url(url: &str) -> String {
     url.to_string()
 }
 
-/// URL'den güvenli bir dosya adı türetir (uzantı yoksa `fallback_ext` kullanılır).
+/// Derives a safe file name from a URL (`fallback_ext` is used without an extension).
 pub fn filename_for(url: &str, fallback_ext: &str) -> String {
     let without_query = url.split(['?', '#']).next().unwrap_or(url);
     let path = without_query
         .strip_prefix("https://")
         .or_else(|| without_query.strip_prefix("http://"))
         .unwrap_or(without_query);
-    // Yol yoksa (ör. "https://example.com") dosya adı üretilemez: "media" kullanılır.
+    // Without a path (e.g. "https://example.com") there is no file name: use "media".
     let last = if path.contains('/') {
         path.rsplit('/').next().unwrap_or("")
     } else {
@@ -126,7 +123,7 @@ pub fn filename_for(url: &str, fallback_ext: &str) -> String {
     format!("{stem}.{fallback_ext}")
 }
 
-/// Dosya adındaki uzantıyı bilinen medya türleriyle eşler.
+/// Matches the extension of a file name against known media types.
 pub fn known_extension(name: &str) -> Option<&'static str> {
     let ext = name.rsplit('.').next()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -142,7 +139,7 @@ pub fn known_extension(name: &str) -> Option<&'static str> {
     }
 }
 
-/// MIME türünden dosya uzantısı üretir (`mime_guess` + kanonik uzantı).
+/// File extension from a MIME type (`mime_guess` + canonical extension).
 pub fn extension_from_mime(mime: &str) -> Option<&'static str> {
     if mime == "image/jpeg" {
         return Some("jpg");
@@ -158,23 +155,24 @@ pub fn extension_from_mime(mime: &str) -> Option<&'static str> {
         })
 }
 
-/// X'in animasyonlu GIF'leri için vxTwitter'ın GIF dönüştürme servisi.
+/// vxTwitter's GIF conversion service for X's animated GIFs.
 ///
-/// X GIF'leri yalnızca sessiz mp4 olarak sunar; vxTwitter (BetterTwitFix) bunları
-/// animasyonlu AVIF'e çevirip CDN'inde önbellekler (`image/avif`, `max-age=1 hafta`).
-/// Servis yalnızca `video.twimg.com/tweet_video/` yolunu kabul eder:
-/// `https://video.twimg.com/tweet_video/<ad>.mp4`
-///   → `https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2F<ad>.mp4`
+/// X serves GIFs only as silent mp4s; vxTwitter (BetterTwitFix) converts them to animated AVIF and
+/// caches them on its CDN (`image/avif`, `max-age=1 week`). The service accepts only
+/// `video.twimg.com/tweet_video/` paths:
+/// `https://video.twimg.com/tweet_video/<name>.mp4`
+///   →
+///   `https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2F<name>.mp4`
 pub fn gif_convert_url(url: &str) -> Option<String> {
-    // Zaten dönüştürülmüş bir URL ise olduğu gibi döner.
+    // An already converted URL is returned as is.
     if url.starts_with("https://gifconvert.vxtwitter.com/") {
         return Some(url.to_string());
     }
-    // Yalnızca tweet_video kaynaklı mp4'ler dönüştürülür.
+    // Only mp4s from tweet_video are converted.
     if !url.contains("video.twimg.com/tweet_video/") {
         return None;
     }
-    // Sorgu parametrelerini temizle: servis ham mp4 URL'ini bekler.
+    // Drop the query parameters: the service expects the raw mp4 URL.
     let clean = url.split(['?', '#']).next()?.trim();
     if clean.is_empty() {
         return None;
@@ -185,8 +183,8 @@ pub fn gif_convert_url(url: &str) -> Option<String> {
     ))
 }
 
-/// `/gif-yap` kaynağı olabilecek X videosu mu: `video.twimg.com` üzerindeki MP4 (X GIF'i
-/// `tweet_video` ya da gerçek video `ext_tw_video`/`amplify_video`; HLS listeleri değil).
+/// Is it an X video that `/gif-yap` can use: an MP4 on `video.twimg.com` (an X GIF under
+/// `tweet_video` or a real video under `ext_tw_video`/`amplify_video`, not an HLS list)?
 pub fn is_twimg_mp4(url: &str) -> bool {
     url.split(['?', '#'])
         .next()
@@ -195,13 +193,13 @@ pub fn is_twimg_mp4(url: &str) -> bool {
         .is_some_and(|stem| !stem.is_empty())
 }
 
-/// Videoyu indirir. **Reddit (v.redd.it)** gönderilerinde önce video ve sesi **sesli tek MP4**'e
-/// birleştirmeyi dener (`reddit_video::merge`; proje ffmpeg kullanmaz, birleştirme saf Rust
-/// transmux ile yapılır). Birleştirme başarısız/doluysa None döner: renderer uzak videoyu
-/// korur; sessiz MP4'ü yeniden indirip yüklemek gereksiz trafik ve bellek tüketirdi.
+/// Downloads the video. For **Reddit (v.redd.it)** posts tries to merge video and audio into a
+/// **single MP4 with sound** (`reddit_video::merge`, a pure-Rust transmux without ffmpeg). Returns
+/// None if merging fails or is busy: the renderer keeps the remote video, as uploading the silent
+/// MP4 again would waste traffic and memory.
 ///
-/// **Spotify** önizlemesi (`p.scdn.co`) MP3'tür: `poster` (kapak) ile sesli tek MP4'e çevrilir
-/// (`spotify_video::build`); kapak yoksa ya da üretim başarısızsa None döner.
+/// A **Spotify** preview (`p.scdn.co`) is an MP3: it becomes a single MP4 with the `poster` (cover)
+/// through `spotify_video::build`; None without a cover or on failure.
 pub async fn download_video(
     client: &reqwest::Client,
     url: &str,
@@ -217,8 +215,8 @@ pub async fn download_video(
     download(url, max_bytes).await
 }
 
-/// URL'deki medyayı indirir. Boyut `max_bytes`'ı aşarsa ya da içerik medya değilse
-/// (HTML hata sayfası vb.) `None` döner; böylece mesaj gönderimi bozulmaz.
+/// Downloads the media at a URL. `None` if it exceeds `max_bytes` or is not media (e.g. an HTML
+/// error page), so sending the message does not break.
 pub async fn download(url: &str, max_bytes: u64) -> Option<MediaFile> {
     use crate::telemetry::{HttpHost, InFlight};
     let request = InFlight::start(HttpHost::classify(url));
@@ -230,10 +228,10 @@ pub async fn download(url: &str, max_bytes: u64) -> Option<MediaFile> {
     result
 }
 
-/// Medya adresleri kaynak API'lerinden (oEmbed, gönderi JSON'u) gelir ve indirilen dosya
-/// Discord'a yüklenir: istek bu yüzden ortak istemciyle değil, yalnızca herkese açık IP'lere
-/// sabitlenen ve her yönlendirmeyi doğrulayan [`super::safe_http::public_get`] ile atılır.
-/// Aksi hâlde bir alan adı ya da yönlendirme sunucunun iç ağındaki bir adresi okutabilirdi.
+/// Media addresses come from source APIs (oEmbed, post JSON) and the file is uploaded to Discord.
+/// The request therefore goes not through the shared client but through
+/// [`super::safe_http::public_get`], which is pinned to public IPs and checks every redirect.
+/// Otherwise a domain or redirect could read an address in the server's internal network.
 async fn download_inner(url: &str, max_bytes: u64) -> Option<MediaFile> {
     if !url.starts_with("https://") {
         return None;
@@ -298,7 +296,7 @@ mod tests {
 
     #[test]
     fn card_image_url_ensures_orig_variant() {
-        // Kart görselleri vx/fxTwitter gibi orijinal yüksek çözünürlükle sunulur.
+        // Card images use the original high resolution, like vx/fxTwitter.
         assert_eq!(
             card_image_url("https://pbs.twimg.com/media/ABC.jpg?name=orig"),
             "https://pbs.twimg.com/media/ABC.jpg?name=orig"
@@ -315,7 +313,7 @@ mod tests {
             card_image_url("https://pbs.twimg.com/media/ABC.jpg"),
             "https://pbs.twimg.com/media/ABC.jpg?name=orig"
         );
-        // Yeni X biçimi (`?format=jpg`) desteklenir.
+        // The new X format (`?format=jpg`) is supported.
         assert_eq!(
             card_image_url("https://pbs.twimg.com/media/ABC?format=jpg&name=large"),
             "https://pbs.twimg.com/media/ABC?format=jpg&name=orig"
@@ -344,7 +342,8 @@ mod tests {
             download_url("https://video.twimg.com/x/y.mp4"),
             "https://video.twimg.com/x/y.mp4"
         );
-        // Regresyon: `?name=orig` profil resminde 404 döndürüyordu (avatar emojisi yüklenemiyordu).
+        // Regression: `?name=orig` returned 404 for avatars (the avatar emoji could not be
+        // uploaded).
         assert_eq!(
             download_url("https://pbs.twimg.com/profile_images/1/a_normal.jpg"),
             "https://pbs.twimg.com/profile_images/1/a_normal.jpg"
@@ -364,12 +363,12 @@ mod tests {
             ),
             "xyz.mp4"
         );
-        // Uzantı bilinmiyorsa fallback kullanılır
+        // The fallback is used for an unknown extension
         assert_eq!(
             filename_for("https://example.com/media/playlist.m3u8", "mp4"),
             "playlist.mp4"
         );
-        // Yol karakterleri temizlenir
+        // Path characters are cleaned
         assert_eq!(
             filename_for("https://example.com/../../etc/passwd", "jpg"),
             "passwd.jpg"
@@ -385,19 +384,19 @@ mod tests {
                 "https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2FHTEtNFcXEAAY4Dv.mp4"
             )
         );
-        // Sorgu parametreli varyantlar da desteklenir (parametreler temizlenir)
+        // Variants with query parameters work too (the parameters are dropped)
         assert_eq!(
             gif_convert_url("https://video.twimg.com/tweet_video/abc.mp4?tag=12").as_deref(),
             Some(
                 "https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2Fabc.mp4"
             )
         );
-        // Doğrudan gifconvert.vxtwitter.com adresi idempotent olarak döner
+        // A direct gifconvert.vxtwitter.com address is returned unchanged
         assert_eq!(
             gif_convert_url("https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2Fx.mp4").as_deref(),
             Some("https://gifconvert.vxtwitter.com/convert.avif?url=https%3A%2F%2Fvideo.twimg.com%2Ftweet_video%2Fx.mp4")
         );
-        // Gerçek videolar (amplify/ext_tw_video) GIF servisine gönderilmez
+        // Real videos (amplify/ext_tw_video) are not sent to the GIF service
         assert!(
             gif_convert_url("https://video.twimg.com/amplify_video/123/vid/720/x.mp4").is_none()
         );

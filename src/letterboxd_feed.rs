@@ -1,12 +1,12 @@
-//! Letterboxd takip akışı: takip edilen hesapların RSS akışını yoklar, yeni günlük kayıtlarını
-//! (izleme/inceleme) takip eden kanallara klasik embed kartı olarak gönderir.
+//! Letterboxd follow feed: polls the RSS feeds of followed accounts and posts new diary entries
+//! (watches/reviews) to the following channels as classic embed cards.
 //!
-//! Hız: akışlar tek tek, istekler arasında en az [`REQUEST_GAP`] beklenerek çekilir; böylece
-//! takip sayısı ne olursa olsun Letterboxd'a giden hız sabit kalır. Her hesap en sık
-//! [`MIN_ROUND`]'da bir yoklanır; hesap çoğaldıkça tur kendiliğinden uzar. Letterboxd RSS'i
-//! önbelleklemez (`no-store`) ve hız sınırı başlığı vermez; ölçümde ~2,3 istek/sn'de 429
-//! görülmedi. 429/403/503 gelirse aralık ikiye katlanır ([`MAX_GAP`]'e dek), başarıda
-//! yarıya iner. Atlanan tur kayıp değildir: kanal başına son gönderilen kayıt kimliği saklanır.
+//! Rate: feeds are fetched one by one, at least [`REQUEST_GAP`] apart, so the request rate stays
+//! constant whatever the number of follows. Each account is polled at most once per [`MIN_ROUND`];
+//! with more accounts the round gets longer by itself. Letterboxd does not cache RSS (`no-store`)
+//! and sends no rate limit headers; no 429 was seen at ~2.3 requests/s. On 429/403/503 the gap
+//! doubles (up to [`MAX_GAP`]) and halves on success. A skipped round loses nothing: the last entry
+//! sent is stored per channel.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -18,29 +18,29 @@ use crate::converters::builtin::letterboxd::{self, DiaryEntry, DiaryError};
 use crate::converters::builtin::raw::{self, DiscordError};
 use crate::store::{self, LetterboxdFollow};
 
-/// Ardışık iki RSS isteği arasındaki en kısa süre (ölçülen güvenli hızın yarısından azı).
+/// Minimum time between two RSS requests (less than half of the measured safe rate).
 const REQUEST_GAP: Duration = Duration::from_secs(1);
-/// Geri çekilmede ulaşılabilecek en uzun istek aralığı.
+/// Maximum request gap when backing off.
 const MAX_GAP: Duration = Duration::from_secs(60);
-/// Bir hesabın iki yoklaması arasındaki en kısa süre.
+/// Minimum time between two polls of an account.
 const MIN_ROUND: Duration = Duration::from_secs(30);
-/// Uzun aradan (kesinti, geri çekilme) sonra bir kanala tek turda gönderilen en fazla kayıt.
+/// Maximum entries sent to a channel in one round after a long pause (outage, backoff).
 const MAX_POSTS_PER_ROUND: usize = 5;
 
-/// Gönderilmiş ama veritabanına yazılamamış son kayıtlar (ör. disk dolu). Bunlar olmadan aynı
-/// kayıt her turda yeniden gönderilirdi.
+/// Last entries that were sent but could not be written to the database (e.g. disk full). Without
+/// them the same entry would be sent every round.
 type Unsaved = HashMap<(ChannelId, String), u64>;
 
-/// Yoklama döngüsünü arka planda başlatır (süreç başına bir kez).
+/// Starts the polling loop in the background (once per process).
 pub fn spawn(client: reqwest::Client, token: String) {
     tokio::spawn(async move {
-        info!("Letterboxd takip akışı başladı");
+        info!("Letterboxd follow feed started");
         let mut gap = REQUEST_GAP;
         let mut unsaved = Unsaved::new();
         loop {
             let started = tokio::time::Instant::now();
             let follows = store::blocking(|| store::letterboxd_follows(None)).await;
-            // Sorgu kullanıcı adına göre sıralı: aynı hesabın kanalları ardışık gelir.
+            // The query is sorted by username: channels of the same account are consecutive.
             for subs in follows.chunk_by(|a, b| a.username == b.username) {
                 let user = &subs[0].username;
                 match letterboxd::diary(&client, user).await {
@@ -54,12 +54,12 @@ pub fn spawn(client: reqwest::Client, token: String) {
                         gap = (gap * 2).min(MAX_GAP);
                         warn!(
                             gap_secs = gap.as_secs(),
-                            "Letterboxd akışı yavaşlatıldı (hız sınırı)"
+                            "Letterboxd feed slowed down (rate limit)"
                         );
                     }
-                    Err(DiaryError::NotFound) => debug!("Letterboxd hesabı yok: {user}"),
+                    Err(DiaryError::NotFound) => debug!("No such Letterboxd account: {user}"),
                     Err(DiaryError::Failed(reason)) => {
-                        debug!("Letterboxd akışı okunamadı ({user}): {reason}");
+                        debug!("Letterboxd feed could not be read ({user}): {reason}");
                     }
                 }
                 tokio::time::sleep(gap).await;
@@ -69,14 +69,14 @@ pub fn spawn(client: reqwest::Client, token: String) {
     });
 }
 
-/// `last` sonrası kayıtlar, eskiden yeniye; en fazla son [`MAX_POSTS_PER_ROUND`] tanesi.
+/// Entries after `last`, oldest first; at most the latest [`MAX_POSTS_PER_ROUND`].
 fn unseen(entries: &[DiaryEntry], last: u64) -> Vec<&DiaryEntry> {
     let mut new: Vec<&DiaryEntry> = entries.iter().filter(|entry| entry.id > last).collect();
     new.sort_by_key(|entry| entry.id);
     new.split_off(new.len().saturating_sub(MAX_POSTS_PER_ROUND))
 }
 
-/// Kanala gönderilen son kayıt: veritabanındaki ya da yazılamadıysa bellekteki.
+/// Last entry sent to the channel: from the database, or from memory if the write failed.
 fn last_sent(sub: &LetterboxdFollow, unsaved: &Unsaved) -> u64 {
     let key = (sub.channel_id, sub.username.clone());
     unsaved
@@ -110,12 +110,12 @@ async fn deliver(
             warn!(
                 channel = %sub.channel_id,
                 user = %sub.username,
-                "Letterboxd kaydı kanala gönderilemedi: {err}"
+                "Letterboxd entry could not be sent to the channel: {err}"
             );
         }
         gone = channel_gone(result.as_ref().err());
         let (next, stop) = after_send(result.err().as_ref(), seen, entry.id, newest);
-        // Bir sonraki ağ çağrısından önce ilerlemeyi kalıcılaştır.
+        // Persist the progress before the next network call.
         if !gone && next > seen {
             let (channel, user) = (sub.channel_id, sub.username.clone());
             let saved =
@@ -133,32 +133,33 @@ async fn deliver(
             break;
         }
     }
-    // Kanal silinmiş (404): takip kalırsa her turda yoklanır, sunucu sınırını doldurur ve
-    // `/letterboxd bırak` artık o kanalda çalıştırılamaz.
+    // The channel was deleted (404): a leftover follow would be polled every round, fill the server
+    // limit and could no longer be removed with `/letterboxd bırak` in that channel.
     if gone {
         let (channel, user) = (sub.channel_id, sub.username.clone());
         store::blocking(move || store::unfollow_letterboxd(channel, &user)).await;
-        info!(channel = %sub.channel_id, user = %sub.username, "Kanal yok; Letterboxd takibi kaldırıldı");
+        info!(channel = %sub.channel_id, user = %sub.username, "Channel gone; Letterboxd follow removed");
     }
 }
 
-/// Kanal silinmiş mi? 403 sayılmaz: izin geçici olarak kaldırılmış olabilir.
+/// Was the channel deleted? 403 does not count: the permission may be missing only temporarily.
 fn channel_gone(err: Option<&DiscordError>) -> bool {
     matches!(err, Some(DiscordError::Rejected(404)))
 }
 
-/// Gönderim sonucuna göre kanalın yeni son kaydı ve turun durup durmayacağı.
+/// New last entry of the channel after a send, and whether the round should stop.
 fn after_send(err: Option<&DiscordError>, seen: u64, id: u64, newest: u64) -> (u64, bool) {
     match err {
-        // Belirsiz sonuç yeniden gönderilmez: kart iki kez düşebilirdi. 400 yalnızca bu kaydın
-        // gövdesinin reddidir: kayıt atlanır, yenileri yine gönderilir.
+        // An unknown outcome is not sent again: the card could appear twice. A 400 rejects only
+        // this entry's body: it is skipped and newer ones are still sent.
         None
         | Some(
             DiscordError::Ambiguous | DiscordError::InvalidPayload | DiscordError::Rejected(400),
         ) => (id, false),
-        // Kanal silinmiş ya da yetki yok: bekleyen kayıtlar atlanır, her turda yeniden denenmez.
+        // The channel is gone or access is missing: pending entries are skipped, not retried every
+        // round.
         Some(DiscordError::Rejected(_)) => (newest, true),
-        // Geçici (hız sınırı, Discord erişilemez): kalanlar sonraki turda denenir.
+        // Temporary (rate limit, Discord unreachable): the rest is tried in the next round.
         Some(_) => (seen, true),
     }
 }

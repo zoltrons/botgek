@@ -1,10 +1,11 @@
-//! Xbox oyun klibi (`xbox.com/play/media/{id}` paylaşım bağlantısı).
+//! Xbox game clip (share link `xbox.com/play/media/{id}`).
 //!
-//! Sayfa sunucuda çizilir ve `window.__PRELOADED_STATE__` içinde klibin bilgisini taşır:
-//! `xcloud.platform.xboxSocialClientReduxState` bir JSON **dizesidir**, onun içindeki
-//! `feed.linkPreviews[id].data.item` klibin kendisidir. `originalContentUri` imzalı (~45 dk
-//! geçerli) MP4 adresidir; video indirilmez, bu adres kartta doğrudan oynar. Discord'un önizleme
-//! botu sayfada `og:video` bulamadığı için bağlantı tek başına oynamaz.
+//! The page is rendered on the server and has the clip's details in `window.__PRELOADED_STATE__`:
+//! `xcloud.platform.xboxSocialClientReduxState` is a JSON **string**, in which
+//! `feed.linkPreviews[id].data.item` is the clip itself. `originalContentUri` is a signed MP4
+//! address (valid for ~45 min); the video is not downloaded but plays on the card from that
+//! address. The link alone does not play, because Discord's preview bot finds no `og:video` on the
+//! page.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,8 +14,9 @@ use super::{Author, BuiltinPost, Media, MediaKind};
 use crate::converters::parser::{ParsedPost, Platform};
 
 const STATE_MARKER: &str = "window.__PRELOADED_STATE__ = ";
-/// Sayfa sunucuda çizilir ve ilk bayta kadar geçen süre oynaktır (ölçülen 0.4–1.5 sn). İlk istek
-/// bu süre içinde bitmezse aynı sayfa bir kez daha istenir; önce başarıyla biten kullanılır.
+/// The page is rendered on the server and its time to first byte varies (measured 0.4–1.5 s). If
+/// the first request does not finish within this time the page is requested once more; the first to
+/// succeed is used.
 const HEDGE_AFTER: std::time::Duration = std::time::Duration::from_millis(700);
 
 #[derive(Debug, Deserialize)]
@@ -49,17 +51,17 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
         .original_url
         .strip_prefix("https://www.xbox.com/play/media/")
         .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .ok_or_else(|| format!("Xbox klip kimliği okunamadı: {}", parsed.original_url))?;
-    // Dil öneksiz adres IP'ye göre `/{dil}/...` adresine 307 ile yönlenir (+1 gidiş-dönüş,
-    // ~100 ms); klip verisi dilden bağımsızdır.
+        .ok_or_else(|| format!("Xbox clip id unreadable: {}", parsed.original_url))?;
+    // An address without a language prefix is redirected with a 307 to `/{lang}/...` by IP (+1
+    // round trip, ~100 ms); the clip data does not depend on the language.
     let page = format!("https://www.xbox.com/en-US/play/media/{id}");
     let html = hedged(HEDGE_AFTER, || super::get_text(client, &page)).await?;
     clip_post(&html, id, &parsed.original_url)
 }
 
-/// `make` ile bir istek başlatır; `after` içinde bitmezse ikincisini başlatır ve önce başarıyla
-/// biteni döner. İkisi de başarısızsa son biten hatayı döner. `after` dolmadan gelen hata
-/// beklenmeden döner (yavaşlık değil, gerçek hata).
+/// Starts a request with `make`; if it does not finish within `after`, starts a second one and
+/// returns the first to succeed. If both fail, returns the last error. An error before `after` is
+/// returned right away (a real error, not slowness).
 async fn hedged<T, E, Fut>(after: std::time::Duration, make: impl Fn() -> Fut) -> Result<T, E>
 where
     Fut: std::future::Future<Output = Result<T, E>>,
@@ -84,31 +86,31 @@ where
     }
 }
 
-/// Sayfadaki durum nesnesinden klibi bulur.
+/// Finds the clip in the state object of the page.
 fn find_clip(html: &str, id: &str) -> Result<Clip, String> {
     let start = html
         .find(STATE_MARKER)
-        .ok_or("Xbox sayfasında durum nesnesi yok")?
+        .ok_or("no state object on the Xbox page")?
         + STATE_MARKER.len();
-    // Nesneden sonra gelen betik metni okunmaz: akış ilk değeri bitince durur.
+    // The script text after the object is not read: the stream stops at the end of the first value.
     let state: Value = serde_json::Deserializer::from_str(&html[start..])
         .into_iter()
         .next()
-        .ok_or("Xbox durum nesnesi boş")?
-        .map_err(|e| format!("Xbox durum nesnesi çözülemedi: {e}"))?;
+        .ok_or("the Xbox state object is empty")?
+        .map_err(|e| format!("the Xbox state object could not be parsed: {e}"))?;
     let social = state
         .pointer("/xcloud/platform/xboxSocialClientReduxState")
         .and_then(Value::as_str)
-        .ok_or("Xbox sosyal durumu yok")?;
-    let social: Value =
-        serde_json::from_str(social).map_err(|e| format!("Xbox sosyal durumu çözülemedi: {e}"))?;
+        .ok_or("no Xbox social state")?;
+    let social: Value = serde_json::from_str(social)
+        .map_err(|e| format!("the Xbox social state could not be parsed: {e}"))?;
     let item = social
         .get("feed")
         .and_then(|feed| feed.get("linkPreviews"))
         .and_then(|previews| previews.get(id))
         .and_then(|preview| preview.pointer("/data/item"))
-        .ok_or_else(|| format!("Xbox klibi bulunamadı: {id}"))?;
-    serde_json::from_value(item.clone()).map_err(|e| format!("Xbox klibi çözülemedi: {e}"))
+        .ok_or_else(|| format!("Xbox clip not found: {id}"))?;
+    serde_json::from_value(item.clone()).map_err(|e| format!("Xbox clip could not be parsed: {e}"))
 }
 
 fn https(url: Option<String>) -> Option<String> {
@@ -122,10 +124,10 @@ fn https(url: Option<String>) -> Option<String> {
 fn clip_post(html: &str, id: &str, url: &str) -> Result<BuiltinPost, String> {
     let clip = find_clip(html, id)?;
     if clip.kind != "GameClip" {
-        return Err(format!("Xbox bağlantısı klip değil: {}", clip.kind));
+        return Err(format!("the Xbox link is not a clip: {}", clip.kind));
     }
-    let video = https(clip.original_content_uri).ok_or("Xbox klibinin video adresi yok")?;
-    let info = clip.author_info.ok_or("Xbox klibinin sahibi yok")?;
+    let video = https(clip.original_content_uri).ok_or("the Xbox clip has no video address")?;
+    let info = clip.author_info.ok_or("the Xbox clip has no owner")?;
     let mut author = Author::new(info.gamertag.clone(), info.gamertag);
     author.avatar = https(info.gamerpic_url);
 
@@ -156,7 +158,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    /// Yavaş ilk istek ikinciyle yarıştırılır; hızlı istekte ikinci istek hiç atılmaz.
+    /// A slow first request races with the second; for a fast one no second request is made.
     #[tokio::test]
     async fn slow_request_is_hedged_and_fast_one_is_not() {
         let calls = AtomicUsize::new(0);
@@ -183,7 +185,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    /// İkinci istek hata verirse ilk isteğin sonucu beklenir.
+    /// If the second request fails, the result of the first is awaited.
     #[tokio::test]
     async fn hedge_falls_back_to_the_first_request_when_the_second_fails() {
         let calls = AtomicUsize::new(0);
@@ -201,7 +203,7 @@ mod tests {
         assert_eq!(hedged(Duration::from_millis(20), make).await, Ok(0));
     }
 
-    /// Canlı sayfadan kısaltılmış örnek: iç durum JSON dizesi olarak gömülüdür.
+    /// Sample shortened from a live page: the inner state is embedded as a JSON string.
     fn page(item: &str) -> String {
         let social = format!(
             r#"{{"feed":{{"linkPreviews":{{"esVuDv4Lyv":{{"type":2,"data":{{"item":{item}}}}}}}}}}}"#

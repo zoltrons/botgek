@@ -1,5 +1,5 @@
-//! Discord Components V2 JSON parçaları: tip kodları ve kartların ortak yapı taşları.
-//! Kart modülleri bileşenleri burada üretir; tip numarası başka yerde yazılmaz.
+//! Discord Components V2 JSON parts: type codes and shared building blocks of the cards. Card
+//! modules create their components here; type numbers are written nowhere else.
 
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ pub const COLLAPSIBLE: u64 = 24;
 pub const OVERFLOW_MENU: u64 = 25;
 pub const MENU_ITEM: u64 = 26;
 
-/// Bağlantı butonu stili.
+/// Link button style.
 pub const STYLE_LINK: u64 = 5;
 
 pub fn text(content: impl Into<String>) -> Value {
@@ -43,7 +43,7 @@ pub fn link_button(label: &str, url: &str, emoji: Option<Value>) -> Value {
     button
 }
 
-/// Gri eylem butonu (sayfa, "Devamını oku"); tıklaması `custom_id` ile bota döner.
+/// Gray action button (page, "Devamını oku"); a click reaches the bot with its `custom_id`.
 pub fn action_button(label: &str, custom_id: impl Into<String>, disabled: bool) -> Value {
     json!({ "type": BUTTON, "style": 2, "label": label, "custom_id": custom_id.into(), "disabled": disabled })
 }
@@ -61,13 +61,13 @@ pub fn thumbnail(url: &str, description: &str) -> Value {
     json!({ "type": THUMBNAIL, "media": { "url": url }, "description": description })
 }
 
-/// En küçük boy (`size: 4`, masaüstünde ve telefonda aynı): avatar gibi ikincil görseller için.
+/// Smallest size (`size: 4`, same on desktop and phone), for secondary images such as avatars.
 pub fn small_thumbnail(url: &str, description: &str) -> Value {
     with(thumbnail(url, description), "size", json!(4))
 }
 
-/// Tek başlıklı açılır bölüm; açıp kapama istemcide olur, bota etkileşim gelmez.
-/// `label` düz metindir (markdown işlemez), en fazla 100 karakter.
+/// Collapsible section with one heading; it opens and closes in the client, without an interaction
+/// for the bot. `label` is plain text (no markdown), at most 100 characters.
 pub fn collapsible(label: &str, components: Vec<Value>) -> Value {
     let item = with(
         json!({ "label": label }),
@@ -77,7 +77,7 @@ pub fn collapsible(label: &str, components: Vec<Value>) -> Value {
     with(json!({ "type": COLLAPSIBLE }), "items", json!([item]))
 }
 
-/// "⋯" menüsü; öğeler `(etiket, url)` bağlantılarıdır (en fazla 8, tıklaması bota gelmez).
+/// "⋯" menu; its items are `(label, url)` links (at most 8, clicks do not reach the bot).
 pub fn overflow_links(items: Vec<(&str, &str)>) -> Value {
     let items: Vec<Value> = items
         .into_iter()
@@ -86,10 +86,10 @@ pub fn overflow_links(items: Vec<(&str, &str)>) -> Value {
     json!({ "type": OVERFLOW_MENU, "groups": [{ "components": items }] })
 }
 
-/// Uzun metni görünen baş ve açılır bölümdeki kuyruk olarak ikiye böler; baş en fazla `chars`
-/// karakterdir. Paragraf sonunda, olmazsa satır, cümle ya da kelime sonunda bölünür; açık kalan bir
-/// `**kalın**`, `||spoiler||` ya da `[link](…)` ortadan bölünmez. Kısa metin (en az `chars`'ın yarısı kadar
-/// kuyruk kalmıyorsa) bölünmez.
+/// Splits long text into a visible head of at most `chars` characters and a tail for the
+/// collapsible section. Splits at the end of a paragraph, otherwise a line, sentence or word, and
+/// never inside an open `**bold**`, `||spoiler||` or `[link](…)`. Short text (a tail of less than
+/// half of `chars`) is not split.
 pub fn split_preview(text: &str, chars: usize) -> Option<(&str, &str)> {
     if text.chars().count() <= chars + chars / 2 {
         return None;
@@ -114,7 +114,8 @@ pub fn split_preview(text: &str, chars: usize) -> Option<(&str, &str)> {
     (!tail.is_empty()).then_some((head, tail))
 }
 
-/// Metni sığıyorsa tek metin bileşeni, uzunsa baş + "Devamını göster" açılır bölümü olarak verir.
+/// Returns the text as a single text component if it fits, otherwise as head + "Devamını göster"
+/// section.
 pub fn expandable(body: String, chars: usize) -> Vec<Value> {
     match split_preview(&body, chars) {
         Some((head, tail)) => vec![text(head), collapsible("Devamını göster", vec![text(tail)])],
@@ -122,12 +123,12 @@ pub fn expandable(body: String, chars: usize) -> Vec<Value> {
     }
 }
 
-/// `spacing`: 1 küçük, 2 büyük boşluk.
+/// `spacing`: 1 small, 2 large gap.
 pub fn separator(divider: bool, spacing: u8) -> Value {
     json!({ "type": SEPARATOR, "divider": divider, "spacing": spacing })
 }
 
-/// `accent`: kartın sol kenar rengi.
+/// `accent`: color of the card's left edge.
 pub fn container(accent: Option<u32>, components: Vec<Value>) -> Value {
     let mut container = with(
         json!({ "type": CONTAINER }),
@@ -140,7 +141,7 @@ pub fn container(accent: Option<u32>, components: Vec<Value>) -> Value {
     container
 }
 
-/// Değeri kopyalamadan alana taşır (`json!` gömülen her değeri kopyalar).
+/// Moves a value into the field without copying (`json!` copies every embedded value).
 fn with(mut object: Value, key: &str, value: Value) -> Value {
     object[key] = value;
     object
@@ -153,34 +154,34 @@ mod tests {
     #[test]
     fn preview_never_splits_inside_a_spoiler() {
         let text = format!(
-            "Giriş cümlesi burada. ||{}|| Son.",
-            "gizli söz. ".repeat(20)
+            "Intro sentence is here. ||{}|| End.",
+            "hidden words. ".repeat(20)
         );
         let (head, tail) = split_preview(&text, 60).unwrap();
-        assert_eq!(head, "Giriş cümlesi burada.");
+        assert_eq!(head, "Intro sentence is here.");
         assert!(tail.starts_with("||"));
     }
 
     #[test]
     fn short_text_stays_whole_and_long_one_splits_at_a_paragraph() {
-        assert_eq!(split_preview("kısa gövde", 600), None);
-        let first = "ilk ".repeat(100);
+        assert_eq!(split_preview("short body", 600), None);
+        let first = "head ".repeat(100);
         let text = format!("{}\n\n{}", first.trim_end(), "ikinci ".repeat(200));
         let (head, tail) = split_preview(&text, 600).unwrap();
         assert_eq!(head, first.trim_end());
         assert!(tail.starts_with("ikinci"));
-        // Kalın yazı ya da link ortadan bölünmez: bölme noktası öncesine kayar.
+        // Bold text or a link is not split in the middle: the split point moves before it.
         let bold = format!(
             "{}**{}**{}",
             "a ".repeat(280),
-            "kalın ".repeat(20),
+            "bold ".repeat(20),
             " b".repeat(300)
         );
         let (bold_head, bold_tail) = split_preview(&bold, 600).unwrap();
         assert_eq!(bold_head.matches("**").count(), 0, "{bold_head}");
-        assert!(bold_tail.starts_with("**kalın"), "{bold_tail}");
+        assert!(bold_tail.starts_with("**bold"), "{bold_tail}");
         let link = format!(
-            "{}[uzun link adı {}](https://x.y){}",
+            "{}[long link name {}](https://x.y){}",
             "a ".repeat(280),
             "z ".repeat(30),
             " b".repeat(300)
