@@ -439,7 +439,6 @@ fn build_card(view: &EntityView, open_url: &str) -> CustomCard {
     components.push(button_row);
 
     CustomCard {
-        files: Vec::new(),
         embed: None,
         buttons: Vec::new(),
         components,

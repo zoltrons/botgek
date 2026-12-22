@@ -2,15 +2,15 @@
 //! galerinin içeriği yerinde değiştirilir. Durum mesajda tutulmaz: `custom_id` sayfa ile
 //! gönderi bağlantısını taşır, tıklamada gönderi (önbellekten) yeniden alınır.
 //!
-//! Reddit metin sayfalama: kartta kısaltılan gövdenin tamamı "Devamını oku" ile yalnız tıklayana
+//! Reddit ve Steam haberi metin sayfalama: kartta kısaltılan gövdenin tamamı "Devamını oku" ile yalnız tıklayana
 //! görünen bir mesajda ◀ ▶ sayfalarıyla okunur (bkz. [`text_page`]); kart değişmez.
 
 use serde_json::{Value, json};
 
 use super::components::{ACTION_ROW, action_button};
-use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown};
+use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown, steam_news};
 use crate::config::Config;
-use crate::converters::parser::{Platform, parse_message};
+use crate::converters::parser::parse_message;
 use crate::settings::EngineSettings;
 use crate::utils::truncate_chars;
 
@@ -22,7 +22,7 @@ pub const CUSTOM_ID_PREFIX: &str = "imgs:";
 const CUSTOM_ID_LIMIT: usize = 100;
 /// Media Gallery en fazla 10 öğe alır: 10 görsele kadar tek galeri, fazlası ek sayfalarda.
 const GALLERY_LIMIT: usize = 10;
-/// `rtext:{sayfa}:{s = gizli | a = açık}:{reddit::compact_path}`.
+/// `rtext:{sayfa}:{s = gizli | a = açık}:{yol}` (bkz. [`text_path`]).
 pub const TEXT_CUSTOM_ID_PREFIX: &str = "rtext:";
 /// Embed açıklaması en çok 4096 karakter; gizli metinde başlık (≤ 300) da açıklamaya girer.
 const TEXT_PAGE_CHARS: usize = 3500;
@@ -115,9 +115,40 @@ pub fn paginate(text: &str, max: usize) -> Vec<String> {
     pages
 }
 
-/// Kısaltılmış Reddit gövdesinin altındaki "Devamını oku" satırı; gönderi yolu çıkarılamazsa `None`.
+/// Sayfa sınırında bölünen `||spoiler||` iki yanda da kapalı kalır.
+fn close_spoilers(pages: &mut [String]) {
+    let mut open = false;
+    for page in pages {
+        if open {
+            page.insert_str(0, "||");
+        }
+        open = page.matches("||").count() % 2 == 1;
+        if open {
+            page.push_str("||");
+        }
+    }
+}
+
+/// Metni sayfalanabilen gönderinin alan adı olmadan kısa yolu.
+fn text_path(url: &str) -> Option<String> {
+    reddit::compact_path(url).or_else(|| steam_news::compact_path(url))
+}
+
+/// [`text_path`]'in tersi; yol, kartın ürettiği kısa biçimle birebir aynı değilse `None`.
+fn text_url(path: &str) -> Option<String> {
+    let host = match path.split('/').next()? {
+        "comments" => "www.reddit.com",
+        "news" => "store.steampowered.com",
+        "games" => "steamcommunity.com",
+        _ => return None,
+    };
+    let url = format!("https://{host}/{path}");
+    (text_path(&url).as_deref() == Some(path)).then_some(url)
+}
+
+/// Kısaltılmış gövdenin altındaki "Devamını oku" satırı; gönderi yolu çıkarılamazsa `None`.
 pub fn read_more_row(post: &BuiltinPost, hidden: bool) -> Option<Value> {
-    let path = reddit::compact_path(&post.url)?;
+    let path = text_path(&post.url)?;
     let flag = if hidden { 's' } else { 'a' };
     Some(json!({
         "type": ACTION_ROW,
@@ -144,16 +175,11 @@ pub async fn text_page(
         return Err("geçersiz metin kimliği".into());
     };
     let page: usize = page.parse().map_err(|_| "geçersiz sayfa")?;
-    let url = format!("https://www.reddit.com/{path}");
-    // Kimlik doğrulaması: yol, kartın ürettiği kısa biçimle birebir aynı olmalı.
-    if reddit::compact_path(&url).as_deref() != Some(path) {
-        return Err("geçersiz Reddit yolu".into());
-    }
-    let parsed = parse_message(&url)
-        .filter(|parsed| parsed.platform == Platform::Reddit)
-        .ok_or("bağlantı çözülemedi")?;
+    let url = text_url(path).ok_or("geçersiz gönderi yolu")?;
+    let parsed = parse_message(&url).ok_or("bağlantı çözülemedi")?;
     let post = super::fetch(client, &parsed, engine, config).await?;
-    let pages = paginate(&post.text, TEXT_PAGE_CHARS);
+    let mut pages = paginate(&post.text, TEXT_PAGE_CHARS);
+    close_spoilers(&mut pages);
     Ok(text_payload(&post, &pages, page, flag == "s", path))
 }
 
@@ -294,6 +320,28 @@ mod tests {
         assert!(hidden["embeds"][0].get("title").is_none());
         assert_eq!(hidden["embeds"][0]["description"], "||**Başlık**\niki||");
         assert_eq!(hidden["components"][0]["components"][2]["disabled"], true);
+    }
+
+    #[test]
+    fn text_paths_round_trip_and_reject_foreign_ones() {
+        for path in [
+            "comments/abc",
+            "news/app/730/view/5",
+            "games/730/announcements/detail/5",
+        ] {
+            let url = text_url(path).unwrap();
+            assert!(parse_message(&url).is_some(), "{url}");
+        }
+        for path in ["news/app/730/view/5/x", "news/app/x/view/5", "../a", ""] {
+            assert_eq!(text_url(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn spoiler_stays_closed_across_pages() {
+        let mut pages = ["a ||b", "c", "d|| e"].map(String::from);
+        close_spoilers(&mut pages);
+        assert_eq!(pages, ["a ||b||", "||c||", "||d|| e"]);
     }
 
     #[test]

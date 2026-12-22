@@ -494,7 +494,7 @@ fn string_option<'a>(data: &'a CommandData, name: &str) -> Option<&'a str> {
 /// pencere kaçmasın), mesaj ham JSON olarak okunur, yalnızca liste + sayfa butonları değiştirilir
 /// ve `@original` düzenlenir. Sayfa herkes için değişir; tıklayan kişiye yetki aranmaz.
 ///
-/// Reddit "Devamını oku" kartı değiştirmez: tıklayana görünen yeni bir mesaj (type 5, ephemeral)
+/// Reddit ve Steam haberi "Devamını oku" kartı değiştirmez: tıklayana görünen yeni bir mesaj (type 5, ephemeral)
 /// açılır, o mesajdaki ◀ ▶ butonları yalnızca onu düzenler.
 async fn edit_card_component(
     ctx: &Context,

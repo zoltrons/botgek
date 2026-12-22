@@ -68,8 +68,7 @@ Sıra, gerçek kodda ayrıntılı yorumlanmıştır. Özet:
    yoldan (`SentVia`: etkileşim, webhook, kanal) yerinde düzenlenir. Önbellekte aynı gönderi duruyorsa
    tamamlanmış hâliyle değiştirilir, sonraki paylaşım beklemez. Yalnızca yanıt kartları zenginleştirilir;
    kart, kartta görünen bir şey değiştiyse düzenlenir (`card_changed`, özel kart dahil). Dosya ekli kartlar
-   düzenlenmez (düzenleme ekleri yeniden yüklerdi); ama zenginleşen kart yeni ek getirirse (Steam fiyat
-   grafiği, `CustomCard.files`) düzenleme onu yükler (`render::with_card_files`). Hata kartı bozmaz.
+   düzenlenmez (düzenleme ekleri yeniden yüklerdi). Hata kartı bozmaz.
    Apps → Yenile (`regenerate`) zenginleştirmeyi beklenerek yapar, en çok 12 sn bekler (`REFRESH_ENRICH_BUDGET`).
    Twitch ve Kick'te aynı yol videoyu kalıcı dosyaya çevirir (`keep_video`): aynı anda tek video, en çok 2 deneme,
    yükleme kendi rotasında yürür ve kanalın sonraki kartlarını bekletmez. Yenileme videoyu indiremezse ve

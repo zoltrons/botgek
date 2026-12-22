@@ -33,7 +33,6 @@ pub mod shop;
 pub mod spotify;
 pub mod spotify_video;
 pub mod steam;
-mod steam_chart;
 mod steam_news;
 pub mod tiktok;
 pub mod translate;
@@ -137,7 +136,7 @@ use webhook::{
 
 mod model;
 pub use model::{
-    Author, BuiltinPost, CardFile, CustomCard, LinkPreview, Media, MediaKind, Stats, Translation,
+    Author, BuiltinPost, CustomCard, LinkPreview, Media, MediaKind, Stats, Translation,
 };
 
 // =====================================================================================
@@ -1482,15 +1481,14 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), r
         SentVia::Webhook => None,
         _ => Some(job.msg.author.id),
     };
-    // Zenginleşen kart harici bağlantı önizlemesi (görseli dahil) veya ek (Steam fiyat
-    // grafiği) getirebilir; düzenleme bunları yeni karta yansıtır.
-    let base =
+    // Zenginleşen kart harici bağlantı önizlemesi (görseli dahil) getirebilir; düzenleme bunu
+    // yeni karta yansıtır.
+    let resolved =
         if post.link_preview != job.source.link_preview && job.resolved.attached_video.is_none() {
             render::direct_media(&render::plan_media(&post, &job.options))
         } else {
             job.resolved.clone()
         };
-    let resolved = render::with_card_files(&base, &post);
     let mut payload = v2_payload(
         &CardContent {
             msg: &job.msg,
@@ -2142,7 +2140,7 @@ mod message_tests {
         assert!(loses_video(&with_file, &video, &link));
         assert!(!loses_video(&with_file, &video, &file));
         assert!(!loses_video(&without, &video, &link));
-        // Ek video değilse (Steam grafiği) yenileme engellenmez.
+        // Ek video değilse yenileme engellenmez.
         assert!(!loses_video(
             &with_file,
             &render::MediaPlan::default(),
@@ -2161,7 +2159,7 @@ mod message_tests {
     }
 
     #[test]
-    fn enriched_card_with_a_new_chart_is_edited_with_the_file() {
+    fn enriched_custom_card_is_edited() {
         let mut before = BuiltinPost::new(
             Platform::Steam,
             "https://store.steampowered.com/app/1/",
@@ -2173,17 +2171,12 @@ mod message_tests {
             video_components: None,
             buttons: Vec::new(),
             embed: None,
-            files: Vec::new(),
         });
         let mut after = before.clone();
-        after.custom_card.as_mut().unwrap().files.push(CardFile {
-            name: "grafik.png".into(),
-            bytes: std::sync::Arc::from(&b"png"[..]),
-        });
+        assert!(!card_changed(&before, &after));
+        after.custom_card.as_mut().unwrap().components =
+            vec![components::text("**En düşük fiyat:** $1")];
         assert!(card_changed(&before, &after));
-        let resolved = render::with_card_files(&render::ResolvedMedia::default(), &after);
-        assert_eq!(resolved.attachments.len(), 1);
-        assert_eq!(resolved.attachments[0].filename, "grafik.png");
     }
 
     #[test]

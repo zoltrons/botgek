@@ -5,7 +5,7 @@
 Steam uygulama bağlantılarını (`store.steampowered.com`, `steamcommunity.com`, `steamdb.info` `/app/{id}`) ve
 `/steam` komutunun seçtiği oyunu Components V2 oyun kartına, haber/duyuru bağlantılarını haber kartına çevirir.
 Oyun kartı: inceleme özeti, şu an oynayan, künye,
-güncel fiyat ve indirim, SteamDB fiyat geçmişinden en düşük fiyat, indirim sıklığı ve fiyat grafiği.
+güncel fiyat ve indirim, SteamDB fiyat geçmişinden son indirim, indirim sıklığı ve en düşük fiyat.
 Küçük resim kareye en yakın `hero_capsule` (374×448; V2 aksesuarı kare kırpar), yoksa
 `library_capsule_2x` / `library_capsule` / `main_capsule`.
 
@@ -14,16 +14,14 @@ Küçük resim kareye en yakın `hero_capsule` (374×448; V2 aksesuarı kare kı
 | Dosya | İçerik |
 | --- | --- |
 | `builtin/steam.rs` | Veri çekme, alım bilgisi (en düşük fiyat, son 12 aydaki indirimler), kart, mağaza araması. |
+| `builtin/steam_players.rs` | `/steamtop` ve `/steamoyuncu` kartları. |
 | `builtin/steam_news.rs` | Haber/duyuru kartı: olay verisi, BBCode → markdown, özet. |
-| `builtin/steam_chart.rs` | Fiyat geçmişi PNG'si (tiny-skia + skrifa). |
-| `src/assets/inter-medium-subset.ttf` | Grafik yazıları için Inter alt kümesi (ASCII + Türkçe harfler), OFL 1.1 (`Inter-OFL.txt`). |
-| `commands/steam.rs` | `/steam oyun:` (otomatik tamamlama + dönüştürme). |
+| `commands/steam.rs` | `/steam oyun:` (otomatik tamamlama + dönüştürme), `/steamtop`, `/steamoyuncu oyun:`. |
 
 ## Girdi ve çıktı
 
-`steam::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (V2), grafik
-`CustomCard.files` ile ek olarak gider (`attachment://steam-fiyat-gecmisi.png`, `render::resolve_media`
-mesaja ekler). `steam::search(client, term)`: mağaza araması.
+`steam::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (V2). `post.text` oyunda geçmiş
+satırları (geçmiş yoksa boş), haberde gövdenin tamamıdır. `steam::search(client, term)`: mağaza araması.
 
 ## Nasıl çalışır
 
@@ -41,22 +39,18 @@ mesaja ekler). `steam::search(client, term)`: mağaza araması.
     sırada bekletir**. Bu yüzden istek tek seferdir (`x-render: off`, yeniden deneme yok: her deneme aynı
     kotadan yer), zaman aşımı 75 sn'dir ve kartın beklemesinden bağımsız arka plan görevinde koşar (oyun başına
     tek uçuş, `IN_FLIGHT`). Kısa zaman aşımı isteği yarıda keser; vekil logunda "Canceled" görünür.
-  - Kart geçmişi en çok 2,5 sn bekler. Gelmezse kart grafiksiz gider ve geçmiş gelince **aynı mesaj grafikle
-    düzenlenir** (`steam::needs_enrichment` / `steam::enrich`, ortak zenginleştirme akışı; düzenleme yeni
-    eki `render::with_card_files` ile yükler).
+  - Kart geçmişi en çok 2,5 sn bekler. Gelmezse kart geçmiş satırları olmadan gider ve geçmiş gelince **aynı
+    mesaj düzenlenir** (`steam::needs_enrichment` / `steam::enrich`, ortak zenginleştirme akışı).
   - Başarılı geçmiş 3 sa, başarısızlık 10 dk süreç içinde önbelleklenir. Önbellekteki geçmiş eskiyse Steam'in
     güncel fiyatı son nokta olarak eklenir.
-- Kart: bölüm (`##` düz başlık; inceleme satırı: kalın Steam etiketi, yüzde, kısaltılmış inceleme ve oynayan
-  sayısı (`289 B`, `3.320`); `-#` künye: geliştirici · çıkış · platform · Deck; en çok 3 etiket; sağda
-  kütüphane kapağı), açıklama (320 karakter), ayraç, `#` fiyat, indirim satırı (üstü çizili eski fiyat, yüzde,
-  `<t:…:R> bitiyor`, en düşükteyse kalın "son 2 yılın en düşüğü"), `-#` alım bilgisi ("Son 2 yılın en düşüğü
-  $2.06 (%75, 24 Kas 2026) · son 12 ayda 8 indirim"), grafik, ayraç, "Steam'de aç" + "SteamDB". Başlık
-  bağlantı değildir: bağlantıyı buton taşır. Hiyerarşi iki başlık boyutuyla: ad `##`, fiyat `#`.
-  Ücretsiz oyunda `# Ücretsiz`; çıkmamış oyunda fiyat bölümü yok, künyede "Çıkış: …".
-- Grafik 1100×360: basamaklı çizgi, tam fiyat mavi, indirimli dönemler yeşil, kesikli yeşil en düşük fiyat,
-  taban sıfır (indirimin derinliği görünsün), ay işaretleri (ocak yılı yazar). Dikdörtgenler yol olarak
-  doldurulur (`Pixmap::fill_rect`'in yumuşatma yolu piksel altı genişlikte `debug_assert`'e takılıyordu);
-  çizim yine de `catch_unwind` içindedir, panikte kart grafiksiz gider.
+- Kart: kapalı hâlinde yalnızca karar verdiren bilgi durur. Bölüm (`##` düz başlık; `-#` künye: geliştirici ·
+  çıkış · Erken Erişim; beğeni satırı: kalın Steam etiketi, yüzde, oynayan sayısı; sağda kütüphane kapağı),
+  açıklama (240 karaktere sığmıyorsa ilk 160'taki cümle sonuna dek), `#` fiyat, indirim satırı (üstü çizili eski
+  fiyat, yüzde, `<t:…:R> bitiyor`). Ayraç yoktur. "Ayrıntılar" açılır bölümünde önce geçmiş satırları durur:
+  "Son indirim: %70 (17 Ara 2026)", "Son 1 yılda: 9 kez indirime girdi", "En düşük fiyat: $13.49 (son 2 yılda)"
+  ya da tek satır "Son 2 yılda hiç indirime girmedi"; altında inceleme sayısı, tür (en çok 3), platform ve Steam
+  Deck. Altta "Steam'de aç" + "SteamDB"; başlık bağlantı değildir. Ücretsiz oyunda `# Ücretsiz`; çıkmamış oyunda
+  fiyat bölümü yok, künyede "Çıkış: …".
 
 ## Haber ve duyurular
 
@@ -64,9 +58,11 @@ mesaja ekler). `steam::search(client, term)`: mağaza araması.
   `steamcommunity.com/games/{id}/announcements/detail/{duyuru}`; sorgu (`?l=english`) atılır.
 - `store.steampowered.com/events/ajaxgetpartnerevent/?appid=&event_gid=|announcement_gid=&lang_list=21_0`
   (anahtarsız): Türkçe çeviri varsa o, yoksa İngilizce gelir. Oyunun adı paralel `GetItems`'tan.
-- Kart: `##` düz başlık (bağlantıyı buton taşır), `-#` künye (oyun · tür · tarih · olumlu oy · yorum), kapak görseli
-  (`jsondata.localized_capsule_image`, Türkçe > İngilizce; yoksa gövdedeki ilk görsel), 450 karakterlik
-  özet (paragraf sınırından; arkası kesilen ara başlık atılır), "Haberi oku" + "Oyun sayfası".
+- Kart: `##` düz başlık (bağlantıyı buton taşır), `-#` künye (oyun · tür · tarih), kapak görseli
+  (`jsondata.localized_capsule_image`, Türkçe > İngilizce; yoksa gövdedeki ilk görsel), gövdenin ilk
+  ~400 karakteri, devamı "Devamını göster" açılır bölümünde, "Steam'de aç" + "Oyun sayfası". Gövde 3200 karakteri
+  aşarsa bölümün sonuna "Devamını oku" (`rtext:` + `steam_news::compact_path`) gelir: tamamı Reddit'teki gibi
+  yalnız tıklayana görünen sayfalarda okunur (`pager::text_page`, `post.text`).
 - Tür: 12 yama notları, 13 güncelleme, 14 büyük güncelleme, 28 haber, diğerleri duyuru.
 - BBCode: başlıklar kalın satır, `[b]/[i]/[u]/[strike]`, `[url]`, `[list]/[*]`, `[spoiler]`; görsel, video,
   tablo atlanır; bilinmeyen köşeli parantez metin olarak kalır; düz metin kaçışlanır.
@@ -78,12 +74,22 @@ değer `app:{id}`. Öneri seçilmeden yazılan metin aranır, ilk sonuç kullan�
 doğrudan açılır. Kart `/dönüştür` ile aynı yoldan (`commands::convert_for_command`) gider. Otomatik
 tamamlama kanca/loga girmez.
 
+## `/steamtop` ve `/steamoyuncu`
+
+- `/steamtop`: `ISteamChartsService/GetGamesByConcurrentPlayers` (anahtarsız, resmî) ilk 10'u; oyun adı, anlık
+  oyuncu ve `peak_in_game` (SteamDB'nin 24 saatlik zirvesiyle aynı sayı).
+- `/steamoyuncu oyun:`: anlık sayı Steam'den, 24 saatlik ve tüm zamanların zirvesi SteamDB `/app/{id}/charts/`
+  sayfasından (datacat, `x-render: off`). İstek oyun başına tektir, arka planda 75 sn'ye kadar
+  sürer; komut en çok 20 sn bekler. Sonuç da başarısızlık da 10 dk önbellektedir. SteamDB gelmezse kart anlık sayıyla gider. Sayfada
+  Twitch izleyicilerinin de aynı adlı zirveleri vardır: yalnızca "players right now"ı izleyen iki madde okunur.
+- Seçenek ve otomatik tamamlama `/steam` ile ortaktır. Yanıt ertelenir, sonra V2 kartla düzenlenir.
+
 ## Değiştirirken
 
 Steam API alanları `read_item`'da, SteamDB biçimi `read_history`'de okunur; örnekler testlerde gerçek
 yanıtlardan kısaltılmıştır. Kart görünümü değişince `live_steam_cards` testini `STEAM_OUT=<klasör>` ile
-çalıştırıp JSON ve PNG'yi Discord taklidinde inceleyin.
+çalıştırıp JSON'u Discord taklidinde inceleyin.
 
 ## Testler
 
-`cargo test --locked steam` (parser, okuma, kart, grafik, haber, komut). Ağ: `cargo test --locked live_steam -- --ignored`.
+`cargo test --locked steam` (parser, okuma, kart, haber, komut). Ağ: `cargo test --locked live_steam -- --ignored`.

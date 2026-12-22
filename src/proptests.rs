@@ -478,7 +478,6 @@ proptest! {
             Author::new("Amazon", ""),
         );
         post.custom_card = Some(CustomCard {
-            files: Vec::new(),
             accent_color: None,
             components: vec![],
             buttons: vec![],

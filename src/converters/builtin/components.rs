@@ -87,8 +87,8 @@ pub fn overflow_links(items: Vec<(&str, &str)>) -> Value {
 }
 
 /// Uzun metni görünen baş ve açılır bölümdeki kuyruk olarak ikiye böler; baş en fazla `chars`
-/// karakterdir. Paragraf sonunda, olmazsa cümle ya da kelime sonunda bölünür; açık kalan bir
-/// `**kalın**` ya da `[link](…)` ortadan bölünmez. Kısa metin (en az `chars`'ın yarısı kadar
+/// karakterdir. Paragraf sonunda, olmazsa satır, cümle ya da kelime sonunda bölünür; açık kalan bir
+/// `**kalın**`, `||spoiler||` ya da `[link](…)` ortadan bölünmez. Kısa metin (en az `chars`'ın yarısı kadar
 /// kuyruk kalmıyorsa) bölünmez.
 pub fn split_preview(text: &str, chars: usize) -> Option<(&str, &str)> {
     if text.chars().count() <= chars + chars / 2 {
@@ -100,12 +100,14 @@ pub fn split_preview(text: &str, chars: usize) -> Option<(&str, &str)> {
         let before = &text[..i];
         i > window / 3
             && before.matches("**").count().is_multiple_of(2)
+            && before.matches("||").count().is_multiple_of(2)
             && before.matches('[').count() <= before.matches(']').count()
     };
     let at = head
         .rmatch_indices("\n\n")
         .map(|(i, _)| i)
         .find(safe)
+        .or_else(|| head.rmatch_indices('\n').map(|(i, _)| i).find(safe))
         .or_else(|| head.rmatch_indices(". ").map(|(i, _)| i + 1).find(safe))
         .or_else(|| head.rmatch_indices(' ').map(|(i, _)| i).find(safe))?;
     let (head, tail) = (text[..at].trim_end(), text[at..].trim_start());
@@ -147,6 +149,17 @@ fn with(mut object: Value, key: &str, value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_never_splits_inside_a_spoiler() {
+        let text = format!(
+            "Giriş cümlesi burada. ||{}|| Son.",
+            "gizli söz. ".repeat(20)
+        );
+        let (head, tail) = split_preview(&text, 60).unwrap();
+        assert_eq!(head, "Giriş cümlesi burada.");
+        assert!(tail.starts_with("||"));
+    }
 
     #[test]
     fn short_text_stays_whole_and_long_one_splits_at_a_paragraph() {

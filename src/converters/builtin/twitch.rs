@@ -320,7 +320,6 @@ pub(super) fn clip_card(
     }
 
     CustomCard {
-        files: Vec::new(),
         embed: None,
         buttons: Vec::new(),
         components: vec![

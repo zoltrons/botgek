@@ -626,7 +626,6 @@ fn build_card(article: &Article, host: &str, code: &str) -> CustomCard {
         components.extend([body, row]);
     }
     CustomCard {
-        files: Vec::new(),
         embed: None,
         buttons: Vec::new(),
         components,

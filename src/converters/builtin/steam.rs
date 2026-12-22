@@ -8,7 +8,7 @@
 //! - `IStoreService/GetTagList`: etiket adları (süreç boyunca bir kez çekilir).
 //! - `ISteamUserStats/GetNumberOfCurrentPlayers`: şu an oynayan.
 //! - SteamDB `GetPriceHistory` (datacat vekiliyle; SteamDB botlara 403 döner): fiyat geçmişi.
-//!   Grafik, en düşük fiyat ve indirim sıklığı buradan çıkar. Gelmezse kart grafiksiz gider.
+//!   Son indirim, indirim sıklığı ve en düşük fiyat buradan çıkar. Gelmezse kart onlarsız gider.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -16,36 +16,46 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{OnceCell, watch};
 
-use super::components::{MEDIA_GALLERY, link_button, row, section, separator, text, thumbnail};
+use super::components::{collapsible, link_button, row, section, split_preview, text, thumbnail};
 use super::render::escape_markdown;
-use super::steam_chart::{self, PricePoint};
-use super::{Author, BuiltinPost, CardFile, CustomCard};
+use super::{Author, BuiltinPost, CustomCard};
 use crate::converters::parser::{ParsedPost, Platform};
 
 /// Steam'in mağaza mavisi.
 pub(super) const STEAM_BLUE: u32 = 0x66C0F4;
-const COUNTRY: &str = "TR";
-const LANGUAGE: &str = "turkish";
+pub(super) const COUNTRY: &str = "TR";
+pub(super) const LANGUAGE: &str = "turkish";
 const ASSET_BASE: &str = "https://shared.akamai.steamstatic.com/store_item_assets/";
-const CHART_FILE: &str = "steam-fiyat-gecmisi.png";
-/// Kart geçmişi en çok bu kadar bekler; gelmezse grafiksiz gider ve geçmiş gelince aynı mesaj
+/// Kart geçmişi en çok bu kadar bekler; gelmezse onsuz gider ve geçmiş gelince aynı mesaj
 /// düzenlenir ([`enrich`]).
 const HISTORY_FIRST_WAIT: Duration = Duration::from_millis(2_500);
 /// Tek geçmiş isteğinin süresi. Datacat engellenen isteği tarayıcı kotası için 60 sn'ye kadar
 /// sırada bekletir; daha kısa zaman aşımı isteği yarıda keser (vekil logunda "Canceled") ve
 /// kotayı boşa harcar.
-const HISTORY_TIMEOUT: Duration = Duration::from_secs(75);
+pub(super) const HISTORY_TIMEOUT: Duration = Duration::from_secs(75);
 /// Geçmişin süreç içinde tutulduğu süre; yeni bir indirim en geç bu kadar sonra en düşük
 /// fiyat hesabına girer (güncel fiyat zaten canlıdır).
 const HISTORY_TTL: Duration = Duration::from_secs(3 * 3600);
 const HISTORY_RETRY_AFTER: Duration = Duration::from_secs(600);
-const DESCRIPTION_LIMIT: usize = 320;
+const DESCRIPTION_LIMIT: usize = 240;
+/// Bunun bir buçuk katını aşan açıklama bu sınırın altındaki cümle sonunda kesilir.
+const DESCRIPTION_PREVIEW: usize = 160;
 const MAX_TAGS: usize = 3;
 const MAX_DEVELOPERS: usize = 2;
 const YEAR: i64 = 365 * 86_400;
 /// Tür değil içerik uyarısı olan etiketler (Çıplaklık, Cinsel İçerik, Vahşet, Şiddet):
 /// tür satırında yer kaplamasın.
 const CONTENT_TAGS: [u64; 4] = [6650, 12095, 4345, 4667];
+
+/// Fiyat değişimi: o andan bir sonrakine dek geçerli fiyat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PricePoint {
+    /// Unix saniye.
+    at: i64,
+    cents: u64,
+    /// İndirim yüzdesi; 0 tam fiyat.
+    discount: u8,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Game {
@@ -92,9 +102,6 @@ struct History {
     /// Geçmişin kapsadığı süre (saniye): "son 2 yılın en düşüğü".
     span: i64,
     low_cents: u64,
-    low_discount: u8,
-    /// En düşük fiyatın en son görüldüğü an.
-    low_at: i64,
     /// Son 12 ayda başlayan indirim sayısı.
     sales_last_year: usize,
     /// Son indirimin başladığı an ve oranı.
@@ -132,12 +139,14 @@ pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<Buil
     );
     post.title = Some(game.name.clone());
     post.extra_label = Some("Steam".to_string());
+    // Kartta geçmiş var mı: [`needs_enrichment`] boş metinden anlar.
+    post.text = history.as_ref().map(history_lines).unwrap_or_default();
     post.custom_card = Some(build_card(&game, history.as_ref(), now));
     Ok(post)
 }
 
 /// `https://store.steampowered.com/app/{id}/` → id.
-fn app_id(url: &str) -> Option<u64> {
+pub fn app_id(url: &str) -> Option<u64> {
     url.split("/app/").nth(1)?.split('/').next()?.parse().ok()
 }
 
@@ -169,7 +178,7 @@ pub(super) async fn store_item(client: &reqwest::Client, appid: u64) -> Result<V
         .ok_or_else(|| "Steam boş yanıt döndü".to_string())
 }
 
-async fn current_players(client: &reqwest::Client, appid: u64) -> Option<u64> {
+pub(super) async fn current_players(client: &reqwest::Client, appid: u64) -> Option<u64> {
     let url = format!(
         "https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid={appid}"
     );
@@ -181,7 +190,7 @@ async fn current_players(client: &reqwest::Client, appid: u64) -> Option<u64> {
 }
 
 /// Başarılı fiyat geçmişleri: SteamDB'yi her kartta yormamak ve engelli dönemleri atlatmak için.
-/// Güncel fiyat her seferinde Steam'den gelir ve grafiğin sonuna eklenir ([`with_live_price`]).
+/// Güncel fiyat her seferinde Steam'den gelir ve geçmişin sonuna eklenir ([`with_live_price`]).
 static HISTORIES: LazyLock<moka::sync::Cache<u64, Arc<str>>> = LazyLock::new(|| {
     moka::sync::Cache::builder()
         .max_capacity(256)
@@ -210,7 +219,7 @@ static IN_FLIGHT: LazyLock<moka::sync::Cache<u64, watch::Receiver<HistoryResult>
     });
 
 /// Geçmişin sonucunu veren alıcı: önbellekteyse hazır, değilse arka planda tek istek başlatır.
-/// İstek kartın beklemesinden bağımsız sürer: kart grafiksiz gitse de bağlantı kesilmez.
+/// İstek kartın beklemesinden bağımsız sürer: kart geçmişsiz gitse de bağlantı kesilmez.
 fn history_receiver(client: &reqwest::Client, appid: u64) -> watch::Receiver<HistoryResult> {
     if let Some(cached) = HISTORIES.get(&appid) {
         return watch::channel(Some(Some(cached))).1;
@@ -262,19 +271,16 @@ async fn request_history(client: &reqwest::Client, appid: u64) -> Option<Arc<str
     }
 }
 
-/// Kart geçmiş beklenirken grafiksiz gittiyse ve istek hâlâ sürüyorsa kart sonradan güncellenir.
+/// Kart geçmiş beklenirken onsuz gittiyse ve istek hâlâ sürüyorsa kart sonradan güncellenir.
 pub(super) fn needs_enrichment(post: &BuiltinPost) -> bool {
-    let Some(card) = &post.custom_card else {
-        return false;
-    };
-    card.files.is_empty()
+    post.text.is_empty()
         && super::steam_news::NewsLink::from_url(&post.url).is_none()
         && app_id(&post.url)
             .is_some_and(|appid| IN_FLIGHT.contains_key(&appid) || HISTORIES.contains_key(&appid))
 }
 
-/// Süren geçmiş isteğini bekler; geçmiş geldiyse kartı (önbellekten, grafikli) yeniden kurar.
-/// Yenile her kartta çağırır: grafiği olan ya da haber kartı yeniden çekilmez.
+/// Süren geçmiş isteğini bekler; geçmiş geldiyse kartı (önbellekten) yeniden kurar.
+/// Yenile her kartta çağırır: geçmişi olan ya da haber kartı yeniden çekilmez.
 pub(super) async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Option<BuiltinPost> {
     if !needs_enrichment(post) {
         return None;
@@ -296,15 +302,11 @@ pub(super) async fn enrich(client: &reqwest::Client, post: &BuiltinPost) -> Opti
         original_url: post.url.clone(),
     };
     let rebuilt = fetch(client, &parsed).await.ok()?;
-    rebuilt
-        .custom_card
-        .as_ref()
-        .is_some_and(|card| !card.files.is_empty())
-        .then_some(rebuilt)
+    (!rebuilt.text.is_empty()).then_some(rebuilt)
 }
 
 /// Önbellekteki geçmişin son kaydı güncel fiyattan farklıysa (indirim sonradan başladı ya da
-/// bitti) güncel fiyat şimdiki an olarak eklenir: grafik ve metin aynı fiyatı söyler.
+/// bitti) güncel fiyat şimdiki an olarak eklenir: geçmiş satırları kartın fiyatıyla çelişmez.
 fn with_live_price(points: &mut Vec<PricePoint>, price: &Price, now: i64) {
     let live = PricePoint {
         at: now,
@@ -345,6 +347,20 @@ async fn tag_names(client: &reqwest::Client) -> Option<&'static [(u64, String)]>
     .await
     .map(Vec::as_slice)
     .ok()
+}
+
+pub(super) fn capsule_url(assets: &Value) -> Option<String> {
+    let format = assets["asset_url_format"].as_str()?;
+    // Kareye en yakın kapak (374×448) küçük resimde posterden az yer kaplar.
+    let file = assets["hero_capsule"]
+        .as_str()
+        .or_else(|| assets["library_capsule_2x"].as_str())
+        .or_else(|| assets["library_capsule"].as_str())
+        .or_else(|| assets["main_capsule"].as_str())?;
+    Some(format!(
+        "{ASSET_BASE}{}",
+        format.replace("${FILENAME}", file)
+    ))
 }
 
 fn read_item(item: &Value, tag_names: &[(u64, String)]) -> Option<Game> {
@@ -454,20 +470,6 @@ fn read_item(item: &Value, tag_names: &[(u64, String)]) -> Option<Game> {
         _ => None,
     };
 
-    let assets = &item["assets"];
-    let capsule = assets["asset_url_format"].as_str().and_then(|format| {
-        // Kareye en yakın kapak (374×448) küçük resimde posterden az yer kaplar.
-        let file = assets["hero_capsule"]
-            .as_str()
-            .or_else(|| assets["library_capsule_2x"].as_str())
-            .or_else(|| assets["library_capsule"].as_str())
-            .or_else(|| assets["main_capsule"].as_str())?;
-        Some(format!(
-            "{ASSET_BASE}{}",
-            format.replace("${FILENAME}", file)
-        ))
-    });
-
     Some(Game {
         appid,
         name,
@@ -483,8 +485,25 @@ fn read_item(item: &Value, tag_names: &[(u64, String)]) -> Option<Game> {
         players: None,
         platforms,
         deck,
-        capsule,
+        capsule: capsule_url(&item["assets"]),
     })
+}
+
+/// Aynı fiyatın art arda gelen kayıtlarını birleştirir (SteamDB aynı indirimi iki kez yazabilir).
+fn merge(points: &[PricePoint]) -> Vec<PricePoint> {
+    let mut sorted = points.to_vec();
+    sorted.sort_by_key(|p| p.at);
+    let mut out: Vec<PricePoint> = Vec::with_capacity(sorted.len());
+    for p in sorted {
+        if out
+            .last()
+            .is_some_and(|last| last.cents == p.cents && last.discount == p.discount)
+        {
+            continue;
+        }
+        out.push(p);
+    }
+    out
 }
 
 /// `live`: Steam'in güncel fiyatı; geçmişin son kaydından farklıysa şimdiki an olarak eklenir
@@ -508,7 +527,7 @@ fn read_history(raw: &str, now: i64, live: Option<&Price>) -> Option<History> {
             })
         })
         .collect();
-    let mut points = steam_chart::merge(&points);
+    let mut points = merge(&points);
     if let Some(price) = live {
         with_live_price(&mut points, price, now);
     }
@@ -517,11 +536,6 @@ fn read_history(raw: &str, now: i64, live: Option<&Price>) -> Option<History> {
         .iter()
         .filter(|p| p.cents > 0)
         .min_by_key(|p| p.cents)?;
-    let low_at = points
-        .iter()
-        .filter(|p| p.cents == low.cents)
-        .map(|p| p.at)
-        .max()?;
     let sale_starts: Vec<&PricePoint> = points
         .iter()
         .enumerate()
@@ -531,8 +545,6 @@ fn read_history(raw: &str, now: i64, live: Option<&Price>) -> Option<History> {
     Some(History {
         span: now - first.at,
         low_cents: low.cents,
-        low_discount: low.discount,
-        low_at,
         sales_last_year: sale_starts.iter().filter(|p| p.at >= now - YEAR).count(),
         last_sale: sale_starts.last().map(|p| (p.at, p.discount)),
         dollars,
@@ -540,27 +552,49 @@ fn read_history(raw: &str, now: i64, live: Option<&Price>) -> Option<History> {
     })
 }
 
+/// Kapalı kart yalnızca karar verdiren bilgiyi gösterir: ad, beğeni, kısa açıklama ve fiyat.
+/// İndirim geçmişi, inceleme sayısı, tür ve platform açılır bölümdedir.
 fn build_card(game: &Game, history: Option<&History>, now: i64) -> CustomCard {
-    let url = store_url(game.appid);
-    // Başlık düz beyaz: bağlantıyı "Steam'de aç" butonu taşır. Hiyerarşi yalnızca iki başlık
-    // boyutuyla: ad (`##`) ve fiyat (`#`); inceleme normal boy, etiketi kalın.
-    let mut header = format!("## {}", escape_markdown(&game.name));
-    let mut reception = Vec::new();
-    if let Some(reviews) = &game.reviews {
-        reception.push(format!(
-            "**{}** %{}",
-            escape_markdown(&reviews.label),
-            reviews.percent
-        ));
-        reception.push(format!("{} inceleme", compact(reviews.count)));
+    let header = header(game);
+    let mut components = vec![match &game.capsule {
+        Some(capsule) => section(
+            vec![text(header)],
+            thumbnail(capsule, &format!("{} kapağı", game.name)),
+        ),
+        None => text(header),
+    }];
+    if let Some(description) = &game.description {
+        components.push(text(escape_markdown(&short_description(description))));
     }
-    if let Some(players) = game.players {
-        reception.push(format!("{} oynuyor", compact(players)));
+    if let Some(price) = price_block(game, now) {
+        components.push(text(price));
     }
-    if !reception.is_empty() {
-        header.push_str(&format!("\n{}", reception.join(" · ")));
+
+    let details = details(game, history);
+    if !details.is_empty() {
+        components.push(collapsible("Ayrıntılar", vec![text(details)]));
     }
-    // Künye tek satırda: kim yaptı, ne zaman, nerede oynanır.
+    components.push(row(vec![
+        link_button("Steam'de aç", &store_url(game.appid), None),
+        link_button(
+            "SteamDB",
+            &format!("https://steamdb.info/app/{}/", game.appid),
+            None,
+        ),
+    ]));
+
+    CustomCard {
+        components,
+        accent_color: Some(STEAM_BLUE),
+        video_components: None,
+        buttons: Vec::new(),
+        embed: None,
+    }
+}
+
+/// Ad (düz beyaz: bağlantıyı "Steam'de aç" butonu taşır), soluk künye ve beğeni satırı.
+fn header(game: &Game) -> String {
+    let mut lines = vec![format!("## {}", escape_markdown(&game.name))];
     let mut facts = Vec::new();
     if !game.developers.is_empty() {
         let mut developers = game
@@ -580,174 +614,103 @@ fn build_card(game: &Game, history: Option<&History>, now: i64) -> CustomCard {
         (None, Some(released)) => facts.push(date(released)),
         _ => {}
     }
-    if !game.platforms.is_empty() {
-        facts.push(game.platforms.join(", "));
-    }
-    if let Some(deck) = game.deck {
-        facts.push(format!("Steam Deck {deck}"));
+    if game.early_access {
+        facts.push("Erken Erişim".to_string());
     }
     if !facts.is_empty() {
-        header.push_str(&format!("\n-# {}", facts.join(" · ")));
+        lines.push(format!("-# {}", facts.join(" · ")));
     }
-    let mut kinds: Vec<String> = Vec::new();
-    if game.early_access {
-        kinds.push("Erken Erişim".to_string());
+    let mut reception = Vec::new();
+    if let Some(reviews) = &game.reviews {
+        reception.push(format!(
+            "**{}** (%{})",
+            escape_markdown(&reviews.label),
+            reviews.percent
+        ));
     }
-    kinds.extend(game.tags.iter().map(|t| escape_markdown(t)));
-    if !kinds.is_empty() {
-        header.push_str(&format!("\n{}", kinds.join(" · ")));
+    if let Some(players) = game.players {
+        reception.push(format!("{} anlık oyuncu", compact(players)));
     }
+    if !reception.is_empty() {
+        lines.push(reception.join(" · "));
+    }
+    lines.join("\n")
+}
 
-    let mut components = vec![match &game.capsule {
-        Some(capsule) => section(
-            vec![text(header)],
-            thumbnail(capsule, &format!("{} kapağı", game.name)),
-        ),
-        None => text(header),
-    }];
-    if let Some(description) = &game.description {
-        components.push(text(escape_markdown(&crate::utils::truncate_chars(
-            description,
-            DESCRIPTION_LIMIT,
-        ))));
-    }
-
-    let mut files = Vec::new();
-    if let Some(price) = price_block(game, history, now) {
-        components.push(separator(true, 2));
-        components.push(text(price));
-        let chart = history.and_then(|h| {
-            let dollars = h.dollars;
-            // Çizim kütüphanesindeki beklenmedik bir panik kartı düşürmesin: grafiksiz gider.
-            std::panic::catch_unwind(|| {
-                steam_chart::render(&h.points, now, move |cents| money(cents, dollars))
-            })
-            .unwrap_or_else(|_| {
-                tracing::warn!("Steam fiyat grafiği çizilemedi ({})", game.appid);
-                None
-            })
-        });
-        if let Some(png) = chart {
-            components.push(json!({
-                "type": MEDIA_GALLERY,
-                "items": [{
-                    "media": { "url": format!("attachment://{CHART_FILE}") },
-                    "description": format!("{} fiyat geçmişi (Türkiye mağazası)", game.name),
-                }],
-            }));
-            files.push(CardFile {
-                name: CHART_FILE.to_string(),
-                bytes: Arc::from(png),
-            });
-        }
-    }
-
-    components.push(separator(true, 1));
-    components.push(row(vec![
-        link_button("Steam'de aç", &url, None),
-        link_button(
-            "SteamDB",
-            &format!("https://steamdb.info/app/{}/", game.appid),
-            None,
-        ),
-    ]));
-
-    CustomCard {
-        components,
-        accent_color: Some(STEAM_BLUE),
-        video_components: None,
-        buttons: Vec::new(),
-        embed: None,
-        files,
+/// Uzun açıklamayı mümkünse cümle sonunda keser.
+fn short_description(description: &str) -> String {
+    match split_preview(description, DESCRIPTION_PREVIEW) {
+        Some((head, _)) if head.ends_with('.') => head.to_string(),
+        Some((head, _)) => format!("{head}…"),
+        None => crate::utils::truncate_chars(description, DESCRIPTION_LIMIT),
     }
 }
 
-/// Fiyat en büyük yazı; altında indirim ve geçmişten çıkan alım bilgisi.
-fn price_block(game: &Game, history: Option<&History>, now: i64) -> Option<String> {
+/// Açılır bölümün etiketli satırları.
+fn details(game: &Game, history: Option<&History>) -> String {
+    let mut lines: Vec<String> = history.map(history_lines).into_iter().collect();
+    if let Some(reviews) = &game.reviews {
+        lines.push(format!("**İnceleme:** {}", thousands(reviews.count)));
+    }
+    if !game.tags.is_empty() {
+        lines.push(format!(
+            "**Tür:** {}",
+            escape_markdown(&game.tags.join(", "))
+        ));
+    }
+    if !game.platforms.is_empty() {
+        lines.push(format!("**Platform:** {}", game.platforms.join(", ")));
+    }
+    if let Some(deck) = game.deck {
+        lines.push(format!("**Steam Deck:** {deck}"));
+    }
+    lines.join("\n")
+}
+
+/// Fiyat geçmişinden alıcıya yarayan satırlar: son indirim, sıklık, en düşük fiyat.
+fn history_lines(h: &History) -> String {
+    let Some((at, pct)) = h.last_sale else {
+        return format!("Son {} hiç indirime girmedi", span_text(h.span));
+    };
+    let count = match h.sales_last_year {
+        0 => "indirime girmedi".to_string(),
+        n => format!("{n} kez indirime girdi"),
+    };
+    format!(
+        "**Son indirim:** %{pct} ({})\n**Son 1 yılda:** {count}\n**En düşük fiyat:** {} (son {})",
+        date(at),
+        money(h.low_cents, h.dollars),
+        span_text(h.span)
+    )
+}
+
+/// Fiyat en büyük yazı; altında indirim.
+fn price_block(game: &Game, now: i64) -> Option<String> {
     if game.free {
         return Some("# Ücretsiz".to_string());
     }
     let price = game.price.as_ref()?;
     let mut lines = vec![format!("# {}", price.formatted)];
-
-    // Hiç indirime girmemiş oyunda "en düşük fiyat" bilgi vermez.
-    let at_low = history.is_some_and(|h| h.last_sale.is_some() && price.cents <= h.low_cents);
-    let mut deal = Vec::new();
     if price.discount > 0 {
-        let mut was = format!("**%{} indirim**", price.discount);
+        let mut deal = format!("**%{} indirim**", price.discount);
         if let Some(original) = &price.original {
-            was = format!("~~{original}~~ {was}");
+            deal = format!("~~{original}~~ {deal}");
         }
-        deal.push(was);
         if let Some(ends) = price.ends_at.filter(|t| *t > now) {
-            deal.push(format!("<t:{ends}:R> bitiyor"));
+            deal.push_str(&format!(" · <t:{ends}:R> bitiyor"));
         }
-    }
-    if let Some(h) = history.filter(|_| at_low) {
-        deal.push(format!("**{} en düşüğü**", window(h.span)));
-    }
-    if !deal.is_empty() {
-        lines.push(capitalize(&deal.join(" · ")));
-    }
-
-    if let Some(h) = history {
-        let mut notes = Vec::new();
-        if !at_low && h.last_sale.is_some() {
-            let discount = if h.low_discount > 0 {
-                format!("%{}, ", h.low_discount)
-            } else {
-                String::new()
-            };
-            notes.push(format!(
-                "{} en düşüğü {} ({discount}{})",
-                window(h.span),
-                money(h.low_cents, h.dollars),
-                date(h.low_at)
-            ));
-        }
-        if price.discount == 0
-            && let Some((at, pct)) = h.last_sale
-            && (at, pct) != (h.low_at, h.low_discount)
-        {
-            notes.push(format!("son indirim %{pct} ({})", date(at)));
-        }
-        notes.push(match (h.sales_last_year, h.last_sale) {
-            (_, None) => format!("{} hiç indirime girmedi", window_in(h.span)),
-            (0, Some(_)) => "son 12 ayda indirime girmedi".to_string(),
-            (n, Some(_)) => format!("son 12 ayda {n} indirim"),
-        });
-        lines.push(format!("-# {}", capitalize(&notes.join(" · "))));
+        lines.push(deal);
     }
     Some(lines.join("\n"))
 }
 
-/// Geçmişin kapsadığı süre: (sayı, "yıl" | "ay").
-fn span_parts(span: i64) -> (i64, &'static str) {
+/// Geçmişin kapsadığı süre, ekiyle: "2 yılda", "8 ayda".
+fn span_text(span: i64) -> String {
     let months = (span as f64 / (YEAR as f64 / 12.0)).round().max(1.0) as i64;
     if months >= 12 {
-        ((months as f64 / 12.0).round() as i64, "yıl")
+        format!("{} yılda", (months as f64 / 12.0).round())
     } else {
-        (months, "ay")
-    }
-}
-
-/// "son 2 yılın" / "son 8 ayın".
-fn window(span: i64) -> String {
-    let (n, unit) = span_parts(span);
-    format!("son {n} {unit}ın")
-}
-
-/// "son 2 yılda" / "son 8 ayda".
-fn window_in(span: i64) -> String {
-    let (n, unit) = span_parts(span);
-    format!("son {n} {unit}da")
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
+        format!("{months} ayda")
     }
 }
 
@@ -969,12 +932,11 @@ mod tests {
     fn history_gives_lowest_price_and_sale_frequency() {
         let h = read_history(HISTORY, NOW, None).unwrap();
         assert_eq!(h.points.len(), 8, "art arda aynı kayıt birleşir");
-        assert_eq!((h.low_cents, h.low_discount), (206, 75));
-        assert_eq!(h.low_at, 1_795_741_503, "en düşüğün en son görüldüğü an");
+        assert_eq!(h.low_cents, 206);
         assert_eq!(h.sales_last_year, 1);
         assert_eq!(h.last_sale, Some((1_795_741_503, 75)));
         assert!(h.dollars);
-        assert_eq!(window(h.span), "son 2 yılın");
+        assert_eq!(span_text(h.span), "2 yılda");
     }
 
     #[test]
@@ -1026,20 +988,26 @@ mod tests {
         let h = read_history(HISTORY, NOW, None).unwrap();
         let card = build_card(&game, Some(&h), NOW);
         let all = texts(&card);
-        assert!(all.starts_with("## Cyberpunk 2077\n**Çok Olumlu** %86 · 812 B inceleme · 23,5 B oynuyor\n-# CD PROJEKT RED · 10 Ara 2020 · Windows · Steam Deck doğrulandı\nTek Oyunculu · Hikâye Odaklı · Bilimkurgu\n"), "{all}");
-        assert!(all.contains("# $13.49\n~~$44.99~~ **%70 indirim** · <t:1796950800:R> bitiyor\n-# Son 2 yılın en düşüğü $2.06 (%75, 27 Kas 2026) · son 12 ayda 1 indirim"), "{all}");
-        assert_eq!(card.files.len(), 1);
-        assert_eq!(card.files[0].name, CHART_FILE);
-        assert!(
-            serde_json::to_string(&card.components)
-                .unwrap()
-                .contains("attachment://steam-fiyat-gecmisi.png")
-        );
+        assert!(all.starts_with("## Cyberpunk 2077\n-# CD PROJEKT RED · 10 Ara 2020\n**Çok Olumlu** (%86) · 23,5 B anlık oyuncu\nCyberpunk 2077, Night"), "{all}");
+        assert!(all.contains("# $13.49\n~~$44.99~~ **%70 indirim** · <t:1796950800:R> bitiyor\n**Son indirim:** %75 (27 Kas 2026)\n**Son 1 yılda:** 1 kez indirime girdi\n**En düşük fiyat:** $2.06 (son 2 yılda)\n**İnceleme:** 812.345\n**Tür:** Tek Oyunculu, Hikâye Odaklı, Bilimkurgu\n**Platform:** Windows\n**Steam Deck:** doğrulandı"), "{all}");
 
-        // Fiyat geçmişin en düşüğüne inince kart bunu kalın yazar.
-        game.price.as_mut().unwrap().cents = 206;
-        let all = texts(&build_card(&game, Some(&h), NOW));
-        assert!(all.contains("~~$44.99~~ **%70 indirim** · <t:1796950800:R> bitiyor · **son 2 yılın en düşüğü**\n-# Son 12 ayda 1 indirim"), "{all}");
+        let never = History {
+            last_sale: None,
+            ..h
+        };
+        assert_eq!(history_lines(&never), "Son 2 yılda hiç indirime girmedi");
+    }
+
+    #[test]
+    fn sale_history_sits_in_the_details() {
+        let item: Value = serde_json::from_str(DISCOUNTED_ITEM).unwrap();
+        let game = read_item(&item, &tags()).unwrap();
+        let h = read_history(HISTORY, NOW, None).unwrap();
+        let card = build_card(&game, Some(&h), NOW);
+        let details = &card.components[card.components.len() - 2];
+        assert_eq!(details["type"], super::super::components::COLLAPSIBLE);
+        let inside = details["items"][0]["components"][0]["content"].as_str();
+        assert!(inside.unwrap().starts_with("**Son indirim:**"));
     }
 
     #[test]
@@ -1052,7 +1020,6 @@ mod tests {
         };
         let card = build_card(&game, None, NOW);
         assert!(texts(&card).contains("# Ücretsiz"));
-        assert!(card.files.is_empty());
 
         let upcoming = Game {
             appid: 1,
@@ -1063,6 +1030,18 @@ mod tests {
         let all = texts(&build_card(&upcoming, None, NOW));
         assert!(all.contains("-# Çıkış: 2027"));
         assert!(!all.contains("# $"));
+    }
+
+    #[test]
+    fn long_description_is_cut_at_a_sentence() {
+        let first = format!("{}.", "a ".repeat(50).trim_end());
+        assert_eq!(
+            short_description(&format!("{first} {}", "b ".repeat(90))),
+            first
+        );
+        assert_eq!(short_description("Kısa açıklama."), "Kısa açıklama.");
+        let unbroken = short_description(&"kelime ".repeat(40));
+        assert!(unbroken.ends_with("kelime…"), "{unbroken}");
     }
 
     #[test]
@@ -1090,12 +1069,12 @@ mod tests {
         assert_eq!(compact(1_234_567), "1,2 Mn");
         assert_eq!(thousands(1_000_000), "1.000.000");
         assert_eq!(date(1_600_353_507), "17 Eyl 2020");
-        assert_eq!(window(200 * 86_400), "son 7 ayın");
-        assert_eq!(window_in(800 * 86_400), "son 2 yılda");
+        assert_eq!(span_text(200 * 86_400), "7 ayda");
+        assert_eq!(span_text(800 * 86_400), "2 yılda");
         assert_eq!(app_id("https://store.steampowered.com/app/730/"), Some(730));
     }
 
-    /// `STEAM_OUT=<klasör>` verilirse kart JSON'u ve grafik oraya yazılır (görsel inceleme için).
+    /// `STEAM_OUT=<klasör>` verilirse kart JSON'u oraya yazılır (görsel inceleme için).
     #[tokio::test]
     #[ignore = "requires live Steam/SteamDB access; run explicitly"]
     async fn live_steam_cards() {
@@ -1122,9 +1101,6 @@ mod tests {
                     serde_json::to_string_pretty(&card.components).unwrap(),
                 )
                 .unwrap();
-                for file in &card.files {
-                    std::fs::write(format!("{dir}/{appid}-{}", file.name), &*file.bytes).unwrap();
-                }
             }
         }
         assert!(!search(&client, "hades").await.unwrap().is_empty());

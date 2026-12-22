@@ -1319,7 +1319,6 @@ fn film_card(film: &Film, review: Option<&ReviewLink>) -> CustomCard {
     components.push(row(buttons));
 
     CustomCard {
-        files: Vec::new(),
         embed: None,
         buttons: Vec::new(),
         components,
@@ -1369,7 +1368,6 @@ fn review_card(review: &Review) -> CustomCard {
     }
 
     CustomCard {
-        files: Vec::new(),
         embed: None,
         components,
         accent_color: Some(LETTERBOXD_ORANGE),
@@ -1664,7 +1662,6 @@ fn profile_card(profile: &Profile) -> CustomCard {
     components.push(row(buttons));
 
     CustomCard {
-        files: Vec::new(),
         embed: None,
         buttons: Vec::new(),
         components,

@@ -3,14 +3,16 @@
 //!
 //! Veri `store.steampowered.com/events/ajaxgetpartnerevent` (anahtarsız) uç noktasından gelir;
 //! `lang_list=21_0` Türkçe çeviri varsa onu, yoksa İngilizceyi döndürür. Gövde Steam BBCode'udur,
-//! Discord markdown'ına çevrilip paragraf sınırından kısaltılır. Oyunun adı ayrıca `GetItems`'tan
+//! Discord markdown'ına çevrilir: başı kartta, devamı açılır bölümdedir; oraya da sığmayan metin
+//! "Devamını oku" ile sayfa sayfa okunur ([`super::pager`]). Oyunun adı ayrıca `GetItems`'tan
 //! (paralel) alınır; gelmezse künyede yalnızca tür görünür.
 
 use serde_json::{Value, json};
 
-use super::components::{MEDIA_GALLERY, link_button, row, separator, text};
+use super::components::{MEDIA_GALLERY, collapsible, link_button, row, split_preview, text};
+use super::pager;
 use super::render::escape_markdown;
-use super::steam::{STEAM_BLUE, date, store_item, store_url, thousands};
+use super::steam::{STEAM_BLUE, date, store_item, store_url};
 use super::{Author, BuiltinPost, CustomCard};
 use crate::converters::parser::{ParsedPost, Platform};
 
@@ -19,7 +21,10 @@ const EVENT_API: &str = "https://store.steampowered.com/events/ajaxgetpartnereve
 const LANGUAGES: &str = "21_0";
 const TURKISH: usize = 21;
 const CLAN_IMAGES: &str = "https://clan.akamai.steamstatic.com/images";
-const EXCERPT_LIMIT: usize = 450;
+/// Kartta görünen baş kısım.
+const PREVIEW_CHARS: usize = 400;
+/// Karttaki toplam gövde; Discord'un 4000 karakterlik sınırından başlık ve kullanıcı notuna pay kalır.
+const CARD_BODY_LIMIT: usize = 3200;
 
 /// Bağlantının kimliği: mağaza haberi olay kimliği, topluluk duyurusu duyuru kimliği taşır.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +51,20 @@ impl NewsLink {
     }
 }
 
+/// Alan adı olmadan kısa yol ("Devamını oku" düğmesinin kimliğinde taşınır).
+pub(super) fn compact_path(url: &str) -> Option<String> {
+    let NewsLink {
+        appid,
+        gid,
+        announcement,
+    } = NewsLink::from_url(url)?;
+    Some(if announcement {
+        format!("games/{appid}/announcements/detail/{gid}")
+    } else {
+        format!("news/app/{appid}/view/{gid}")
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct News {
     title: String,
@@ -53,10 +72,9 @@ struct News {
     kind: &'static str,
     /// Unix saniye.
     posted: Option<i64>,
-    votes_up: u64,
-    comments: u64,
     image: Option<String>,
-    excerpt: Option<String>,
+    /// Gövdenin tamamı (Discord markdown).
+    body: String,
 }
 
 pub(super) async fn fetch(
@@ -93,7 +111,14 @@ pub(super) async fn fetch(
     );
     post.title = Some(news.title.clone());
     post.extra_label = Some("Steam".to_string());
-    post.custom_card = Some(build_card(&news, &parsed.original_url, link.appid));
+    let read_more = pager::read_more_row(&post, false);
+    post.custom_card = Some(build_card(
+        &news,
+        &parsed.original_url,
+        link.appid,
+        read_more,
+    ));
+    post.text = news.body;
     Ok(post)
 }
 
@@ -126,7 +151,6 @@ fn read_event(event: &Value, game: Option<String>) -> Option<News> {
         .map(|(file, clan)| format!("{CLAN_IMAGES}/{clan}/{file}"))
         .or_else(|| first_image(raw));
 
-    let excerpt = excerpt(&bbcode_to_markdown(raw), EXCERPT_LIMIT);
     Some(News {
         title,
         game,
@@ -135,13 +159,8 @@ fn read_event(event: &Value, game: Option<String>) -> Option<News> {
             .as_i64()
             .or_else(|| event["rtime32_start_time"].as_i64())
             .filter(|t| *t > 0),
-        votes_up: body["voteupcount"]
-            .as_u64()
-            .or_else(|| event["votes_up"].as_u64())
-            .unwrap_or(0),
-        comments: body["commentcount"].as_u64().unwrap_or(0),
         image,
-        excerpt: (!excerpt.is_empty()).then_some(excerpt),
+        body: bbcode_to_markdown(raw),
     })
 }
 
@@ -377,7 +396,7 @@ fn cut(text: &str, limit: usize) -> String {
             {
                 out.truncate(kept.len());
             }
-            out.push_str("\n\n…");
+            out.push_str(" …");
             return out;
         }
         if !out.is_empty() {
@@ -396,8 +415,29 @@ fn is_heading(paragraph: &str) -> bool {
         && paragraph.ends_with("**")
 }
 
-fn build_card(news: &News, url: &str, appid: u64) -> CustomCard {
-    // Başlık düz beyaz; bağlantıyı "Haberi oku" butonu taşır.
+/// Gövdenin başı açıkta, devamı "Devamını göster" bölümünde. Karta sığmayan gövdede bölümün
+/// sonuna `read_more` düğmesi gelir.
+fn body_components(body: &str, read_more: Option<Value>) -> Vec<Value> {
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let shown = excerpt(body, CARD_BODY_LIMIT);
+    let read_more = read_more.filter(|_| body.chars().count() > CARD_BODY_LIMIT);
+    let Some((head, tail)) = split_preview(&shown, PREVIEW_CHARS) else {
+        return std::iter::once(text(shown)).chain(read_more).collect();
+    };
+    // Ara başlık açıkta asılı kalmasın, metniyle birlikte bölüme insin.
+    let (head, tail) = match head.rsplit_once("\n\n") {
+        Some((kept, last)) if is_heading(last) => (kept.trim_end(), format!("{last}\n\n{tail}")),
+        _ => (head, tail.to_string()),
+    };
+    let mut inside = vec![text(tail)];
+    inside.extend(read_more);
+    vec![text(head), collapsible("Devamını göster", inside)]
+}
+
+fn build_card(news: &News, url: &str, appid: u64, read_more: Option<Value>) -> CustomCard {
+    // Başlık düz beyaz; bağlantıyı "Steam'de aç" butonu taşır.
     let mut header = format!("## {}", escape_markdown(&news.title));
     let mut facts: Vec<String> = Vec::new();
     if let Some(game) = &news.game {
@@ -406,12 +446,6 @@ fn build_card(news: &News, url: &str, appid: u64) -> CustomCard {
     facts.push(news.kind.to_string());
     if let Some(posted) = news.posted {
         facts.push(date(posted));
-    }
-    if news.votes_up > 0 {
-        facts.push(format!("{} olumlu oy", thousands(news.votes_up)));
-    }
-    if news.comments > 0 {
-        facts.push(format!("{} yorum", thousands(news.comments)));
     }
     header.push_str(&format!("\n-# {}", facts.join(" · ")));
 
@@ -422,12 +456,9 @@ fn build_card(news: &News, url: &str, appid: u64) -> CustomCard {
             "items": [{ "media": { "url": image }, "description": news.title }],
         }));
     }
-    if let Some(excerpt) = &news.excerpt {
-        components.push(text(excerpt.clone()));
-    }
-    components.push(separator(true, 1));
+    components.extend(body_components(&news.body, read_more));
     components.push(row(vec![
-        link_button("Haberi oku", url, None),
+        link_button("Steam'de aç", url, None),
         link_button("Oyun sayfası", &store_url(appid), None),
     ]));
 
@@ -437,7 +468,6 @@ fn build_card(news: &News, url: &str, appid: u64) -> CustomCard {
         video_components: None,
         buttons: Vec::new(),
         embed: None,
-        files: Vec::new(),
     }
 }
 
@@ -488,11 +518,10 @@ mod tests {
     }
 
     #[test]
-    fn event_reads_turkish_headline_capsule_and_counts() {
+    fn event_reads_turkish_headline_and_capsule() {
         let event: Value = serde_json::from_str(EVENT).unwrap();
         let news = read_event(&event, Some("SCP: Secret Laboratory".into())).unwrap();
         assert_eq!(news.kind, "Haber");
-        assert_eq!((news.votes_up, news.comments), (369, 90));
         assert_eq!(
             news.image.as_deref(),
             Some(
@@ -503,11 +532,12 @@ mod tests {
             &news,
             "https://store.steampowered.com/news/app/700330/view/685271070563894457",
             700330,
+            None,
         );
         let header = card.components[0]["content"].as_str().unwrap();
         assert_eq!(
             header,
-            "## Özel Beta Fiyatı $10'a Düşürüldü // Betaya Nasıl Erişilir\n-# SCP: Secret Laboratory · Haber · 1 Ara 2026 · 369 olumlu oy · 90 yorum"
+            "## Özel Beta Fiyatı $10'a Düşürüldü // Betaya Nasıl Erişilir\n-# SCP: Secret Laboratory · Haber · 1 Ara 2026"
         );
         assert_eq!(card.components[1]["type"], MEDIA_GALLERY);
     }
@@ -537,12 +567,36 @@ mod tests {
     }
 
     #[test]
+    fn long_body_folds_and_only_an_oversized_one_gets_read_more() {
+        let button = || Some(json!({ "type": 1 }));
+        let paragraph = "Uzun bir paragraf. ".repeat(10);
+        let short = body_components("Kısa.", button());
+        assert_eq!(short, vec![text("Kısa.")]);
+
+        let heading = format!("{paragraph}\n\n**Başlık**\n\n{}", paragraph.repeat(4));
+        let parts = body_components(&heading, button());
+        assert!(!parts[0]["content"].as_str().unwrap().contains("Başlık"));
+        let inside = parts[1]["items"][0]["components"].as_array().unwrap();
+        assert!(
+            inside[0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("**Başlık**")
+        );
+        assert_eq!(inside.len(), 1, "sığan gövdede düğme yok");
+
+        let long = vec![paragraph.as_str(); 30].join("\n\n");
+        let parts = body_components(&long, button());
+        assert_eq!(parts[1]["items"][0]["components"][1]["type"], 1);
+    }
+
+    #[test]
     fn excerpt_cuts_at_paragraphs() {
         let text = "Birinci paragraf.\n\nİkinci paragraf biraz daha uzun.\n\nÜçüncü.";
-        assert_eq!(excerpt(text, 40), "Birinci paragraf.\n\n…");
+        assert_eq!(excerpt(text, 40), "Birinci paragraf. …");
         assert_eq!(excerpt(text, 500), text);
         let dangling = "Giriş.\n\n**Ara başlık**\n\nUzun bir paragraf burada devam ediyor.";
-        assert_eq!(excerpt(dangling, 30), "Giriş.\n\n…");
+        assert_eq!(excerpt(dangling, 30), "Giriş. …");
         assert_eq!(excerpt("çok uzun tek paragraf", 8).chars().count(), 8);
     }
 
@@ -562,6 +616,8 @@ mod tests {
         for url in [
             "https://store.steampowered.com/news/app/700330/view/685271070563894457",
             "https://steamcommunity.com/games/700330/announcements/detail/685271070563894458",
+            // Uzun yama notu: "Devamını oku" sayfaları.
+            "https://steamcommunity.com/games/1091500/announcements/detail/671761540138929448",
         ] {
             let parsed = ParsedPost {
                 platform: Platform::Steam,
@@ -579,7 +635,7 @@ mod tests {
             );
             if let Ok(dir) = std::env::var("STEAM_OUT") {
                 std::fs::write(
-                    format!("{dir}/news.json"),
+                    format!("{dir}/news-{}.json", url.rsplit('/').next().unwrap()),
                     serde_json::to_string_pretty(&card.components).unwrap(),
                 )
                 .unwrap();

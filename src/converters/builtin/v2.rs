@@ -344,8 +344,8 @@ fn components_payload(card: &V2Card<'_>) -> Value {
 /// Platforma özel kartın bileşenleri. Gönderimde ek olarak üretilen video (Spotify: kapak +
 /// 30 sn önizleme) ilk bileşenin hemen altında galeri olarak oynar; kart bu durum için ayrı bir
 /// düzen verdiyse (`video_components`) o kullanılır. Spotify'da yalnızca **ek** kullanılır
-/// (uzak bağlantı MP3'tür, galeride oynamaz); Twitch ve Kick klibi dosya eklenene dek
-/// uzak MP4 adresiyle oynar. Spoiler, ardından ağaç genelinde uygulanır.
+/// (uzak bağlantı MP3'tür, galeride oynamaz); Twitch ve Kick klibi dosya
+/// eklenene dek uzak MP4 adresiyle oynar. Spoiler, ardından ağaç genelinde uygulanır.
 fn custom_children(
     custom: &super::CustomCard,
     resolved: &ResolvedMedia,
@@ -1542,6 +1542,15 @@ fn apply_spoiler_to_value(value: &mut Value) {
                 Value::String(spoiler_wrap(&content, true)),
             );
         }
+        // "Devamını oku" sayfaları da gizli açılsın.
+        if let Some(path) = object
+            .get("custom_id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.strip_prefix("rtext:0:a:"))
+        {
+            let id = format!("{}0:s:{path}", pager::TEXT_CUSTOM_ID_PREFIX);
+            object.insert("custom_id".to_string(), Value::String(id));
+        }
         if object.contains_key("media") {
             object.insert("spoiler".to_string(), Value::Bool(true));
         }
@@ -1675,11 +1684,24 @@ mod tests {
     }
 
     #[test]
+    fn hidden_custom_card_opens_its_text_pages_hidden() {
+        let mut tree = vec![components::row(vec![components::action_button(
+            "Devamını oku",
+            "rtext:0:a:news/app/1/view/2",
+            false,
+        )])];
+        apply_spoiler_to_components(&mut tree);
+        assert_eq!(
+            tree[0]["components"][0]["custom_id"],
+            "rtext:0:s:news/app/1/view/2"
+        );
+    }
+
+    #[test]
     fn custom_card_buttons_sit_below_the_container() {
         let mut post = sample_post();
         let row = json!({"type": 1, "components": [{"type": 2, "style": 5, "label": "Aç", "url": "https://x"}]});
         post.custom_card = Some(crate::converters::builtin::CustomCard {
-            files: Vec::new(),
             embed: None,
             components: vec![json!({"type": TEXT_DISPLAY, "content": "kart"})],
             accent_color: None,
@@ -1704,7 +1726,6 @@ mod tests {
             "fields": [{"name": "Renk", "value": "Siyah", "inline": true}],
         });
         post.custom_card = Some(crate::converters::builtin::CustomCard {
-            files: Vec::new(),
             embed: Some(embed.clone()),
             components: Vec::new(),
             accent_color: None,
@@ -1750,7 +1771,6 @@ mod tests {
             "accessory": {"type": THUMBNAIL, "media": {"url": "https://cdn/cover.jpg"}}
         })];
         post.custom_card = Some(crate::converters::builtin::CustomCard {
-            files: Vec::new(),
             embed: None,
             buttons: Vec::new(),
             components: source_components.clone(),
@@ -1776,7 +1796,6 @@ mod tests {
     fn custom_card_plays_attached_video_below_its_section_only() {
         let mut post = sample_post();
         post.custom_card = Some(crate::converters::builtin::CustomCard {
-            files: Vec::new(),
             embed: None,
             buttons: Vec::new(),
             components: vec![
@@ -3693,7 +3712,6 @@ mod tests {
         let mut post = sample_post();
         let article = format!("{}\n\n{}", "baş ".repeat(150), "devam ".repeat(450));
         post.custom_card = Some(crate::converters::builtin::CustomCard {
-            files: Vec::new(),
             embed: None,
             components: components::expandable(article, 600),
             accent_color: None,
