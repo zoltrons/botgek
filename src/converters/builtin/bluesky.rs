@@ -588,6 +588,12 @@ fn quote_from_post_view(view: &PostView) -> Option<BuiltinPost> {
     let mut quote = BuiltinPost::new(Platform::Bluesky, web_url(view, &handle), author);
     quote.text = apply_link_facets(&text, record.facets.as_deref());
     quote.media = media;
+    quote.sensitive = has_adult_label(view.labels.as_deref())
+        || has_adult_label(
+            view.author
+                .as_ref()
+                .and_then(|author| author.labels.as_deref()),
+        );
 
     Some(quote)
 }
@@ -830,6 +836,23 @@ mod tests {
         assert_eq!(post.created_at, Some(1790013846));
         assert!(!post.sensitive);
         assert!(post.media.is_empty());
+    }
+
+    #[test]
+    fn adult_label_of_a_quoted_post_is_kept() {
+        let quote = |post_label: &str, author_label: &str| {
+            quote_from_embed_record(&serde_json::json!({
+                "uri": "at://did:plc:a/app.bsky.feed.post/1",
+                "author": {"handle": "a.example", "labels": [{"val": author_label}]},
+                "value": {"text": "alıntı"},
+                "labels": [{"val": post_label}],
+            }))
+            .expect("alıntı okunmalı")
+            .sensitive
+        };
+        assert!(quote("porn", "x"));
+        assert!(quote("x", "sexual"));
+        assert!(!quote("x", "x"));
     }
 
     #[test]
