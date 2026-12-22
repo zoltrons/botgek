@@ -1,7 +1,7 @@
 name: Dependency audit and coverage
 on:
   pull_request:
-    # Yalnızca belge değiştiren PR'larda audit çalıştırmaya gerek yok.
+# No audit for PRs that only change docs.
     paths-ignore:
       - "**.md"
       - "LICENSE"
@@ -27,8 +27,8 @@ jobs:
           tool: cargo-audit@0.22.2
       - run: cargo audit --deny warnings
   coverage:
-    # Kapsam raporu bilgi amaçlıdır ve eşik denetlemez: PR'larda enstrümanlı tam derlemeyi
-    # (~2 dk + ~380 MB cache) tekrarlamak yerine ana dalda ve elle başlatmada üretilir.
+    # The coverage report is informational, without a threshold. It is produced on the main branch and
+    # manual runs only, because the instrumented build costs ~2 min + ~380 MB of cache.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -41,10 +41,10 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
         with:
-          # Kapsam derlemesi (`llvm-cov` enstrümantasyonu) testten farklı çıktı üretir: kendi `target/` cache'i vardır.
+          # The instrumented build (`llvm-cov`) differs from the test build: it has its own `target/` cache.
           add-job-id-key: "false"
           shared-key: "coverage"
-          # Yeni cache yalnızca ana dalda oluşturulur; elle başlatma ana daldan gelirse geri yükler.
+          # Only the main branch creates a new cache.
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
@@ -52,10 +52,10 @@ jobs:
           tool: cargo-llvm-cov@0.6.16
       - run: cargo llvm-cov --locked --all-targets --lcov --output-path lcov.info
       - uses: actions/upload-artifact@v4
-        # Rapor yalnızca bilgi amaçlıdır: yükleme başarısız olsa da iş kırmızıya dönmesin.
+        # The report is informational: a failed upload must not fail the job.
         continue-on-error: true
         with:
           name: coverage-lcov
           path: lcov.info
-          # Varsayılan 90 gün yerine 1 gün: kapsam raporu yalnızca koşu sonrası incelenir.
+          # The report is only looked at right after the run.
           retention-days: 1

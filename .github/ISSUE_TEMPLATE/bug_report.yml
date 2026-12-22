@@ -1,53 +1,53 @@
-name: Hata bildirimi
-description: Botgek'te beklenmeyen bir davranış bildirin
+name: Bug report
+description: Report unexpected behavior in Botgek
 title: "[bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Teşekkürler! Lütfen sorunu en küçük yeniden üretme adımıyla anlatın.
-        **Token, çerez veya kişisel veri paylaşmayın**; logları maskeleyin.
+        Thank you! Please describe the problem with the smallest steps that reproduce it.
+        **Do not share tokens, cookies or personal data**; mask them in logs.
   - type: checkboxes
     id: checks
     attributes:
-      label: Ön kontroller
+      label: Before you submit
       options:
-        - label: Mevcut issue'larda aynı sorunu aradım.
+        - label: I searched the existing issues for the same problem.
           required: true
-        - label: En son sürümü veya `main` dalını denedim.
+        - label: I tried the latest version or the `main` branch.
           required: true
-        - label: Token, çerez ve kişisel verileri maskeledim.
+        - label: I masked tokens, cookies and personal data.
           required: true
   - type: dropdown
     id: deployment
     attributes:
-      label: Kurulum
+      label: Installation
       options:
         - Docker Compose
-        - Kaynaktan (`cargo run`)
-        - Hazır ikili
-        - Diğer
+        - From source (`cargo run`)
+        - Prebuilt binary
+        - Other
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Sürüm
-      description: "`botgek --version` çıktısı veya paneldeki sürüm bilgisi."
+      label: Version
+      description: "Output of `botgek --version` or the version shown in the panel."
       placeholder: "0.1.0 (abc1234, 2026-10-01)"
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: Ortam
-      description: İşletim sistemi, mimari ve Rust sürümü (kaynaktan derlediyseniz).
+      label: Environment
+      description: Operating system, architecture and Rust version (if built from source).
       placeholder: "Debian 12 / arm64 / Rust 1.99.1"
   - type: dropdown
     id: platform
     attributes:
-      label: Etkilenen platform
+      label: Affected area
       options:
         - X (Twitter)
         - Instagram
@@ -57,18 +57,24 @@ body:
         - Spotify
         - Twitch
         - Kick
+        - Xbox
         - Pixiv
+        - ArtStation
         - Tumblr
         - Facebook
-        - YouTube Community Post
-        - Yönetim paneli
-        - AI sohbeti
-        - Komutlar
-        - Diğer
+        - YouTube
+        - Letterboxd
+        - Miniflux
+        - Amazon / Trendyol / Hepsiburada
+        - Steam
+        - Admin panel
+        - AI chat
+        - Commands
+        - Other
   - type: textarea
     id: steps
     attributes:
-      label: Yeniden üretme adımları
+      label: Steps to reproduce
       placeholder: |
         1. …
         2. …
@@ -78,24 +84,24 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: Beklenen davranış
+      label: Expected behavior
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
-      label: Gerçekleşen davranış
+      label: Actual behavior
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: İlgili loglar
-      description: "`RUST_LOG=botgek=debug,serenity=warn` çıktısından ilgili satırlar."
+      label: Relevant logs
+      description: "The relevant lines with `RUST_LOG=botgek=debug,serenity=warn`."
       render: text
   - type: textarea
     id: config
     attributes:
-      label: İlgili yapılandırma
-      description: Token ve sırları çıkararak paylaşın.
+      label: Relevant configuration
+      description: Remove tokens and secrets before sharing.
       render: json

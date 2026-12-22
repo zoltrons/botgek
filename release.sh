@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Botgek sürüm yayınlama — sürümü bump'lar, `Cargo.lock`'u senkronlar, commit + **annotated
-# tag** atar ve (istenirse) push'lar. Etiket push'u CI'yı tetikler: testler → `.tar.gz`
-# → GitHub Release → arm64 Docker imajı (bkz. `.github/workflows/build-release.yml`).
+# Releases Botgek: bumps the version, syncs `Cargo.lock`, commits, creates an **annotated tag** and
+# (optionally) pushes. The tag push triggers CI: tests → `.tar.gz` → GitHub Release → arm64 Docker
+# image (see `.github/workflows/build-release.yml`).
 #
-# Kullanım:
+# Usage:
 #   ./release.sh patch|minor|major        # 0.1.0 → 0.1.1 / 0.2.0 / 1.0.0
-#   ./release.sh 1.2.0                    # açık sürüm
-#   ./release.sh minor --push             # push'la (CI yayını başlar)
-#   ./release.sh patch --no-test          # testleri atla (önerilmez)
+#   ./release.sh 1.2.0                    # explicit version
+#   ./release.sh minor --push             # push (starts the CI release)
+#   ./release.sh patch --no-test          # skip the tests (not recommended)
 #
-# Sözleşme:
-#   * Sürümün **tek kaynağı** `Cargo.toml` (`[package] version`) + `vX.Y.Z` etiketidir.
-#     Derleme sırasında `build.rs` tam künyeyi etiketten türetir (`0.2.0+5.g8fc2692`).
-#   * Çalışma ağacı **temiz** olmalıdır; aksi hâlde yayın commit'i ilgisiz değişiklikleri alır.
-#   * Ön sürümden (`1.0.0-rc.1`) artış, sürümün kendisini yayınlar: `patch` → 1.0.0.
-#     `minor`/`major` ise taban zaten o düzeydeyse (`1.1.0-rc.1` → 1.1.0, `2.0.0-rc.1` → 2.0.0) ön eki atar, değilse bir üst sürüme geçer.
-#   * Testler ya da commit başarısız olursa `Cargo.toml` + `Cargo.lock` eski hâline döner.
+# Contract:
+#   * The **single source** of the version is `Cargo.toml` (`[package] version`) + the `vX.Y.Z` tag.
+#     `build.rs` derives the full details from the tag (`0.2.0+5.g8fc2692`).
+#   * The working tree must be **clean**, or the release commit would include unrelated changes.
+#   * Bumping a prerelease (`1.0.0-rc.1`) releases the version itself: `patch` → 1.0.0.
+#     `minor`/`major` drop the suffix if the base is already at that level (`1.1.0-rc.1` → 1.1.0,
+#     `2.0.0-rc.1` → 2.0.0), otherwise go to the next version.
+#   * If the tests or the commit fail, `Cargo.toml` + `Cargo.lock` are restored.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -29,30 +30,30 @@ for arg in "$@"; do
         --push) push=1 ;;
         --no-test) run_tests=0 ;;
         -h|--help)
-            # Yalnızca baştaki yorum bloğunu (kullanım metnini) basar.
+            # Prints only the comment block at the top (the usage text).
             awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
             exit 0
             ;;
-        -*) echo "bilinmeyen seçenek: $arg" >&2; exit 2 ;;
+        -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *)
-            if [ -n "$bump" ]; then echo "fazla argüman: $arg" >&2; exit 2; fi
+            if [ -n "$bump" ]; then echo "too many arguments: $arg" >&2; exit 2; fi
             bump="$arg"
             ;;
     esac
 done
 
 if [ -z "$bump" ]; then
-    echo "kullanım: ./release.sh patch|minor|major|<x.y.z> [--push] [--no-test]" >&2
+    echo "usage: ./release.sh patch|minor|major|<x.y.z> [--push] [--no-test]" >&2
     exit 2
 fi
 
 if [ -n "$(git status --porcelain)" ]; then
-    echo "hata: çalışma ağacı temiz değil — önce commit edin (yayın commit'i kirli olmasın)" >&2
+    echo "error: the working tree is not clean; commit first" >&2
     git status --short >&2
     exit 1
 fi
 
-# `[package]` bölümündeki sürüm (bağımlılık `version =` satırlarına dokunmaz).
+# The version in the `[package]` section (ignores the `version =` lines of dependencies).
 current="$(awk -F'"' '
     /^\[package\]/ { in_pkg = 1; next }
     /^\[/ { in_pkg = 0 }
@@ -60,11 +61,11 @@ current="$(awk -F'"' '
 ' Cargo.toml)"
 
 if [ -z "$current" ]; then
-    echo "hata: Cargo.toml içinde [package] sürümü bulunamadı" >&2
+    echo "error: no [package] version found in Cargo.toml" >&2
     exit 1
 fi
 
-# Ön sürüm, artışın hedefi zaten tabanın kendisi olduğunda yalnızca atılır (npm/semver davranışı).
+# If the bump already targets the base itself, only the prerelease suffix is dropped (npm/semver behavior).
 base="${current%%-*}"
 major="${base%%.*}"
 rest="${base#*.}"
@@ -101,22 +102,23 @@ case "$bump" in
 esac
 
 if ! printf '%s' "$next" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-    echo "hata: geçersiz sürüm: $next" >&2
+    echo "error: invalid version: $next" >&2
     exit 2
 fi
 
 if git rev-parse -q --verify "refs/tags/v$next" >/dev/null 2>&1; then
-    echo "hata: v$next etiketi zaten var" >&2
+    echo "error: tag v$next already exists" >&2
     exit 1
 fi
 
-echo "sürüm: $current → $next"
+echo "version: $current → $next"
 
-# Yayın commit'i oluşana dek sürüm dosyalarındaki her değişiklik geri alınır: yarım kalan bump çalışma ağacını kirletmesin.
+# Until the release commit exists any change to the version files is reverted, so an unfinished bump does
+# not dirty the working tree.
 restore_version_files() {
     status=$?
     if [ "$status" -ne 0 ]; then
-        echo "hata: yayın tamamlanmadı — Cargo.toml ve Cargo.lock geri alınıyor" >&2
+        echo "error: release not completed; restoring Cargo.toml and Cargo.lock" >&2
         git checkout -q HEAD -- Cargo.toml Cargo.lock 2>/dev/null || true
         rm -f -- "${tmp:-}"
     fi
@@ -124,8 +126,8 @@ restore_version_files() {
 }
 trap restore_version_files EXIT
 
-# 1) `Cargo.toml` [package] sürümü (yalnızca o satır).
-# Not: awk değişken adı `newver` — `next` gawk'ta rezerve kelimedir.
+# 1) The [package] version in `Cargo.toml` (only that line).
+# The awk variable is `newver` because `next` is a reserved word in gawk.
 tmp="$(mktemp)"
 awk -v newver="$next" '
     /^\[package\]/ { in_pkg = 1; print; next }
@@ -134,42 +136,42 @@ awk -v newver="$next" '
     { print }
 ' Cargo.toml > "$tmp"
 mv "$tmp" Cargo.toml
-grep -q "^version = \"$next\"$" Cargo.toml || { echo "hata: Cargo.toml güncellenemedi" >&2; exit 1; }
+grep -q "^version = \"$next\"$" Cargo.toml || { echo "error: Cargo.toml could not be updated" >&2; exit 1; }
 
-# 2) `Cargo.lock` senkronu: `--locked` derlemeler sürüm ayrışırsa başarısız olur.
+# 2) Sync `Cargo.lock`: `--locked` builds fail if the versions differ.
 if command -v cargo >/dev/null 2>&1; then
     cargo update --package botgek --precise "$next" >/dev/null
 else
-    echo "uyarı: cargo bulunamadı — Cargo.lock elle güncellenmeli (--locked derlemeler kırılır)" >&2
+    echo "warning: cargo not found; update Cargo.lock by hand (--locked builds will fail)" >&2
 fi
 
-# 3) Testler (varsayılan): kırık kod etiketlenmesin.
+# 3) Tests (default): never tag broken code.
 if [ "$run_tests" = 1 ]; then
     if command -v cargo >/dev/null 2>&1; then
-        echo "testler çalışıyor (cargo test)..."
+        echo "running tests (cargo test)..."
         cargo test --quiet
     else
-        echo "uyarı: cargo bulunamadı — testler atlandı" >&2
+        echo "warning: cargo not found; tests skipped" >&2
     fi
 fi
 
-# 4) Commit + annotated etiket.
+# 4) Commit + annotated tag.
 git add Cargo.toml
 [ -f Cargo.lock ] && git add Cargo.lock
-git commit -q -m "chore(release): v$next" -m "Sürüm kaynağı: Cargo.toml + v$next etiketi; build.rs tam künyeyi etiketten türetir."
-# Commit oluştu: sürüm değişikliği artık geçmişte, geri alınacak bir şey yok.
+git commit -q -m "chore(release): v$next" -m "Version source: Cargo.toml + tag v$next; build.rs derives the full details from the tag."
+# The commit exists: nothing to restore anymore.
 trap - EXIT
 git tag -a "v$next" -m "Botgek v$next"
 
-# 5) Push (isteğe bağlı): etiket push'u CI yayın zincirini tetikler.
+# 5) Push (optional): the tag push triggers the CI release chain.
 if [ "$push" = 1 ]; then
     branch="$(git rev-parse --abbrev-ref HEAD)"
     git push origin "HEAD:refs/heads/$branch"
     git push origin "v$next"
-    # `GITHUB_TOKEN` ile yapılan push workflow başlatmaz; `release.yml` bu durumda zinciri `gh workflow run` ile başlatır.
-    echo "push edildi: $branch + v$next"
+    # A push with `GITHUB_TOKEN` starts no workflow; `release.yml` then starts the chain with `gh workflow run`.
+    echo "pushed: $branch + v$next"
 else
-    echo "yerel hazır. Yayınlamak için: git push origin HEAD && git push origin v$next"
+    echo "ready locally. To publish: git push origin HEAD && git push origin v$next"
 fi
 
-echo "doğrulama: cargo run -- --version"
+echo "verify: cargo run -- --version"

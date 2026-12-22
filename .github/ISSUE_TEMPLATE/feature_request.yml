@@ -1,53 +1,53 @@
-name: Özellik önerisi
-description: Yeni bir özellik veya iyileştirme önerin
+name: Feature request
+description: Suggest a new feature or improvement
 title: "[feature]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Önerinizi kullanım senaryosuyla birlikte anlatın. Büyük değişiklikler için önce kapsamı
-        konuşmak, uygulamadan önce zaman kazandırır.
+        Describe your suggestion together with its use case. For large changes, discussing the scope first
+        saves time.
   - type: checkboxes
     id: checks
     attributes:
-      label: Ön kontroller
+      label: Before you submit
       options:
-        - label: Mevcut issue'larda benzer bir öneri aradım.
+        - label: I searched the existing issues for a similar suggestion.
           required: true
   - type: textarea
     id: problem
     attributes:
-      label: Hangi sorunu çözüyor?
-      description: Mevcut davranışın neden yetersiz olduğunu anlatın.
+      label: Which problem does it solve?
+      description: Explain why the current behavior is not enough.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Önerilen çözüm
-      description: Davranış, komut, ayar veya arayüz önerinizi açıklayın.
+      label: Proposed solution
+      description: Describe the behavior, command, setting or interface you suggest.
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
-      label: Düşünülen alternatifler
+      label: Alternatives considered
   - type: dropdown
     id: area
     attributes:
-      label: İlgili alan
+      label: Area
       options:
-        - Dönüştürücü / platform
-        - Kart görünümü
-        - Yönetim paneli
-        - AI sohbeti
-        - Komutlar
-        - Docker / dağıtım
-        - Dokümantasyon
-        - Diğer
+        - Converter / platform
+        - Card appearance
+        - Admin panel
+        - AI chat
+        - Commands
+        - Docker / deployment
+        - Documentation
+        - Other
   - type: textarea
     id: extra
     attributes:
-      label: Ek bağlam
-      description: Ekran görüntüsü, örnek bağlantı veya benzer projelerdeki çözümler.
+      label: Additional context
+      description: Screenshots, sample links or solutions in similar projects.

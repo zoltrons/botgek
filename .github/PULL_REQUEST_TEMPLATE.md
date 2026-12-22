@@ -1,35 +1,35 @@
-## Özet
+## Summary
 
-<!-- Değişikliği ve neden gerekli olduğunu kısaca açıklayın. -->
+<!-- Briefly explain the change and why it is needed. -->
 
-## İlgili issue
+## Related issue
 
-<!-- Örn. Closes #123 -->
+<!-- E.g. Closes #123 -->
 
-## Değişiklik türü
+## Type of change
 
-- [ ] Hata düzeltmesi
-- [ ] Yeni özellik
-- [ ] Davranış/performans iyileştirmesi
-- [ ] Dokümantasyon
-- [ ] Yapılandırma / CI
-- [ ] Kırıcı değişiklik (açıklayın)
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Behavior/performance improvement
+- [ ] Documentation
+- [ ] Configuration / CI
+- [ ] Breaking change (explain)
 
-## Nasıl test edildi?
+## How was it tested?
 
-<!-- Çalıştırılan komutlar, testler ve elle doğrulama adımları. -->
+<!-- Commands, tests and manual checks. -->
 
-## Kontrol listesi
+## Checklist
 
-- [ ] `cargo fmt --all --check` geçiyor.
-- [ ] `cargo clippy --all-targets --locked -- -D warnings` geçiyor.
-- [ ] `cargo test --locked` geçiyor.
-- [ ] Panel değiştiyse `node --check src/web/ui/app.js` ve `node --test tests/web-ui.test.cjs` geçiyor.
-- [ ] Yeni davranış için test eklendi veya test eklenmeme gerekçesi açıklandı.
-- [ ] Kullanıcıya görünen değişiklikler README/docs içinde güncellendi.
-- [ ] Token, çerez, webhook URL'si veya kişisel veri eklenmedi.
-- [ ] Performans iddiaları ölçümle desteklendi (varsa).
+- [ ] `cargo fmt --all --check` passes.
+- [ ] `cargo clippy --all-targets --locked -- -D warnings` passes.
+- [ ] `cargo test --locked` passes.
+- [ ] If the panel changed, `node --check src/web/ui/app.js` and `node --test tests/web-ui.test.cjs` pass.
+- [ ] New behavior has a test, or the reason for not adding one is explained.
+- [ ] User-visible changes are reflected in README/docs.
+- [ ] No tokens, cookies, webhook URLs or personal data were added.
+- [ ] Performance claims, if any, are backed by measurements.
 
-## Ekran görüntüleri / notlar
+## Screenshots / notes
 
-<!-- Arayüz değişikliği varsa önce/sonra görselleri ekleyin. -->
+<!-- For interface changes add before/after images. -->

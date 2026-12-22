@@ -1,39 +1,36 @@
-# ── Rust derleme ve ölçüm çıktıları ───────────────────────────────────────────
+# Rust build and coverage output
 target/
 **/*.rs.bk
-# Kapsam/linker çıktıları (CI'da üretilir, yerele düşebilir)
+# Coverage/linker output (produced in CI, may appear locally)
 *.profraw
 *.profdata
 lcov.info
 
-# ── HASSAS DOSYALAR - Kesinlikle depoya eklenmez! ─────────────────────────────
-# `.env*` tamamı (ör. `.env.production`) yok sayılır; yalnızca örnek dosya izlenir.
+# SECRETS: never commit these. All `.env*` files are ignored; only the example is tracked.
 .env
 .env.*
 !.env.example
 *.env.local
 *.env.*.local
 
-# ── Yerel test/çalışma ortamı (token, ayar, yerel SQLite) ─────────────────────
+# Local test environment (token, settings, local SQLite)
 /local-test/
-# CI'nın koşu içinde ürettiği paketleme dizinleri (yerelde çalıştırılırsa kirlilik olmasın)
+# Packaging directories produced by CI runs
 /dist/
 /bin/
 
-# ── Loglar ve geçici dosyalar ─────────────────────────────────────────────────
+# Logs and temporary files
 *.log
 *.tmp
 settings.json.bak-*
 .botgek-settings-*.tmp
 
-# ── Kalıcı kayıt veritabanı (SQLite) - her kurulumda kendi verisi oluşur ──────
+# Record database (SQLite); every installation has its own
 botgek.db
-botgek.db-wal
-botgek.db-shm
 *.db-shm
 *.db-wal
 
-# ── Editör ve işletim sistemi ─────────────────────────────────────────────────
+# Editor and operating system
 .DS_Store
 ._*
 Thumbs.db

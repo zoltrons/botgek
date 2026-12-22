@@ -1,27 +1,26 @@
-# Build çıktıları ve yerel dizinler
+# Build output and local directories
 target/
 dist/
 
-# Git ve GitHub
+# Git and GitHub
 .git/
 .gitignore
 .github/
 
-# Dokümantasyon ve loglar
-README.md
+# Docs and logs
 *.md
 *.log
-# Yalnızca `cargo test` için gerekenler imaja girmez
+# Needed only for `cargo test`
 tests/
 local-test/
 
-# Ortam değişkenleri ve yapılandırma
+# Environment and configuration
 .env
 .env.*
 !.env.example
 docker-compose.yml
 
-# Yerel kayıt veritabanı ve veri dizini
+# Local record database and data directory
 botgek.db
 botgek.db-wal
 botgek.db-shm

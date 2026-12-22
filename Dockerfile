@@ -1,20 +1,18 @@
 # syntax=docker/dockerfile:1.7
-# =========================================================
-# Aşama 1: Modern & Hızlı Derleme (Builder)
-# =========================================================
+# Stage 1: build
 FROM rust:1.99.1-bookworm AS builder
 
 WORKDIR /usr/src/botgek
 
-# LLD bağlayıcısını kurarak devasa Rust bağlama (linking) süresini 5-10 kat hızlandır
-# apt cache mount'u kullanılmaz: imajdaki `docker-clean` ayarı ve `rm -rf lists` onu her seferinde boşaltıyordu; katman önbelleği yeterli.
+# The LLD linker shortens Rust link times. No apt cache mount: the image's `docker-clean` setting and
+# `rm -rf lists` emptied it every time; the layer cache is enough.
 RUN apt-get update && apt-get install -y --no-install-recommends clang lld perl make && rm -rf /var/lib/apt/lists/*
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld"
 
-# 1. Adım: Bağımlılıkları önbelleğe al
+# Step 1: cache the dependencies
 COPY Cargo.toml Cargo.lock ./
-# `build.rs` + `build-support/` derleme zamanı sürüm bilgisini üretir (git bağlamda yoktur):
-# ikisi de kopyalanmazsa build script çalışmaz ve sürüm `+local` kalır.
+# `build.rs` + `build-support/` produce the build-time version (there is no git in the context); without
+# both the build script does not run and the version stays `+local`.
 COPY build.rs build.rs
 COPY build-support ./build-support
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs
@@ -23,13 +21,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/src/botgek/target,sharing=locked \
     cargo build --locked --release
 
-# 2. Adım: Gerçek kaynak kodları kopyala ve nihai binary'yi derle (önceki target cache'i yeniden kullanılır)
+# Step 2: copy the real source and build the binary (reuses the target cache)
 COPY src ./src
 COPY build.rs build.rs
 COPY build-support ./build-support
 
-# Sürüm künyesi ikiliye gömülür (Docker bağlamında `.git` yoktur). Kaynak derlemesinde
-# etiketi elle verin, aksi hâlde `Cargo.toml` sürümü + `+local` raporlanır:
+# The version details are embedded in the binary (no `.git` in the Docker context). Pass the tag by hand
+# in a source build, otherwise the `Cargo.toml` version + `+local` is reported:
 #   docker build --build-arg BOTGEK_VERSION=v0.2.0 --build-arg BOTGEK_SHA=$(git rev-parse --short HEAD) .
 ARG BOTGEK_VERSION=""
 ARG BOTGEK_SHA=""
@@ -43,13 +41,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --locked --release && \
     cp target/release/botgek /usr/local/bin/botgek
 
-# =========================================================
-# Aşama 2: Minimal ve Güvenli Çalışma Zamanı (Runtime)
-# =========================================================
+# Stage 2: minimal runtime
 FROM debian:bookworm-slim
 
-# HTTPS istekleri için CA sertifikaları ve zaman dilimi paketi
-# ffmpeg yolu yoktur: Reddit birleştirme Rust, kart GIF'leri uzak CDN, /gif-yap OpenH264 + libwebp (ikiliye gömülü).
+# CA certificates for HTTPS and timezone data. No ffmpeg: Reddit merging is Rust, card GIFs come from a
+# remote CDN, /gif-yap uses OpenH264 + libwebp (embedded in the binary).
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates tzdata && \
     rm -rf /var/lib/apt/lists/*
@@ -61,17 +57,17 @@ RUN groupadd -g 1000 botgek && \
 USER botgek
 WORKDIR /app
 
-# Ayarlar, data dizini volume ile bağlanmasa bile veritabanıyla aynı kalıcı hedefi
-# kullanır. Compose ayrıca bu değeri açıkça tekrar tanımlar.
+# The settings use the same persistent target as the database even if no volume is mounted on the data
+# directory. Compose sets this value explicitly too.
 ENV BOTGEK_SETTINGS_PATH=/app/data/settings.json
 
-# Derlenen ikili dosyayı kopyala
+# Copy the binary
 COPY --chmod=755 --from=builder --chown=botgek:botgek /usr/local/bin/botgek /app/botgek
 
-# WebUI açıksa `/api/ready` (Discord + SQLite) yoklanır; kapalıysa yoklama hep sağlıklı döner.
-# `restart: unless-stopped` sağlıksız container'ı yeniden başlatmaz; durum `docker ps`'te görünür.
+# Polls `/api/ready` (Discord + SQLite) if the WebUI is on; otherwise always healthy.
+# `restart: unless-stopped` does not restart an unhealthy container; `docker ps` shows the state.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=90s --retries=3 \
     CMD ["/app/botgek", "--healthcheck"]
 
-# Botu çalıştır
+# Run the bot
 CMD ["/app/botgek"]

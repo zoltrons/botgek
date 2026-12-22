@@ -1,16 +1,16 @@
-name: Release (sürüm bump + etiket)
+name: Release (version bump + tag)
 
-# Elle tetiklenir: sürümü bump'lar, `Cargo.toml` + `Cargo.lock`'u günceller, testleri çalıştırır,
-# `chore(release): vX.Y.Z` commit'i + **annotated tag** atar ve push'lar.
-# Ardından `build-release.yml` zincirini etiket ref'inde `workflow_dispatch` ile başlatır: testler → `.tar.gz` → GitHub Release → arm64 Docker imajı (`ghcr.io/<repo>:X.Y.Z`, ön sürüm değilse `:latest`).
-# Yalnızca `main` dalından çalışır.
+# Started by hand, only from `main`: bumps the version, updates `Cargo.toml` + `Cargo.lock`, runs the tests,
+# creates the `chore(release): vX.Y.Z` commit + **annotated tag** and pushes. Then starts `build-release.yml`
+# on the tag ref with `workflow_dispatch`: tests → `.tar.gz` → GitHub Release → arm64 Docker image
+# (`ghcr.io/<repo>:X.Y.Z`, and `:latest` unless it is a prerelease).
 #
-# Sürüm mantığı **tek kaynak**tır: `release.sh` (yerelde de aynı script kullanılır).
+# The version logic is only in `release.sh`, which is also used locally.
 on:
   workflow_dispatch:
     inputs:
       bump:
-        description: 'Sürüm artışı (patch 0.1.0→0.1.1 · minor 0.1.0→0.2.0 · major 0.1.0→1.0.0)'
+        description: 'Version bump (patch 0.1.0→0.1.1 · minor 0.1.0→0.2.0 · major 0.1.0→1.0.0)'
         required: true
         default: patch
         type: choice
@@ -19,17 +19,17 @@ on:
           - minor
           - major
       version:
-        description: 'Açık sürüm (ör. 1.0.0) — doldurulursa `bump` yok sayılır'
+        description: 'Explicit version (e.g. 1.0.0); if set, `bump` is ignored'
         required: false
         type: string
       skip_tests:
-        description: 'Testleri atla (önerilmez)'
+        description: 'Skip the tests (not recommended)'
         required: false
         default: false
         type: boolean
 
-# En az yetki: commit + etiket push'u için `contents`, yayın zincirini başlatmak için `actions` yazma.
-# `GITHUB_TOKEN` ile yapılan push yeni workflow koşusu başlatmaz; `workflow_dispatch` bu kuralın istisnasıdır.
+# Least privilege: `contents` to push the commit + tag, `actions` to start the release chain. A push with
+# `GITHUB_TOKEN` starts no new workflow run; `workflow_dispatch` is the exception.
 permissions:
   contents: write
   actions: write
@@ -40,19 +40,19 @@ concurrency:
 
 jobs:
   release:
-    name: Sürüm bump + etiket + push
-    # Yayın commit'i yalnızca ana dala gider; başka daldan tetiklenirse iş atlanır.
+    name: Version bump + tag + push
+    # The release commit goes only to the main branch; the job is skipped on any other.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout (tam geçmiş + kimlik bilgileri)
+      - name: Checkout (full history + credentials)
         uses: actions/checkout@v4
         with:
-          # Sürüm etiketlerden türetilir; push için kimlik bilgileri korunur.
+          # The version comes from the tags; the credentials are kept for the push.
           fetch-depth: 0
 
-      - name: Git kimliği (bot)
+      - name: Git identity (bot)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -65,12 +65,13 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
         with:
-          # `release.sh` testleri debug profilinde koşar: `build-release.yml` test işinin cache'ini paylaşır, yalnızca okur.
+          # `release.sh` runs the tests in the debug profile: shares the cache of the `build-release.yml` test
+          # job, read-only.
           add-job-id-key: "false"
           shared-key: "test"
           save-if: "false"
 
-      - name: Sürümü bump'la, test et, etiketle ve push'la
+      - name: Bump, test, tag and push
         env:
           EXPLICIT_VERSION: ${{ inputs.version }}
           BUMP: ${{ inputs.bump }}
@@ -87,20 +88,20 @@ jobs:
             ./release.sh "$BUMP" --push $extra
           fi
 
-      - name: Yayın zincirini başlat (build-release.yml)
+      - name: Start the release chain (build-release.yml)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="$(git describe --tags --exact-match HEAD)"
-          # Etiket `GITHUB_TOKEN` ile push edildiği için `push: tags` tetiklenmez; zincir etiket ref'inde elle başlatılır.
+          # The tag was pushed with `GITHUB_TOKEN`, so `push: tags` does not fire: start the chain on the tag ref.
           gh workflow run build-release.yml --ref "$tag"
-          echo "build-release.yml başlatıldı: $tag"
+          echo "build-release.yml started: $tag"
 
-      - name: Özet
+      - name: Summary
         run: |
           set -eu
           tag="$(git describe --tags --exact-match HEAD)"
-          echo "### Yayın: $tag" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Release: $tag" >> "$GITHUB_STEP_SUMMARY"
           echo '' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Etiket push edildi; `build-release.yml` zinciri (.tar.gz → GitHub Release → Docker) `workflow_dispatch` ile başlatıldı.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Tag pushed; the `build-release.yml` chain (.tar.gz → GitHub Release → Docker) was started with `workflow_dispatch`.' >> "$GITHUB_STEP_SUMMARY"

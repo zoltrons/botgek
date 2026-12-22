@@ -1,11 +1,9 @@
 # syntax=docker/dockerfile:1.7
-# =========================================================
-# Hazır ikiliden arm64 imajı (Pre-built Binaries)
-# =========================================================
+# arm64 image from a prebuilt binary
 FROM debian:bookworm-slim
 
-# ffmpeg kullanılmaz; video birleştirme saf Rust ile yapılır.
-# apt cache mount'u kullanılmaz: `docker-clean` ayarı ve `rm -rf lists` onu boşaltıyordu, CI'da buildx cache'i de kapalı.
+# No ffmpeg; videos are merged in pure Rust. No apt cache mount: `docker-clean` and `rm -rf lists` emptied
+# it, and the buildx cache is off in CI.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates tzdata && \
     rm -rf /var/lib/apt/lists/*
@@ -17,8 +15,7 @@ RUN groupadd -g 1000 botgek && \
 USER botgek
 WORKDIR /app
 
-# Compose dışı çalıştırmalarda da ayarlar /app/data altında, veritabanıyla aynı
-# kalıcılık hedefinde tutulur.
+# Without Compose the settings also live under /app/data, next to the database.
 ENV BOTGEK_SETTINGS_PATH=/app/data/settings.json
 
 ARG TARGETARCH

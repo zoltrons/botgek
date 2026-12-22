@@ -5,68 +5,65 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        # Kaynak derlemesinde `.git` bağlamda yoktur: sürüm künyesini buradan verin.
-        # Boş bırakılırsa `Cargo.toml` sürümü + `+local` gömülür (bot çalışır, künye eksik olur).
+        # A source build has no `.git` in its context: pass the version details here.
+        # If empty, the `Cargo.toml` version + `+local` is embedded.
         #   BOTGEK_VERSION=$(git describe --tags --abbrev=0) BOTGEK_SHA=$(git rev-parse --short HEAD) docker compose build
         BOTGEK_VERSION: ${BOTGEK_VERSION:-}
         BOTGEK_SHA: ${BOTGEK_SHA:-}
-    # Varsayılan olarak GHCR'deki hazır imaj (linux/arm64) çekilir. Kaynaktan derlemek için
-    # `docker compose up -d --build` çalıştırın; derlenen imaj aynı etiketle yerel olarak kullanılır.
+    # Pulls the ready-made GHCR image (linux/arm64) by default. To build from source run
+    # `docker compose up -d --build`; the built image is used locally under the same tag.
     image: ghcr.io/zoltrons/botgek:latest
     container_name: botgek
     restart: unless-stopped
-    # Güvenlik: Container'ı root olmayan host standart kullanıcısı (1000:1000) ile çalıştırır:
+    # Runs the container as the host's standard non-root user (1000:1000)
     user: "1000:1000"
-    # Bot ayrıcalık gerektirmez: tüm yetenekler bırakılır, setuid ile yükselme kapatılır.
+    # The bot needs no privileges: drop all capabilities and block setuid escalation.
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # Uygulama yalnızca `/app/data` volume'una yazar (SQLite + WAL, settings.json, göç yedekleri); kök dosya sistemi salt okunur.
-    # `/tmp`, SQLite'ın büyük sorgularda kullanabileceği geçici dosyalar için bellekte tutulur.
+    # The application writes only to the `/app/data` volume (SQLite + WAL, settings.json); the root file
+    # system is read-only. `/tmp` is in memory, for temporary files of large SQLite queries.
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
-    # Varsayılan json-file sürücüsü sınırsız büyür; Raspberry Pi SD kartını doldurmasın.
+    # The default json-file driver grows without limit and could fill a Raspberry Pi's SD card.
     logging:
       driver: local
       options:
         max-size: "10m"
         max-file: "3"
     ports:
-      # WebUI port eşlemesi (.env içindeki WEB_PORT veya varsayılan 3000)
+      # WebUI port (WEB_PORT in .env, default 3000)
       - "127.0.0.1:${WEB_PORT:-3000}:${WEB_PORT:-3000}"
     env_file:
       - .env
     environment:
       - WEB_BIND=0.0.0.0
-      # MCP endpoint tokenı: WebUI ile aynı portta `/mcp` yolunu açar. `.env`'den gelir;
-      # boşsa endpoint kapalı kalır (WebUI ve bot etkilenmez). ADMIN_TOKEN'dan farklı olmalı.
+      # MCP token: opens `/mcp` on the WebUI's port. Comes from `.env`; if empty the endpoint stays
+      # closed. Must differ from ADMIN_TOKEN.
       - MCP_TOKEN=${MCP_TOKEN:-}
-      # Kalıcı kayıt veritabanı (kart kayıtları: Apps → Sil izni + AI koruması)
+      # Record database (card records: Apps → Sil permission + AI guard)
       - BOTGEK_DB_PATH=/app/data/botgek.db
       - BOTGEK_SETTINGS_PATH=/app/data/settings.json
       - BOTGEK_SETTINGS_SEED=/app/settings.legacy.json
-      # Instagram oturum çerezi: reel/video mp4'ünün KART İÇİNDE oynaması için gereklidir.
-      # Değer proje kökündeki .env'den (veya kabuk ortamından) interpolasyonla gelir; ayrıca
-      # yukarıdaki `env_file: .env` zaten aktarır. Boş bırakılırsa davranış değişmez
-      # (kart, reelin kapak karesini + "Reel" etiketini gösterir).
+      # Instagram session cookie: needed for reels to play on the card. Interpolated from .env or the
+      # shell environment. If empty the card shows the cover frame + a "Reel" label.
       - INSTAGRAM_SESSIONID=${INSTAGRAM_SESSIONID:-}
     volumes:
-      # WebUI üzerinden yapılan ayarların (modüller, roller) kalıcı olması için:
-      # İlk açılışta içe aktarılır; sonraki kayıtlar atomik olarak volume'a yazılır.
+      # Imported on first start; later saves from the WebUI go to the volume.
       - ./settings.json:/app/settings.legacy.json:ro
-      # Kalıcı kayıt veritabanı (container silinse/yeniden oluşturulsa da kayıtlar kalır):
+      # Records and settings survive when the container is deleted/recreated
       - botgek-data:/app/data
-    # Raspberry Pi için kaynak sınırları (isteğe bağlı güvenlik önlemi)
+    # Resource limits for the Raspberry Pi
     deploy:
       resources:
         limits:
           memory: 256M
 
 volumes:
-  # Compose proje adı değişse bile aynı volume yeniden kullanılsın. Farklı bir
-  # kurulumdaki mevcut volume için BOTGEK_DATA_VOLUME ile gerçek adını verin.
+  # Reuse the same volume even if the Compose project name changes. For an existing volume of another
+  # installation set its actual name in BOTGEK_DATA_VOLUME.
   botgek-data:
     name: ${BOTGEK_DATA_VOLUME:-botgek_botgek-data}
 
