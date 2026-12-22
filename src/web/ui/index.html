@@ -201,6 +201,13 @@
             <label class="switch"><input type="checkbox" id="mod-twitch" data-module-key="twitch" role="switch" aria-label="Twitch modülü"><span class="switch-track" aria-hidden="true"></span></label>
         </div>
         <div class="mod-row">
+            <span class="mod-key mono" aria-hidden="true">KC</span>
+            <div class="mod-body"><span class="mod-name">Kick</span><span class="mod-host mono">native clip</span></div>
+            <span class="mod-state mono" id="status-kick">Aktif</span>
+            <button class="btn btn-quiet btn-xs mod-jump" type="button" data-jump-module="kick" aria-label="Kick rol filtresine git">filtreye git</button>
+            <label class="switch"><input type="checkbox" id="mod-kick" data-module-key="kick" role="switch" aria-label="Kick modülü"><span class="switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="mod-row">
             <span class="mod-key mono" aria-hidden="true">XB</span>
             <div class="mod-body"><span class="mod-name">Xbox</span><span class="mod-host mono">native clip</span></div>
             <span class="mod-state mono" id="status-xbox">Aktif</span>
@@ -344,6 +351,7 @@
                 <span class="studio-badge mono" id="badge-spotify">filtre yok</span>
             </button>
             <button class="studio-item" type="button" role="tab" id="modtab-twitch" aria-selected="false" aria-controls="studio-panel" data-studio-module="twitch" tabindex="-1"><span class="studio-name">Twitch</span><span class="studio-badge mono" id="badge-twitch">filtre yok</span></button>
+            <button class="studio-item" type="button" role="tab" id="modtab-kick" aria-selected="false" aria-controls="studio-panel" data-studio-module="kick" tabindex="-1"><span class="studio-name">Kick</span><span class="studio-badge mono" id="badge-kick">filtre yok</span></button>
             <button class="studio-item" type="button" role="tab" id="modtab-xbox" aria-selected="false" aria-controls="studio-panel" data-studio-module="xbox" tabindex="-1"><span class="studio-name">Xbox</span><span class="studio-badge mono" id="badge-xbox">filtre yok</span></button>
             <button class="studio-item" type="button" role="tab" id="modtab-pixiv" aria-selected="false" aria-controls="studio-panel" data-studio-module="pixiv" tabindex="-1"><span class="studio-name">Pixiv</span><span class="studio-badge mono" id="badge-pixiv">filtre yok</span></button>
             <button class="studio-item" type="button" role="tab" id="modtab-tumblr" aria-selected="false" aria-controls="studio-panel" data-studio-module="tumblr" tabindex="-1"><span class="studio-name">Tumblr</span><span class="studio-badge mono" id="badge-tumblr">filtre yok</span></button>
@@ -466,6 +474,7 @@
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Bluesky</span><span class="engine-note mono" id="engine-note-bluesky">—</span></div><p class="engine-fixed mono">native embed · gönderi, alıntı, video</p></div>
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Spotify</span><span class="engine-note mono" id="engine-note-spotify">—</span></div><p class="engine-fixed mono">native embed · parça/albüm kartı + önizleme</p></div>
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Twitch</span><span class="engine-note mono" id="engine-note-twitch">—</span></div><p class="engine-fixed mono">native embed · klip kartı + video</p></div>
+        <div class="engine-row"><div class="engine-meta"><span class="engine-name">Kick</span><span class="engine-note mono" id="engine-note-kick">—</span></div><p class="engine-fixed mono">native embed · klip kartı + video</p></div>
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Xbox</span><span class="engine-note mono" id="engine-note-xbox">—</span></div><p class="engine-fixed mono">native embed · klip + doğrudan video</p></div>
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Pixiv</span><span class="engine-note mono" id="engine-note-pixiv">—</span></div><p class="engine-fixed mono">native embed · eser kartı + tüm sayfalar</p></div>
         <div class="engine-row"><div class="engine-meta"><span class="engine-name">Tumblr</span><span class="engine-note mono" id="engine-note-tumblr">—</span></div><p class="engine-fixed mono">native embed · post preview</p></div>

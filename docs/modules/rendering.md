@@ -30,7 +30,7 @@ Gönderide medya yoksa alıntının medyası kullanılır. Medyasız gönderide 
 Varsayılan olarak hiçbir medya indirilmez. Görseller ve GIF'ler CDN bağlantısıyla kartta gösterilir
 (`direct_media`). İndirme yalnızca şunlar için zorunludur (`video_requires_download`): Reddit ve Spotify
 (TikTok videosu fxTikTok adresiyle uzaktan oynar). Görseller hiçbir platformda indirilip yeniden yüklenmez. Facebook'un imzalı MP4'ü de dosya olarak eklenir.
-Twitch klibi önce uzak adresle gönderilir, dosya sonradan eklenir (`keeps_video`).
+Twitch ve Kick klibi önce uzak adresle gönderilir, dosya sonradan eklenir (`keeps_video`).
 
 `resolve_media` indirmeleri bütçeyle paralel yürütür. Kartlar bellekte toplam 100 MiB'lik bütçeyi paylaşır
 (`MEDIA_BUDGET_MIB`); yer yoksa kart beklemeden uzak bağlantıya düşer. Bütçe dolarsa video kartta uzak bağlantıyla oynar
@@ -85,7 +85,7 @@ kesilmez; daha uzunsa özgün mesaj silinmez (`note_fits`).
 Sınırlar: `TEXT_DISPLAY_LIMIT` 4000, `CUMULATIVE_TEXT_LIMIT` 4000 (toplam), `MEDIA_GALLERY_LIMIT` 10.
 Discord kapsayıcı başına çocuk sınırını Nisan 2025'te kaldırdı; mesaj başına toplam 40 bileşen geçerlidir,
 kart üst düzeyde en çok `MAX_CONTAINER_CHILDREN` (30) çocuk taşır. Metin sığmazsa `truncate_chars` ile `…` eklenerek kısaltılır.
-`custom_card` (Spotify, Twitch, Letterboxd) varsa genel düzen yerine bu bileşenler kullanılır.
+`custom_card` (Spotify, Twitch, Kick, Letterboxd) varsa genel düzen yerine bu bileşenler kullanılır.
 `CustomCard.files` (Steam fiyat grafiği) bellekte üretilmiş eklerdir; `resolve_media` bunları mesaja ekler, bileşenler `attachment://{ad}` ile başvurur.
 
 Özel emojiler `EmojiSettings`'ten gelir (bkz. [settings.md](settings.md)).

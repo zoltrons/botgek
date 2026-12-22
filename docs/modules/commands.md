@@ -64,7 +64,7 @@ Bileşen/modal etiketleri `custom_id`nin ilk parçasıdır (oyun durumu loga sı
 - Karta sağ tık → **Apps → Yenile**. Kartı paylaşan kişi (Sil yetkisiyle aynı kayıt) kendi kartını,
   `OWNER_ID` ile eşleşen bot sahibi her kartı yenileyebilir. Komut menüde herkese görünür.
 - `builtin::regenerate` gönderi bağlantısını kayıttaki `source_url`'den alır (özel kartlar — Spotify,
-  Twitch, Letterboxd, Miniflux — `[Link](...)` satırı taşımaz; bağlantısı kaydedilmemiş eski kartlarda alt
+  Twitch, Kick, Letterboxd, Miniflux — `[Link](...)` satırı taşımaz; bağlantısı kaydedilmemiş eski kartlarda alt
   bilgideki `[Link](...)` okunur). Kart üstündeki kullanıcı notu ve spoiler durumu kartın ham JSON'undan okunur;
   komut gönderi önbelleğini atlayıp veriyi yeniden çeker ve kartı **aynı mesajda**
   `PATCH` ile düzenler. Mesaj kimliği değişmediği için gönderen ve silme yetkisi kaydı aynen kalır.

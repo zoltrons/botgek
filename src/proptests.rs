@@ -58,6 +58,10 @@ fn arb_supported_url() -> impl Strategy<Value = (Platform, String)> {
         )),
         "[A-Za-z0-9_-]{8,20}"
             .prop_map(|slug| (Platform::Twitch, format!("https://clips.twitch.tv/{slug}"))),
+        "[A-Z0-9]{26}".prop_map(|id| (
+            Platform::Kick,
+            format!("https://kick.com/kanal/clips/clip_{id}")
+        )),
         "[A-Za-z0-9]{10,16}".prop_map(|id| (
             Platform::Xbox,
             format!("https://www.xbox.com/play/media/{id}")

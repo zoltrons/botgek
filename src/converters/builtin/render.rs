@@ -93,11 +93,11 @@ fn video_requires_download(platform_key: &str) -> bool {
     matches!(platform_key, "reddit" | "spotify" | "facebook")
 }
 
-/// Kart uzak video adresiyle hemen gönderilir, ama adres kalıcı değildir (Twitch:
-/// ~20 saat): video arka planda indirilip karta dosya olarak eklenir.
+/// Kart uzak video adresiyle hemen gönderilir, ama adres kalıcı değildir (Twitch: ~20 saat; Kick:
+/// üçüncü taraf servis): video arka planda indirilip karta dosya olarak eklenir.
 pub fn keeps_video(platform: crate::converters::parser::Platform) -> bool {
     use crate::converters::parser::Platform;
-    matches!(platform, Platform::Twitch)
+    matches!(platform, Platform::Twitch | Platform::Kick)
 }
 
 /// Arka planda eklenen videonun üst sınırı: yükseltilmiş sunucuda da ortak bellek bütçesini
@@ -555,7 +555,14 @@ mod tests {
             "Spotify: MP3 önizleme kapakla MP4'e çevrilir"
         );
         assert!(RenderOptions::from_engine(&engine, "facebook").video_requires_download);
-        for platform in ["twitter", "instagram", "bluesky", "tiktok", "twitch"] {
+        for platform in [
+            "twitter",
+            "instagram",
+            "bluesky",
+            "tiktok",
+            "twitch",
+            "kick",
+        ] {
             assert!(
                 !RenderOptions::from_engine(&engine, platform).video_requires_download,
                 "{platform}: indirme yok"

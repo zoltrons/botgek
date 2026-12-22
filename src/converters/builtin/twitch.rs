@@ -211,7 +211,7 @@ fn duration_label(seconds: u64) -> String {
     }
 }
 
-fn https(url: Option<&String>) -> Option<&str> {
+pub(super) fn https(url: Option<&String>) -> Option<&str> {
     url.map(String::as_str)
         .filter(|url| url.starts_with("https://"))
 }
@@ -248,45 +248,57 @@ fn clip_post(clip: &Clip) -> Result<BuiltinPost, String> {
             duration: clip.duration_seconds,
         });
     }
-    post.custom_card = Some(build_card(clip, &post));
+    let clipper = clip.curator.as_ref().map(|user| user.display_name.as_str());
+    let vod = vod_url(clip);
+    post.custom_card = Some(clip_card(
+        &post,
+        clip.duration_seconds,
+        clipper,
+        vod.as_deref(),
+        TWITCH_PURPLE,
+    ));
     Ok(post)
 }
 
-/// Kart: başlık + yayıncı/oyun, ayrıntı satırı ve bağlantı butonları. Video (eklenebildiyse
-/// dosya, değilse imzalı adres) gönderimde başlığın hemen altına konur (bkz. `v2`).
-fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
-    let url = clip_url(clip);
-    let mut header = format!("### [{}]({url})", escape_markdown(clip.title.trim()));
+/// Klip kartı (Twitch ve Kick): başlık + yayıncı/oyun, ayrıntı satırı ve bağlantı butonları. Video
+/// gönderimde başlığın hemen altına konur (bkz. `v2`).
+pub(super) fn clip_card(
+    post: &BuiltinPost,
+    duration: Option<u64>,
+    clipper: Option<&str>,
+    vod: Option<&str>,
+    accent: u32,
+) -> CustomCard {
+    let url = post.url.as_str();
+    let title = post.title.as_deref().unwrap_or_default();
+    let mut header = format!("### [{}]({url})", escape_markdown(title));
     let mut byline = Vec::new();
-    match (&clip.broadcaster, &post.author.profile_url) {
-        (Some(b), Some(channel)) => {
-            byline.push(format!("[{}]({channel})", escape_markdown(&b.display_name)));
-        }
-        (Some(b), None) => byline.push(escape_markdown(&b.display_name)),
-        _ => {}
+    if !post.author.handle.is_empty() {
+        let name = escape_markdown(&post.author.name);
+        byline.push(match &post.author.profile_url {
+            Some(channel) => format!("[{name}]({channel})"),
+            None => name,
+        });
     }
-    if let Some(game) = &clip.game {
-        byline.push(escape_markdown(&game.display_name));
+    if let Some(game) = &post.extra_label {
+        byline.push(escape_markdown(game));
     }
     if !byline.is_empty() {
         header.push_str(&format!("\n-# {}", byline.join(" · ")));
     }
 
     let mut details = Vec::new();
-    if let Some(views) = clip.view_count {
+    if let Some(views) = post.stats.views {
         details.push(format!("{} izlenme", format_count(views)));
     }
-    if let Some(seconds) = clip.duration_seconds.filter(|s| *s > 0) {
+    if let Some(seconds) = duration.filter(|s| *s > 0) {
         details.push(duration_label(seconds));
     }
     if let Some(ts) = post.created_at {
         details.push(format!("<t:{ts}:D>"));
     }
-    if let Some(curator) = &clip.curator {
-        details.push(format!(
-            "Klipleyen: {}",
-            escape_markdown(&curator.display_name)
-        ));
+    if let Some(clipper) = clipper {
+        details.push(format!("Klipleyen: {}", escape_markdown(clipper)));
     }
 
     let mut children = vec![text(header)];
@@ -296,15 +308,15 @@ fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
     // Section aksesuarsız olamaz: avatar yoksa klip bağlantısı aksesuar olur.
     let accessory = match post.author.avatar.as_deref() {
         Some(avatar) => small_thumbnail(avatar, "Yayıncı avatarı"),
-        None => link_button("Twitch", &url, None),
+        None => link_button(post.platform.display_name(), url, None),
     };
 
-    let mut buttons = vec![link_button("Klibi aç", &url, None)];
+    let mut buttons = vec![link_button("Klibi aç", url, None)];
     if let Some(channel) = &post.author.profile_url {
         buttons.push(link_button("Kanal", channel, None));
     }
-    if let Some(vod) = vod_url(clip) {
-        buttons.push(link_button("Yayında izle", &vod, None));
+    if let Some(vod) = vod {
+        buttons.push(link_button("Yayında izle", vod, None));
     }
 
     CustomCard {
@@ -316,7 +328,7 @@ fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
             separator(true, 1),
             row(buttons),
         ],
-        accent_color: Some(TWITCH_PURPLE),
+        accent_color: Some(accent),
         video_components: None,
     }
 }

@@ -344,15 +344,15 @@ fn components_payload(card: &V2Card<'_>) -> Value {
 /// Platforma özel kartın bileşenleri. Gönderimde ek olarak üretilen video (Spotify: kapak +
 /// 30 sn önizleme) ilk bileşenin hemen altında galeri olarak oynar; kart bu durum için ayrı bir
 /// düzen verdiyse (`video_components`) o kullanılır. Spotify'da yalnızca **ek** kullanılır
-/// (uzak bağlantı MP3'tür, galeride oynamaz); Twitch klibi dosya eklenene dek imzalı
-/// MP4 adresiyle oynar. Spoiler, ardından ağaç genelinde uygulanır.
+/// (uzak bağlantı MP3'tür, galeride oynamaz); Twitch ve Kick klibi dosya eklenene dek
+/// uzak MP4 adresiyle oynar. Spoiler, ardından ağaç genelinde uygulanır.
 fn custom_children(
     custom: &super::CustomCard,
     resolved: &ResolvedMedia,
     platform: Platform,
 ) -> Vec<Value> {
     let remote = match platform {
-        Platform::Twitch => resolved.video_link.as_ref(),
+        Platform::Twitch | Platform::Kick => resolved.video_link.as_ref(),
         _ => None,
     };
     let Some(reference) = resolved.attached_video.as_ref().or(remote) else {

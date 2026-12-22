@@ -114,6 +114,7 @@ X verisi **her zaman FxTwitter'dan** çekilir; kart gönderimi veya webhook takl
 - Tumblr önce fxtumblr uyumlu renderer'ı (`FXTUMBLR_DOMAIN`, varsayılan `tpmblr.com`) dener; böylece
   NPF/reblog zinciri ve çoklu medya tek güvenli render görselinde korunur. Renderer erişilemezse public
   OG fallback kullanılır.
+- Kick kliplerinin bilgisi `kick.com/api/v2/clips` ucundan, videosu üçüncü taraf `clkick.com` MP4 adresinden gelir.
 - Twitch klipleri Twitch web oynatıcısının GraphQL uç noktasından (`gql.twitch.tv`, sitenin public
   istemci kimliği) tek sorguyla okunur: başlık, yayıncı, oyun, izlenme, süre, klipleyen, VOD anı ve
   ~24 saat geçerli imzalı 720p MP4. Video imzanın süresi dolmasın diye mesaja dosya olarak eklenir;

@@ -29,7 +29,7 @@ Discord'a gönderir. Platformdan bağımsız ortak mantık burada durur.
 `BuiltinPost` platformdan bağımsızdır: `platform`, `url`, `author` (`Author`), `title`, `text`,
 `created_at` (Unix sn), `stats` (`Stats`: replies, reposts, likes, quotes, views), `media` (`Media` listesi),
 `quote` (tek seviye), `community_note`, `source_spoiler`, `sensitive`, `extra_label`, `language`,
-`translation`, `custom_card` (hazır V2 bileşenleri, Spotify, Twitch, Letterboxd), `link_preview`.
+`translation`, `custom_card` (hazır V2 bileşenleri, Spotify, Twitch, Kick, Letterboxd), `link_preview`.
 
 `Media` türü `Image`, `Video` ya da `Gif` olabilir. Reddit skoru `likes` alanında taşınır.
 `source_spoiler` kaynağın açıkça işaretlediği spoiler'dır ve NSFW kanalda bile otomatik açılmaz.
@@ -71,7 +71,7 @@ Sıra, gerçek kodda ayrıntılı yorumlanmıştır. Özet:
    düzenlenmez (düzenleme ekleri yeniden yüklerdi); ama zenginleşen kart yeni ek getirirse (Steam fiyat
    grafiği, `CustomCard.files`) düzenleme onu yükler (`render::with_card_files`). Hata kartı bozmaz.
    Apps → Yenile (`regenerate`) zenginleştirmeyi beklenerek yapar, en çok 12 sn bekler (`REFRESH_ENRICH_BUDGET`).
-   Twitch'te aynı yol videoyu kalıcı dosyaya çevirir (`keep_video`): aynı anda tek video, en çok 2 deneme,
+   Twitch ve Kick'te aynı yol videoyu kalıcı dosyaya çevirir (`keep_video`): aynı anda tek video, en çok 2 deneme,
    yükleme kendi rotasında yürür ve kanalın sonraki kartlarını bekletmez. Yenileme videoyu indiremezse ve
    kartta dosya varsa kart değiştirilmez (`loses_video`).
 

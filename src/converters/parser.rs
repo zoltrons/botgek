@@ -22,6 +22,7 @@ pub enum Platform {
     Hepsiburada,
     Steam,
     ArtStation,
+    Kick,
 }
 
 impl Platform {
@@ -46,6 +47,7 @@ impl Platform {
             Platform::Hepsiburada => "Hepsiburada",
             Platform::Steam => "Steam",
             Platform::ArtStation => "ArtStation",
+            Platform::Kick => "Kick",
         }
     }
 }
@@ -120,6 +122,11 @@ static SPOTIFY_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 static TWITCH_CLIP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.)?(?:clips\.twitch\.tv/[A-Za-z0-9_-]+|twitch\.tv/[^/\s|<>]+/clip/[A-Za-z0-9_-]+)[^\s|<>()]*")
         .expect("geçerli Twitch clip regex")
+});
+/// `kick.com/{kanal}/clips/{kimlik}` ve eski `kick.com/{kanal}?clip={kimlik}`.
+static KICK_CLIP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i:https?://(?:www\.)?kick\.com)/([A-Za-z0-9_-]+)(?:/clips/|/?\?(?:[^\s|<>()#]*&)?clip=)(clip_[A-Za-z0-9]+)[^\s|<>()]*")
+        .expect("geçerli Kick clip regex")
 });
 static XBOX_CLIP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.)?xbox\.com/(?:[a-z]{2}-[a-z]{2}/)?play/media/([A-Za-z0-9]+)[^\s|<>()]*")
@@ -406,6 +413,7 @@ const BIT_TRENDYOL: u32 = 1 << 15;
 const BIT_HEPSIBURADA: u32 = 1 << 16;
 const BIT_STEAM: u32 = 1 << 17;
 const BIT_ARTSTATION: u32 = 1 << 18;
+const BIT_KICK: u32 = 1 << 19;
 
 /// Tek geçişte mesajdaki tüm `http(s)://` bağlantılarının alan adlarını ayırma yapmadan tarar
 /// ve yalnızca eşleşebilecek platformların bit maskesini döndürür.
@@ -474,6 +482,8 @@ fn candidate_platform_mask(raw: &str) -> u32 {
             mask |= BIT_SPOTIFY;
         } else if host == b"twitch.tv" || host.ends_with(b".twitch.tv") {
             mask |= BIT_TWITCH;
+        } else if host == b"kick.com" || host == b"www.kick.com" {
+            mask |= BIT_KICK;
         } else if host == b"xbox.com" || host.ends_with(b".xbox.com") {
             mask |= BIT_XBOX;
         } else if host == b"pixiv.net" || host.ends_with(b".pixiv.net") {
@@ -547,6 +557,7 @@ pub fn parse_message(raw_content: &str) -> Option<ParsedPost> {
         (BIT_HEPSIBURADA, parse_hepsiburada),
         (BIT_STEAM, parse_steam),
         (BIT_ARTSTATION, parse_artstation),
+        (BIT_KICK, parse_kick),
     ];
 
     for &(bit, parse) in parsers {
@@ -782,6 +793,14 @@ fn canonical_clip_url(raw: &str) -> Option<String> {
 fn parse_twitch(raw_content: &str) -> Option<ParsedPost> {
     match_url(raw_content, Platform::Twitch, &TWITCH_CLIP_REGEX, |caps| {
         canonical_clip_url(whole_link(caps)?)
+    })
+}
+
+fn parse_kick(raw_content: &str) -> Option<ParsedPost> {
+    match_url(raw_content, Platform::Kick, &KICK_CLIP_REGEX, |caps| {
+        let channel = caps.get(1)?.as_str().to_ascii_lowercase();
+        let id = caps.get(2)?.as_str();
+        Some(format!("https://kick.com/{channel}/clips/{id}"))
     })
 }
 
@@ -1577,9 +1596,26 @@ mod tests {
     }
 
     #[test]
+    fn kick_clip_links_are_canonicalized() {
+        let clip = "https://kick.com/mertgunhan/clips/clip_01HV54NQ1YQ65DSM3JRKZ1CBFX";
+        for input in [
+            clip.to_string(),
+            format!("bak {clip}?utm=x not"),
+            "https://www.kick.com/MertGunhan?clip=clip_01HV54NQ1YQ65DSM3JRKZ1CBFX".into(),
+        ] {
+            let parsed = parse_message(&input).expect("Kick klibi bulunmalı");
+            assert_eq!(parsed.platform, Platform::Kick);
+            assert_eq!(parsed.original_url, clip, "{input}");
+        }
+        assert!(parse_message(&format!("||{clip}||")).unwrap().is_spoiler);
+    }
+
+    #[test]
     fn non_canonical_new_platform_pages_are_ignored() {
         for input in [
             "https://www.twitch.tv/channel",
+            "https://kick.com/mertgunhan",
+            "https://kick.com/mertgunhan/videos/123",
             "https://www.xbox.com/tr-TR/play",
             "https://www.pixiv.net/users/123",
             "https://artist.tumblr.com/",

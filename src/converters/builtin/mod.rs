@@ -15,6 +15,7 @@ mod coordination;
 pub mod facebook;
 pub mod hepsiburada;
 pub mod instagram;
+pub mod kick;
 pub mod letterboxd;
 pub mod media;
 pub mod miniflux;
@@ -113,6 +114,7 @@ pub fn platform_key(platform: Platform) -> &'static str {
         Platform::Bluesky => "bluesky",
         Platform::Spotify => "spotify",
         Platform::Twitch => "twitch",
+        Platform::Kick => "kick",
         Platform::Xbox => "xbox",
         Platform::Pixiv => "pixiv",
         Platform::Tumblr => "tumblr",
@@ -299,6 +301,7 @@ pub async fn fetch(
             }
             Platform::Spotify => spotify::fetch(client, parsed).await,
             Platform::Twitch => twitch::fetch(client, parsed).await,
+            Platform::Kick => kick::fetch(client, parsed).await,
             Platform::Xbox => xbox::fetch(client, parsed).await,
             Platform::Pixiv => pixiv::fetch(client, parsed).await,
             Platform::Tumblr => tumblr::fetch(client, parsed).await,
