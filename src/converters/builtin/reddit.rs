@@ -635,8 +635,9 @@ fn reddit_to_post(post: &RedditPost, content: &RedditPost) -> BuiltinPost {
     built.created_at = content
         .created_utc
         .and_then(|secs| (secs > 0.0).then_some(secs as i64));
-    built.sensitive = content.over_18.unwrap_or(false);
-    built.source_spoiler = content.spoiler.unwrap_or(false);
+    // Çapraz gönderide işaret paylaşımın kendisinde de olabilir (NSFW topluluğa taşınan gönderi).
+    built.sensitive = [content, post].iter().any(|p| p.over_18 == Some(true));
+    built.source_spoiler = [content, post].iter().any(|p| p.spoiler == Some(true));
     built.stats = Stats {
         replies: content.num_comments.unwrap_or(0),
         reposts: 0,
@@ -1653,6 +1654,22 @@ mod tests {
             post.media[0].poster.as_deref(),
             Some("https://media.redgifs.com/Klip-poster.jpg")
         );
+    }
+
+    #[test]
+    fn crosspost_keeps_the_marks_of_either_post() {
+        let plain = RedditPost::default();
+        let marked = RedditPost {
+            over_18: Some(true),
+            spoiler: Some(true),
+            ..Default::default()
+        };
+        for (post, content) in [(&marked, &plain), (&plain, &marked)] {
+            let built = reddit_to_post(post, content);
+            assert!(built.sensitive && built.source_spoiler);
+        }
+        let built = reddit_to_post(&plain, &plain);
+        assert!(!built.sensitive && !built.source_spoiler);
     }
 
     #[test]
