@@ -34,6 +34,7 @@ pub mod spotify;
 pub mod spotify_video;
 pub mod steam;
 mod steam_news;
+pub mod steam_players;
 pub mod tiktok;
 pub mod translate;
 mod transport;
