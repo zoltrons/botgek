@@ -17,11 +17,12 @@ videoyu kartın içinde oynatır.
 
 - Resmî Helix API klip videosunun adresini vermez. Sitenin kendi herkese açık istemci kimliğiyle
   `gql.twitch.tv/gql` adresine tek sorgu atılır (`CLIP_QUERY`). Sorgu klip bilgisini ve imzalı MP4 adresini
-  (`sig` ve `token`, yaklaşık 24 saat geçerli) birlikte döner.
+  (`sig` ve `token`, yaklaşık 20 saat geçerli) birlikte döner.
 - En iyi kalite 720p ile sınırlıdır (`MAX_QUALITY`).
 - Kart Twitch moru (`0x9146FF`) vurgulu bir `CustomCard`'dır: bölüm, en küçük boyda (`size: 4`) avatar, ayraç, link butonları
   (klip, kanal, varsa VOD anı).
-- Video kartta imzalı MP4 adresiyle doğrudan uzaktan oynar (indirme fazı 0 ms).
+- Kart imzalı MP4 adresiyle hemen gönderilir. Adresin süresi dolduğu için video arka planda indirilir ve kart
+  dosyayla düzenlenir (`keep_video`). Sığmazsa ya da iki denemede eklenemezse video süre dolunca bozulur.
 - Uç nokta belgelenmemiştir. Sorgu başarısız olursa sayfanın genel OG önizlemesine düşülür.
 
 ## Değişmezler

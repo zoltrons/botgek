@@ -88,12 +88,23 @@ pub const VIDEO_MERGE_BUDGET: Duration = Duration::from_millis(5_000);
 /// gönderilir (bkz. `spotify_video`).
 ///
 /// Facebook'un MP4 adresi imzalıdır ve süresi dolar; eski kartta da oynasın diye eklenir.
-///
-/// Twitch klibinin imzalı MP4 adresi (~24 saat geçerli) kartta doğrudan uzaktan oynar;
-/// her klipte ~600 ms indirme fazı bekletmez.
+/// Twitch'inki de öyledir ama kart beklemez: video sonradan eklenir ([`keeps_video`]).
 fn video_requires_download(platform_key: &str) -> bool {
     matches!(platform_key, "reddit" | "spotify" | "facebook")
 }
+
+/// Kart uzak video adresiyle hemen gönderilir, ama adres kalıcı değildir (Twitch:
+/// ~20 saat): video arka planda indirilip karta dosya olarak eklenir.
+pub fn keeps_video(platform: crate::converters::parser::Platform) -> bool {
+    use crate::converters::parser::Platform;
+    matches!(platform, Platform::Twitch)
+}
+
+/// Arka planda eklenen videonun üst sınırı: yükseltilmiş sunucuda da ortak bellek bütçesini
+/// ([`MEDIA_BUDGET_MIB`]) tüketip kullanıcının beklediği videoları engellemesin.
+const KEPT_VIDEO_MAX_BYTES: u64 = 25 * 1024 * 1024;
+/// Arka planda ya da Apps → Yenile'de videonun beklendiği en uzun süre.
+const KEPT_VIDEO_BUDGET: Duration = Duration::from_secs(15);
 
 /// Ayarlardan türetilen render davranışı (**tek mod: doğrudan**).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +116,8 @@ pub struct RenderOptions {
     /// Video **zorunlu** indirilir (platform gereği): Reddit'te ses ayrı akışta tutulduğu
     /// için kart içi video ancak video+ses birleştirilerek sesli oynar.
     pub video_requires_download: bool,
+    /// İndirmenin beklendiği en uzun süre.
+    pub video_budget: Duration,
     pub max_images: u8,
     pub max_video_mb: u8,
     /// Hedef kanaldaki dosya başına Discord sınırı (bayt); bilinmiyorsa varsayılan.
@@ -124,6 +137,7 @@ impl RenderOptions {
     pub fn from_engine(engine: &EngineSettings, platform_key: &str) -> Self {
         Self {
             video_requires_download: video_requires_download(platform_key),
+            video_budget: VIDEO_MERGE_BUDGET,
             // Components V2 galerisi 10 öğeye kadar destekler.
             max_images: super::v2::MEDIA_GALLERY_LIMIT as u8,
             max_video_mb: engine.max_video_mb,
@@ -132,6 +146,16 @@ impl RenderOptions {
             show_timestamp: engine.show_timestamp,
             show_community_note: engine.show_community_note,
             show_quote: engine.show_quote,
+        }
+    }
+
+    /// Kalıcı olmayan video adresini ([`keeps_video`]) dosyaya çeviren seçenekler.
+    pub fn keeping_video(&self) -> Self {
+        Self {
+            video_requires_download: true,
+            video_budget: KEPT_VIDEO_BUDGET,
+            file_limit: self.file_limit.min(KEPT_VIDEO_MAX_BYTES),
+            ..self.clone()
         }
     }
 
@@ -333,7 +357,7 @@ async fn attach_video(
         let handle = tokio::spawn(async move {
             media::download_video(&client, &url, poster.as_deref(), max_bytes).await
         });
-        within(VIDEO_MERGE_BUDGET, handle).await
+        within(options.video_budget, handle).await
     } else {
         debug!("Medya bellek yuvaları dolu, video indirilmiyor: {video_url}");
         None
@@ -343,7 +367,7 @@ async fn attach_video(
         // İndirilemedi ya da bütçe doldu: video kartın içinde uzak bağlantıyla (sessiz) oynar.
         debug!(
             "Video ek olarak indirilemedi (bütçe {} ms), uzak bağlantı kullanılıyor: {video_url}",
-            VIDEO_MERGE_BUDGET.as_millis()
+            options.video_budget.as_millis()
         );
         return;
     };
@@ -502,6 +526,21 @@ mod tests {
         );
         post.text = "merhaba dünya".to_string();
         post
+    }
+
+    #[test]
+    fn a_kept_video_never_takes_the_whole_memory_budget() {
+        let mut options = options();
+        options.max_video_mb = 100;
+        options.file_limit = 100 * 1024 * 1024;
+        let kept = options.keeping_video();
+        assert!(kept.video_requires_download);
+        assert_eq!(kept.max_video_bytes(), KEPT_VIDEO_MAX_BYTES);
+        options.file_limit = DISCORD_FILE_LIMIT;
+        assert_eq!(
+            options.keeping_video().max_video_bytes(),
+            DISCORD_FILE_LIMIT
+        );
     }
 
     #[test]

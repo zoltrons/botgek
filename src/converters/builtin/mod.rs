@@ -1189,7 +1189,9 @@ pub async fn handle(
             let in_interaction = matches!(via, SentVia::Interaction { .. });
             let impersonated = matches!(via, SentVia::Webhook);
             // Ek veri sonradan eklenir; dosya ekli kart düzenlenmez (ekler yeniden yüklenirdi).
-            if wants_enrichment(&source, engine) && resolved.attachments.is_empty() {
+            if render::keeps_video(parsed.platform)
+                || (wants_enrichment(&source, engine) && resolved.attachments.is_empty())
+            {
                 spawn_enrichment(Enrichment {
                     ctx: ctx.clone(),
                     client: client.clone(),
@@ -1355,12 +1357,12 @@ impl SentVia {
 }
 
 /// Yenilenmiş (Apps → Yenile) kartlar: güncel veriyle çizildiler, geç gelen zenginleştirme
-/// düzenlemesi onları ilk gönderimdeki eski veriyle ezmemeli. Zenginleştirme tek bir platform
-/// isteği kadar sürdüğü için kısa ömür yeter.
+/// düzenlemesi onları ilk gönderimdeki eski veriyle ezmemeli. En uzun
+/// bekleyen düzenleme, sıradaki videodur ([`KEEP_VIDEO_QUEUE`]).
 static REFRESHED: LazyLock<moka::sync::Cache<MessageId, ()>> = LazyLock::new(|| {
     moka::sync::Cache::builder()
         .max_capacity(1024)
-        .time_to_live(Duration::from_secs(120))
+        .time_to_live(Duration::from_secs(15 * 60))
         .build()
 });
 
@@ -1387,9 +1389,64 @@ fn spawn_enrichment(job: Enrichment) {
     tokio::spawn(async move {
         // Avatar o ana kadar hazırsa bu düzenlemeye kendiliğinden girer; onun için ayrı düzenleme yok.
         if let Some(enriched) = enrich_and_cache(&job).await {
-            edit_enriched(&job, &enriched).await;
+            // Hata `edit_enriched` içinde loglanır; kart ilk hâliyle kalır.
+            let _ = edit_enriched(&job, &enriched).await;
+        } else if render::keeps_video(job.parsed.platform) {
+            keep_video(job).await;
         }
     });
+}
+
+/// Sıra bekleyen video en fazla bu kadar bekler (etkileşim token'ı 15 dakika geçerlidir).
+const KEEP_VIDEO_QUEUE: Duration = Duration::from_secs(10 * 60);
+const KEEP_VIDEO_ATTEMPTS: u32 = 2;
+const KEEP_VIDEO_RETRY: Duration = Duration::from_secs(20);
+
+/// Uzak video adresini kalıcı dosyaya çevirir: video indirilir ve kart yerinde düzenlenir. Düşük
+/// önceliklidir: aynı anda tek video işlenir. İndirme yan etkisizdir, düzenleme de aynı kartı aynı
+/// içerikle yazar; bu yüzden ikisi de yinelenebilir.
+async fn keep_video(mut job: Enrichment) {
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let post = render::apply_visibility(
+        &job.source,
+        job.parsed.is_spoiler,
+        job.engine.sensitive_mode,
+        job.channel_nsfw,
+    );
+    let plan = render::plan_media(&post, &job.options);
+    if plan.video.is_none() {
+        return;
+    }
+    let options = job.options.keeping_video();
+    for attempt in 0..KEEP_VIDEO_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(KEEP_VIDEO_RETRY).await;
+        }
+        // Yuva denemeler arasında bırakılır: sığmayan video sıradakileri bekletmez.
+        let Ok(Ok(_slot)) = tokio::time::timeout(KEEP_VIDEO_QUEUE, SLOT.acquire()).await else {
+            break;
+        };
+        let resolved = render::resolve_media(&job.client, &post, &plan, &options).await;
+        if resolved.attached_video.is_some() {
+            job.resolved = resolved;
+            let source = job.source.clone();
+            match edit_enriched(&job, &source).await {
+                Ok(()) => return,
+                Err(err) if !edit_may_succeed_later(&err) => break,
+                // Beklerken video bellekte ve bellek payında durmasın.
+                Err(_) => job.resolved = render::ResolvedMedia::default(),
+            }
+        }
+    }
+    warn!(message = %job.message_id, "Video eklenemedi (büyük, indirilemedi ya da yüklenemedi); kart uzak adresle kalıyor");
+}
+
+/// Discord isteği açıkça reddettiyse (kart silinmiş, dosya büyük) yinelemek sonucu değiştirmez.
+fn edit_may_succeed_later(err: &raw::DiscordError) -> bool {
+    !matches!(
+        err,
+        raw::DiscordError::Rejected(_) | raw::DiscordError::InvalidPayload
+    )
 }
 
 /// Platformun ek verisini çözer ve önbelleği günceller. Kartta görünen bir şey değiştiyse
@@ -1411,7 +1468,7 @@ async fn enrich_and_cache(job: &Enrichment) -> Option<std::sync::Arc<BuiltinPost
 }
 
 /// Kartı verilen gönderiyle yeniden çizip yerinde düzenler. Başarısızlık kartı bozmaz.
-async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) {
+async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), raw::DiscordError> {
     let post = render::apply_visibility(
         enriched,
         job.parsed.is_spoiler,
@@ -1447,12 +1504,14 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) {
     payload["allowed_mentions"] = serde_json::json!({ "parse": [] });
     let _card = coordination::lock(format!("refresh:{}", job.message_id)).await;
     if REFRESHED.contains_key(&job.message_id) {
-        return;
+        return Ok(());
     }
-    match edit_sent_card(job, &payload, &resolved.attachments).await {
+    let edited = edit_sent_card(job, &payload, &resolved.attachments).await;
+    match &edited {
         Ok(()) => debug!(message = %job.message_id, "Kart ek veriyle güncellendi"),
         Err(err) => debug!(message = %job.message_id, "Kart ek veriyle güncellenemedi: {err}"),
     }
+    edited
 }
 
 /// Zenginleştirme kartta görünen bir şeyi değiştirdi mi? Değiştirmediyse kart düzenlenmez (mesajda
@@ -1474,6 +1533,14 @@ async fn edit_sent_card(
     payload: &serde_json::Value,
     files: &[serenity::all::CreateAttachment],
 ) -> Result<(), raw::DiscordError> {
+    // Dosyalı düzenleme kendi sırasında yürür: büyük yükleme kanalın sonraki kartlarını bekletmesin.
+    let route = |shared: String| {
+        if files.is_empty() {
+            shared
+        } else {
+            format!("upload:{}", job.message_id)
+        }
+    };
     match &job.via {
         SentVia::Interaction {
             application_id,
@@ -1491,7 +1558,7 @@ async fn edit_sent_card(
                 &job.client,
                 &webhook_message_url(&hook, job.message_id, target.thread_id),
                 None,
-                format!("hook_exec:{}", hook.id),
+                route(format!("hook_exec:{}", hook.id)),
                 payload,
                 files,
             )
@@ -1502,7 +1569,7 @@ async fn edit_sent_card(
             &job.client,
             &channel_message_url(job.msg.channel_id, job.message_id),
             Some(&job.config.discord_token),
-            format!("channel:{}", job.msg.channel_id),
+            route(format!("channel:{}", job.msg.channel_id)),
             payload,
             files,
         )
@@ -1608,8 +1675,16 @@ pub async fn regenerate(
     );
     let mut options = render::RenderOptions::from_engine(engine, platform_key(parsed.platform));
     options.file_limit = upload_limit(ctx, &msg, None);
+    if render::keeps_video(parsed.platform) {
+        options = options.keeping_video();
+    }
     let plan = render::plan_media(&post, &options);
     let (resolved, avatar) = resolve_card_media(ctx, client, &post, &plan, &options).await;
+    if options.video_requires_download && loses_video(card, &plan, &resolved) {
+        return Err(
+            "Video şu an indirilemedi; karttaki video silinmesin diye kart değiştirilmedi.".into(),
+        );
+    }
     wait_avatar(avatar, std::time::Instant::now()).await;
 
     // Taklit kartında ad/avatar mesajda kalır (düzenlemeyle değişmez); bot kartında etiket yeniden yazılır.
@@ -1677,6 +1752,18 @@ pub async fn regenerate(
     info!(message = %message_id, resent, "Kart yeniden üretildi: {}", parsed.original_url);
     REFRESHED.insert(message_id, ());
     Ok((parsed.platform, resent))
+}
+
+/// Yenileme karttaki video dosyasını kaldırıp yerine geçici adres mi koyardı?
+fn loses_video(
+    card: &serde_json::Value,
+    plan: &render::MediaPlan,
+    resolved: &render::ResolvedMedia,
+) -> bool {
+    let has_file = card["attachments"]
+        .as_array()
+        .is_some_and(|files| !files.is_empty());
+    has_file && plan.video.is_some() && resolved.attached_video.is_none()
 }
 
 /// Eski webhook kartının görünen adını ve avatarını yeni gönderime taşır. Webhook mesajında
@@ -2034,6 +2121,40 @@ mod message_tests {
         done_rx
             .await
             .expect("bırakılan yükleme arka planda bitmeli");
+    }
+
+    #[test]
+    fn refresh_never_replaces_an_attached_video_with_a_link() {
+        let with_file = serde_json::json!({ "attachments": [{ "id": "1" }] });
+        let without = serde_json::json!({ "attachments": [] });
+        let video = render::MediaPlan {
+            video: Some("https://cdn.example/a.mp4".into()),
+            ..Default::default()
+        };
+        let link = render::ResolvedMedia::default();
+        let file = render::ResolvedMedia {
+            attached_video: Some("attachment://a.mp4".into()),
+            ..Default::default()
+        };
+        assert!(loses_video(&with_file, &video, &link));
+        assert!(!loses_video(&with_file, &video, &file));
+        assert!(!loses_video(&without, &video, &link));
+        // Ek video değilse (Steam grafiği) yenileme engellenmez.
+        assert!(!loses_video(
+            &with_file,
+            &render::MediaPlan::default(),
+            &link
+        ));
+    }
+
+    #[test]
+    fn only_a_refused_edit_is_final() {
+        assert!(edit_may_succeed_later(&raw::DiscordError::Ambiguous));
+        assert!(edit_may_succeed_later(&raw::DiscordError::RateLimited(
+            Duration::from_secs(1)
+        )));
+        assert!(!edit_may_succeed_later(&raw::DiscordError::Rejected(404)));
+        assert!(!edit_may_succeed_later(&raw::DiscordError::InvalidPayload));
     }
 
     #[test]

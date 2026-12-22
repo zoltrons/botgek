@@ -2,9 +2,9 @@
 //!
 //! Resmi Helix API klip videosunun adresini vermez; kart içinde oynayan video için sitenin
 //! kendi istemci kimliğiyle `gql.twitch.tv`'ye tek sorgu atılır. Sorgu klibin bilgisini ve
-//! imzalı MP4 adresini (`sig` + `token`, ~24 saat geçerli) birlikte döner. Video gönderimde
-//! dosya olarak eklenir ki imza süresi dolunca eski mesajlardaki oynatıcı bozulmasın; sığmazsa
-//! imzalı adres kartta uzaktan oynar. Uç nokta belgelenmemiştir: sorgu başarısız olursa
+//! imzalı MP4 adresini (`sig` + `token`, ~20 saat geçerli) birlikte döner. Kart imzalı
+//! adresle hemen gönderilir; video arka planda indirilip karta dosya olarak eklenir ki imza süresi
+//! dolunca eski mesajlardaki oynatıcı bozulmasın (bkz. `keep_video`). Uç nokta belgelenmemiştir: sorgu başarısız olursa
 //! sayfanın genel önizlemesine düşülür.
 
 use serde::Deserialize;
@@ -24,8 +24,8 @@ const WEB_CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 const TWITCH: &str = "https://www.twitch.tv";
 /// Twitch moru (`0x9146FF`).
 const TWITCH_PURPLE: u32 = 0x9146FF;
-/// Kartta oynayacak en yüksek çözünürlük: 720p ~2 Mbit/s ile kısa klipler Discord'un 10 MB
-/// dosya sınırına sığar; 1080p aynı klipte ~4 kat büyüktür.
+/// Kartta oynayacak en yüksek çözünürlük: 60 sn'lik klip 720p'de en fazla ~19 MB
+/// ölçüldü (2026-12, 20 klip) ve Discord'un 20 MB sınırına sığar; 1080p ~2-3 kat büyüktür.
 const MAX_QUALITY: u32 = 720;
 
 /// Klip bilgisi ve oynatma izni tek sorguda istenir. Kalıcı (persisted) sorgu yerine satır
@@ -324,7 +324,7 @@ fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::converters::builtin::components::THUMBNAIL;
+    use crate::converters::builtin::{components::THUMBNAIL, render};
 
     /// Canlı GQL yanıtından kısaltılmış örnek.
     const CLIP_JSON: &str = r#"{"data":{"clip":{
@@ -444,5 +444,16 @@ mod tests {
         assert_eq!(clip.broadcaster.as_ref().unwrap().login, "shroud");
         let url = video_url(&clip).expect("imzalı video adresi");
         assert!(url.contains("?sig="), "{url}");
+
+        // Kart gönderildikten sonraki yol: video indirilip dosya olarak karta bağlanır.
+        let post = clip_post(&clip).unwrap();
+        let engine = crate::settings::EngineSettings::default();
+        let options = render::RenderOptions::from_engine(&engine, "twitch");
+        let plan = render::plan_media(&post, &options);
+        let first = render::resolve_media(&client, &post, &plan, &options).await;
+        assert_eq!(first.video_link, Some(url), "ilk gönderim beklemez");
+        let kept = render::resolve_media(&client, &post, &plan, &options.keeping_video()).await;
+        assert_eq!((kept.attachments.len(), kept.video_link), (1, None));
+        assert!(kept.attached_video.is_some());
     }
 }

@@ -29,7 +29,8 @@ Gönderide medya yoksa alıntının medyası kullanılır. Medyasız gönderide 
 
 Varsayılan olarak hiçbir medya indirilmez. Görseller ve GIF'ler CDN bağlantısıyla kartta gösterilir
 (`direct_media`). İndirme yalnızca şunlar için zorunludur (`video_requires_download`): Reddit ve Spotify
-(TikTok videosu fxTikTok adresiyle, Twitch klibi imzalı CDN adresiyle uzaktan oynar). Görseller hiçbir platformda indirilip yeniden yüklenmez. Facebook'un imzalı MP4'ü de dosya olarak eklenir.
+(TikTok videosu fxTikTok adresiyle uzaktan oynar). Görseller hiçbir platformda indirilip yeniden yüklenmez. Facebook'un imzalı MP4'ü de dosya olarak eklenir.
+Twitch klibi önce uzak adresle gönderilir, dosya sonradan eklenir (`keeps_video`).
 
 `resolve_media` indirmeleri bütçeyle paralel yürütür. Kartlar bellekte toplam 100 MiB'lik bütçeyi paylaşır
 (`MEDIA_BUDGET_MIB`); yer yoksa kart beklemeden uzak bağlantıya düşer. Bütçe dolarsa video kartta uzak bağlantıyla oynar

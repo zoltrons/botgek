@@ -344,8 +344,8 @@ fn components_payload(card: &V2Card<'_>) -> Value {
 /// Platforma özel kartın bileşenleri. Gönderimde ek olarak üretilen video (Spotify: kapak +
 /// 30 sn önizleme) ilk bileşenin hemen altında galeri olarak oynar; kart bu durum için ayrı bir
 /// düzen verdiyse (`video_components`) o kullanılır. Spotify'da yalnızca **ek** kullanılır
-/// (uzak bağlantı MP3'tür, galeride oynamaz); Twitch klibi ek olarak sığmazsa imzalı MP4
-/// adresi kartta uzaktan oynar. Spoiler, ardından ağaç genelinde uygulanır.
+/// (uzak bağlantı MP3'tür, galeride oynamaz); Twitch klibi dosya eklenene dek imzalı
+/// MP4 adresiyle oynar. Spoiler, ardından ağaç genelinde uygulanır.
 fn custom_children(
     custom: &super::CustomCard,
     resolved: &ResolvedMedia,
@@ -1797,7 +1797,7 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &remote_only, &emojis));
         assert!(gallery_urls(&payload).is_empty());
 
-        // Twitch klibi ek olarak sığmazsa imzalı MP4 adresi kartta uzaktan oynar.
+        // Twitch klibi dosya eklenene dek imzalı MP4 adresiyle oynar.
         let mut twitch = post.clone();
         twitch.platform = Platform::Twitch;
         let signed = ResolvedMedia {

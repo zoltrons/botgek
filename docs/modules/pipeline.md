@@ -70,8 +70,10 @@ Sıra, gerçek kodda ayrıntılı yorumlanmıştır. Özet:
    kart, kartta görünen bir şey değiştiyse düzenlenir (`card_changed`, özel kart dahil). Dosya ekli kartlar
    düzenlenmez (düzenleme ekleri yeniden yüklerdi); ama zenginleşen kart yeni ek getirirse (Steam fiyat
    grafiği, `CustomCard.files`) düzenleme onu yükler (`render::with_card_files`). Hata kartı bozmaz.
-   Apps → Yenile (`regenerate`) zenginleştirmeyi beklenerek yapar; Steam'de süren geçmiş isteği varsa bu
-   en çok ~75 sn sürebilir (bkz. [platforms/steam.md](platforms/steam.md)).
+   Apps → Yenile (`regenerate`) zenginleştirmeyi beklenerek yapar, en çok 12 sn bekler (`REFRESH_ENRICH_BUDGET`).
+   Twitch'te aynı yol videoyu kalıcı dosyaya çevirir (`keep_video`): aynı anda tek video, en çok 2 deneme,
+   yükleme kendi rotasında yürür ve kanalın sonraki kartlarını bekletmez. Yenileme videoyu indiremezse ve
+   kartta dosya varsa kart değiştirilmez (`loses_video`).
 
 Orijinal mesaj gönderimden **önce** silinmez. Erken silme, göndericinin istemcisinde "hayalet mesaj"
 bırakıyordu.
