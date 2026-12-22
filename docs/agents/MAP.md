@@ -155,7 +155,7 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/artstation.rs` | ArtStation eseri: proje JSON'u datacat vekilinden, görseller `4k` CDN bağlantısıyla. |
 | `src/converters/builtin/tumblr.rs` | Tumblr (fxtumblr renderer + OG yedeği). |
 | `src/converters/builtin/facebook.rs` | Facebook gönderi/video/reel. |
-| `src/converters/builtin/youtube.rs` | YouTube topluluk gönderisi. |
+| `src/converters/builtin/youtube.rs` | YouTube Shorts ve topluluk gönderisi. |
 | `src/converters/builtin/letterboxd.rs` | Letterboxd film/inceleme/profil kartları, günlük RSS ayrıştırma. (~2400) |
 | `src/converters/builtin/pager.rs` | 10'dan fazla görselli gönderide ◀ ▶ galeri sayfalama (`custom_id` = sayfa + bağlantı); Reddit ve Steam haberi "Devamını oku" metin sayfaları (ephemeral). |
 | `src/converters/builtin/miniflux.rs` | Miniflux paylaşım kartı + "Devamını oku" butonu. (~330) |

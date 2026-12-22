@@ -24,7 +24,7 @@ Discord'da paylaşılan sosyal medya bağlantılarını Components V2 kartların
 | ArtStation | Eser: tüm görseller doğrudan bağlantıyla |
 | Tumblr | Gönderi |
 | Facebook | Gönderi, video, reel |
-| YouTube | Topluluk gönderisi |
+| YouTube | Shorts, topluluk gönderisi |
 | Letterboxd | Film, inceleme, profil |
 | Miniflux | Paylaşım bağlantısı (`miniflux.*` alt alan adı), "Devamını oku" ile genişleyen makale |
 | Amazon | Ürün bağlantısı (`amazon.com.tr`, `amzn.eu`): fiyat, puan, künye kartı |

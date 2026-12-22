@@ -127,6 +127,8 @@ X verisi **her zaman FxTwitter'dan** çekilir; kart gönderimi veya webhook takl
 - YouTube topluluk gönderileri gönderi sayfasının (`hl=en`) `ytInitialData` nesnesindeki
   `backstagePostRenderer`'dan okunur: kanal, bağlantıları korunmuş metin, tam beğeni sayısı, görsel(ler),
   paylaşılan video ve anket. YouTube yalnızca göreli tarih verdiği için kart zamanı yaklaşıktır.
+- YouTube Shorts bilgileri `/watch` sayfasından okunur; video üçüncü taraf `xyyoutube.com` adresinden uzaktan
+  oynar. Kart, servis videoyu hazırlayana kadar bekler; servis yanıt vermezse özgün mesaj kalır.
 - Facebook gönderileri botun kendi User-Agent'ıyla alınan hafif sayfanın OpenGraph etiketlerinden
   (metin, `og:title` önekindeki izlenme/tepki sayıları, kapak, `og:url`'deki sayfa adı) okunur; video
   ve reel'lerde gömme oynatıcı (`/plugins/video.php`) sayfa adını ve imzalı MP4'ü verir. Tarayıcı

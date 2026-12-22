@@ -3,7 +3,7 @@
 ## Görev
 
 YouTube **topluluk gönderilerini** karta çevirir: kanal, metin, beğeni sayısı, görseller, paylaşılan video ve
-anket. Video bağlantıları bu modülün konusu değildir.
+anket. **Shorts** bağlantılarını da videolu karta çevirir. Diğer video bağlantıları Discord'un oynatıcısına kalır.
 
 ## Dosyalar
 
@@ -23,6 +23,17 @@ anket. Video bağlantıları bu modülün konusu değildir.
 - YouTube yalnızca göreli tarih verir (`4 days ago`). Kartın zamanı bundan türetilir ve yaklaşıktır
   (`relative_time`).
 - Gönderi okunamazsa (üyelere özel, kaldırılmış) genel önizlemeye düşülür (`preview::fetch`).
+
+### Shorts
+
+- Başlık, kanal, izlenme, beğeni, tarih ve süre `/watch?v=` sayfasındaki `ytInitialPlayerResponse`
+  nesnesinden, avatar `ytInitialData`'dan okunur (`short_from_html`). YouTube bu isteği
+  ara sıra 2,3 MB'lık `/shorts/` sayfasına yönlendirir: gövde sınırı bu yüzden 4 MB'tır ve avatar iki yerde aranır.
+- Video `https://xyyoutube.com/proxy/video/<kimlik>?shorts=1` adresinden uzaktan oynar (ytfx, üçüncü taraf;
+  720p MP4). Bot videoyu indirmez, dosya eki yedeği yoktur. Servis kapanırsa eski kartların videosu da oynamaz.
+- `prepare_short` kart gönderilmeden tek bayt ister. Ölçülen (2026-12): yeni videoda 6-10 sn, sonra 0,3 sn.
+  Yeni bir Shorts kartı bu yüzden geç gelir.
+- Servis ya da sayfa yanıt vermezse, video 3 dakikadan uzunsa kart çıkmaz ve özgün mesaj kalır.
 
 ## Değişmezler
 

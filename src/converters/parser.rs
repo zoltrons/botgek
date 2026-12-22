@@ -148,9 +148,9 @@ static FACEBOOK_POST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.|m\.)?facebook\.com/(?:[^/\s|<>]+/posts/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|watch/\?v=[0-9]+|videos/(?:[0-9]+|pfbid[A-Za-z0-9_-]+)|reel/[0-9]+)[^\s|<>()]*")
         .expect("geçerli Facebook regex")
 });
-static YOUTUBE_COMMUNITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.|m\.)?youtube\.com/post/[A-Za-z0-9_-]+[^\s|<>()]*")
-        .expect("geçerli YouTube community regex")
+static YOUTUBE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)https?://(?:www\.|m\.)?youtube\.com/(?:post|shorts)/[A-Za-z0-9_-]+[^\s|<>()]*")
+        .expect("geçerli YouTube regex")
 });
 
 // ==================== MINIFLUX ====================
@@ -900,12 +900,9 @@ fn parse_facebook(raw_content: &str) -> Option<ParsedPost> {
 }
 
 fn parse_youtube(raw_content: &str) -> Option<ParsedPost> {
-    match_url(
-        raw_content,
-        Platform::YouTube,
-        &YOUTUBE_COMMUNITY_REGEX,
-        |caps| canonical_path_url(whole_link(caps)?, "www.youtube.com"),
-    )
+    match_url(raw_content, Platform::YouTube, &YOUTUBE_REGEX, |caps| {
+        canonical_path_url(whole_link(caps)?, "www.youtube.com")
+    })
 }
 
 /// Miniflux paylaşım bağlantısı. Kanonik biçim `{şema}://{sunucu}{alt dizin}/share/{kod}`
@@ -1176,16 +1173,21 @@ mod amazon_tests {
 mod tests {
     use super::*;
 
-    /// YouTube videoları dönüştürülmez: Discord'un kendi oynatıcısı kalır.
+    /// Shorts dışındaki YouTube videoları dönüştürülmez: Discord'un kendi oynatıcısı kalır.
     #[test]
     fn youtube_videos_are_left_to_discord() {
         for url in [
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "https://youtu.be/dQw4w9WgXcQ?si=abc",
-            "https://youtube.com/shorts/a-B_c1d2e3f",
         ] {
             assert_eq!(parse_message(url), None, "{url}");
         }
+        let short = parse_message("bak https://youtube.com/shorts/a-B_c1d2e3f?si=abc").unwrap();
+        assert_eq!(short.platform, Platform::YouTube);
+        assert_eq!(
+            short.original_url,
+            "https://www.youtube.com/shorts/a-B_c1d2e3f"
+        );
     }
 
     #[test]

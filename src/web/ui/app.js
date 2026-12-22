@@ -40,7 +40,7 @@ const MODULE_DEFAULTS = { twitter: true, tiktok: true, instagram: true, reddit: 
 const MODULE_LABELS = {
     twitter: 'Twitter / X', tiktok: 'TikTok', instagram: 'Instagram', reddit: 'Reddit',
     bluesky: 'Bluesky', spotify: 'Spotify', twitch: 'Twitch', kick: 'Kick', xbox: 'Xbox', pixiv: 'Pixiv', tumblr: 'Tumblr',
-    facebook: 'Facebook', youtube: 'YouTube Posts', letterboxd: 'Letterboxd', miniflux: 'Miniflux', amazon: 'Amazon', trendyol: 'Trendyol', hepsiburada: 'Hepsiburada', steam: 'Steam', artstation: 'ArtStation', ai_chat: 'AI sohbet'
+    facebook: 'Facebook', youtube: 'YouTube', letterboxd: 'Letterboxd', miniflux: 'Miniflux', amazon: 'Amazon', trendyol: 'Trendyol', hepsiburada: 'Hepsiburada', steam: 'Steam', artstation: 'ArtStation', ai_chat: 'AI sohbet'
 };
 const AI_DEFAULTS = { model: 'openai/gpt-oss-120b', system_prompt: '' };
 
@@ -63,7 +63,7 @@ const ENGINE_PLATFORMS = [
     { key: 'pixiv', label: 'Pixiv' },
     { key: 'tumblr', label: 'Tumblr' },
     { key: 'facebook', label: 'Facebook' },
-    { key: 'youtube', label: 'YouTube Posts' },
+    { key: 'youtube', label: 'YouTube' },
     { key: 'letterboxd', label: 'Letterboxd' },
     { key: 'miniflux', label: 'Miniflux' },
     { key: 'amazon', label: 'Amazon' },

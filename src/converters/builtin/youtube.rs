@@ -6,22 +6,37 @@
 //! Sayfa `hl=en` ile istenir: beğeni ve tarih metinleri İngilizce biçimde okunur. YouTube yalnızca
 //! göreli tarih verir (`4 days ago`); kartın göreli zamanı bundan türetilir. Gönderi okunamazsa
 //! (üyelere özel, kaldırılmış) sayfanın genel önizlemesine düşülür.
+//!
+//! Shorts: bilgiler izleme sayfasından okunur, video [`SHORTS_VIDEO`] adresinden uzaktan oynar.
+//! İkisinden biri alınamazsa hata dönülür ve özgün mesaj Discord'un kendi oynatıcısıyla kalır.
 
 use serde_json::Value;
 use tracing::debug;
 
 use super::render::escape_markdown;
-use super::{Author, BuiltinPost, Media, MediaKind, preview};
+use super::{
+    Author, BuiltinPost, MEDIA_TIMEOUT, Media, MediaKind, REQUEST_TIMEOUT, USER_AGENT, preview,
+};
 use crate::converters::parser::{ParsedPost, Platform};
 
 const YOUTUBE: &str = "https://www.youtube.com";
+/// ytfx (github.com/yiangwow/ytfx): `<kimlik>?shorts=1` için oynatılabilir 720p MP4 verir.
+const SHORTS_VIDEO: &str = "https://xyyoutube.com/proxy/video/";
+/// Shorts en fazla 3 dakikadır; `/shorts/` yoluna yazılmış uzun videolar karta çevrilmez.
+const SHORTS_MAX_SECONDS: u64 = 180;
+/// YouTube izleme sayfasını ara sıra (~%10) 2,3 MB'lık `/shorts/` sayfasına yönlendirir; ortak
+/// 2 MB sınırı bu yanıtı reddederdi.
+const SHORTS_PAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Kartta en fazla gösterilecek görsel (Discord medya galerisi sınırı).
 const MAX_IMAGES: usize = 10;
 /// Kartta gösterilecek en geniş görsel sürümü (piksel).
 const MAX_IMAGE_WIDTH: u64 = 2048;
 
-/// Topluluk gönderisini çeker ve karta dönüştürür.
+/// Topluluk gönderisini ya da Shorts videosunu çeker ve karta dönüştürür.
 pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+    if let Some(id) = short_id(&parsed.original_url) {
+        return fetch_short(client, id).await;
+    }
     let Some(id) = post_id(&parsed.original_url) else {
         return preview::fetch(parsed, Platform::YouTube).await;
     };
@@ -48,11 +63,111 @@ fn post_id(url: &str) -> Option<String> {
     valid.then(|| id.to_string())
 }
 
-/// Sayfadaki `var ytInitialData = {...};` nesnesini okur. Nesnenin sonu JSON çözücüyle bulunur:
-/// metin içinde geçen `;</script>` değeri erken kesmez.
+/// `https://www.youtube.com/shorts/{id}` (ayrıştırıcının kanonik biçimi) → id.
+fn short_id(url: &str) -> Option<&str> {
+    let id = url.strip_prefix(YOUTUBE)?.strip_prefix("/shorts/")?;
+    let valid = id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    valid.then_some(id)
+}
+
+async fn fetch_short(client: &reqwest::Client, id: &str) -> Result<BuiltinPost, String> {
+    let (html, ()) = tokio::try_join!(short_page(client, id), prepare_short(client, id))?;
+    short_from_html(id, &html)
+}
+
+async fn short_page(client: &reqwest::Client, id: &str) -> Result<String, String> {
+    let response = client
+        .get(format!("{YOUTUBE}/watch?v={id}&hl=en&gl=US"))
+        .header("user-agent", USER_AGENT)
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("Shorts sayfası alınamadı: {e}"))?;
+    let bytes = crate::utils::read_limited_bytes(response, SHORTS_PAGE_BYTES)
+        .await
+        .map_err(|e| format!("Shorts sayfası okunamadı: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| "Shorts sayfası UTF-8 değil".into())
+}
+
+/// Servis yeni bir videoyu 6-10 saniyede hazırlar. Tek baytlık istek hem bunu bekler (Discord
+/// hazır dosyayı bulur) hem de videonun gerçekten alınabildiğini doğrular.
+async fn prepare_short(client: &reqwest::Client, id: &str) -> Result<(), String> {
+    let response = client
+        .get(format!("{SHORTS_VIDEO}{id}?shorts=1"))
+        .header("user-agent", USER_AGENT)
+        .header("range", "bytes=0-0")
+        .timeout(MEDIA_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("Shorts videosu alınamadı: {e}"))?;
+    let is_video = response
+        .headers()
+        .get("content-type")
+        .is_some_and(|value| value.as_bytes().starts_with(b"video/"));
+    if response.status().is_success() && is_video {
+        Ok(())
+    } else {
+        Err(format!("Shorts video servisi {} döndü", response.status()))
+    }
+}
+
+fn short_from_html(id: &str, html: &str) -> Result<BuiltinPost, String> {
+    let player = page_json(html, "var ytInitialPlayerResponse = ")
+        .ok_or("ytInitialPlayerResponse bulunamadı")?;
+    let details = player
+        .get("videoDetails")
+        .ok_or("Shorts bilgisi bulunamadı")?;
+    let number = |value: Option<&Value>| value?.as_str()?.parse::<u64>().ok();
+    let duration = number(details.get("lengthSeconds"))
+        .filter(|seconds| (1..=SHORTS_MAX_SECONDS).contains(seconds))
+        .ok_or("video Shorts uzunluğunda değil")?;
+    let micro = find(&player, "playerMicroformatRenderer").unwrap_or(&Value::Null);
+
+    let handle = str_at(micro, &["ownerProfileUrl"])
+        .and_then(|url| url.split_once("youtube.com/@"))
+        .map_or("", |(_, handle)| handle);
+    let name = clean(str_at(details, &["author"]).unwrap_or_default());
+    let mut author = Author::new(name.trim(), urlencoding::decode(handle).unwrap_or_default());
+    // Avatar izleme sayfasında ve yönlendirilen `/shorts/` sayfasında ayrı yerlerdedir.
+    author.avatar = initial_data(html).and_then(|data| {
+        let image = match find(&data, "videoOwnerRenderer") {
+            Some(owner) => owner.get("thumbnail"),
+            None => find(find(&data, "reelChannelBarViewModel")?, "image"),
+        };
+        best_thumbnail(image)
+    });
+    author.profile_url = str_at(details, &["channelId"])
+        .map(|channel| format!("{YOUTUBE}/channel/{}", urlencoding::encode(channel)));
+
+    let mut post = BuiltinPost::new(Platform::YouTube, format!("{YOUTUBE}/shorts/{id}"), author);
+    let title = clean(str_at(details, &["title"]).unwrap_or_default());
+    post.text = escape_markdown(title.trim());
+    post.created_at = str_at(micro, &["publishDate"]).and_then(super::parse_timestamp);
+    post.stats.likes = number(micro.get("likeCount")).unwrap_or(0);
+    post.stats.views = number(micro.get("viewCount"));
+    post.sensitive = micro.get("isFamilySafe") == Some(&Value::Bool(false));
+    post.extra_label = Some("Shorts".into());
+    post.media.push(Media {
+        kind: MediaKind::Video,
+        poster: best_thumbnail(details.get("thumbnail")),
+        duration: Some(duration),
+        ..image(format!("{SHORTS_VIDEO}{id}?shorts=1"))
+    });
+    Ok(post)
+}
+
 fn initial_data(html: &str) -> Option<Value> {
-    const MARKER: &str = "var ytInitialData = ";
-    let start = html.find(MARKER)? + MARKER.len();
+    page_json(html, "var ytInitialData = ")
+}
+
+/// Sayfadaki `var ytInitialData = {...};` gibi, `marker` ile başlayan nesneyi okur. Nesnenin sonu JSON çözücüyle bulunur:
+/// metin içinde geçen `;</script>` değeri erken kesmez.
+fn page_json(html: &str, marker: &str) -> Option<Value> {
+    let start = html.find(marker)? + marker.len();
     serde_json::Deserializer::from_str(&html[start..])
         .into_iter::<Value>()
         .next()?
@@ -167,8 +282,10 @@ fn escape_run(text: &str) -> String {
 /// Küçük resim listesindeki (küçükten büyüğe sıralı) en büyük görsel; liste 4500 px'e kadar
 /// çıktığı için 2048 px'i aşmayan sonuncu seçilir. Protokolsüz adresler `https:` ile tamamlanır.
 fn best_thumbnail(value: Option<&Value>) -> Option<String> {
-    let thumbs: Vec<(u64, &str)> = value?
-        .get("thumbnails")?
+    let value = value?;
+    let thumbs: Vec<(u64, &str)> = value
+        .get("thumbnails")
+        .or_else(|| value.get("sources"))?
         .as_array()?
         .iter()
         .filter_map(|thumb| {
@@ -464,6 +581,83 @@ mod tests {
     fn pages_without_a_post_are_errors() {
         assert!(post_from_html("x", "<html></html>", NOW).is_err());
         assert!(post_from_html("x", "var ytInitialData = {\"a\":1};", NOW).is_err());
+    }
+
+    /// Canlı izleme sayfasından kısaltılmış.
+    const SHORT: &str = r#"<script>var ytInitialPlayerResponse = {"videoDetails":{
+        "videoId":"_ZUqEla8nko","title":"Guess *The* Flag","lengthSeconds":"54","author":"MrBeast",
+        "channelId":"UCX6OQ3DkcsbYNE6H8uQQuVA",
+        "thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/_ZUqEla8nko/maxresdefault.jpg","width":1920}]}},
+        "microformat":{"playerMicroformatRenderer":{"publishDate":"2026-12-19T09:00:17-08:00",
+        "likeCount":"2838196","viewCount":"186588735","ownerProfileUrl":"http://www.youtube.com/@MrBeast","isFamilySafe":true}}};</script>
+        <script>var ytInitialData = {"x":[{"videoOwnerRenderer":{"thumbnail":{"thumbnails":[
+        {"url":"https://yt3.ggpht.com/a=s176","width":176}]}}}]};</script>"#;
+
+    #[test]
+    fn short_becomes_a_video_card() {
+        let post = short_from_html("_ZUqEla8nko", SHORT).unwrap();
+        assert_eq!(post.url, "https://www.youtube.com/shorts/_ZUqEla8nko");
+        assert_eq!(post.author.name, "MrBeast");
+        assert_eq!(post.author.handle, "MrBeast");
+        assert_eq!(
+            post.author.avatar.as_deref(),
+            Some("https://yt3.ggpht.com/a=s176")
+        );
+        assert_eq!(post.text, "Guess \\*The\\* Flag");
+        assert_eq!(post.created_at, Some(1_797_699_617));
+        assert_eq!(post.stats.likes, 2_838_196);
+        assert_eq!(post.stats.views, Some(186_588_735));
+        assert!(!post.sensitive);
+        assert_eq!(post.media.len(), 1);
+        assert_eq!(post.media[0].kind, MediaKind::Video);
+        assert_eq!(
+            post.media[0].url,
+            "https://xyyoutube.com/proxy/video/_ZUqEla8nko?shorts=1"
+        );
+        assert_eq!(post.media[0].duration, Some(54));
+
+        let redirected = SHORT.replace(
+            r#""videoOwnerRenderer":{"thumbnail":{"thumbnails""#,
+            r#""reelChannelBarViewModel":{"avatarViewModel":{"image":{"sources""#,
+        );
+        let redirected = redirected.replace("\"width\":176}]}}", "\"width\":176}]}}}");
+        assert_eq!(
+            short_from_html("_ZUqEla8nko", &redirected)
+                .unwrap()
+                .author
+                .avatar
+                .as_deref(),
+            Some("https://yt3.ggpht.com/a=s176"),
+            "yönlendirilen /shorts/ sayfası"
+        );
+
+        let adult = SHORT.replace("\"isFamilySafe\":true", "\"isFamilySafe\":false");
+        assert!(short_from_html("_ZUqEla8nko", &adult).unwrap().sensitive);
+    }
+
+    #[test]
+    fn long_or_unreadable_videos_are_not_shorts() {
+        let long = SHORT.replace("\"54\"", "\"181\"");
+        assert!(short_from_html("_ZUqEla8nko", &long).is_err());
+        assert!(short_from_html("_ZUqEla8nko", "<html></html>").is_err());
+        assert_eq!(
+            short_id("https://www.youtube.com/shorts/_ZUqEla8nko"),
+            Some("_ZUqEla8nko")
+        );
+        assert_eq!(short_id("https://www.youtube.com/shorts/short"), None);
+        assert_eq!(short_id("https://www.youtube.com/post/_ZUqEla8nko"), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live YouTube and xyyoutube access; run explicitly"]
+    async fn live_short() {
+        let post = fetch_short(&reqwest::Client::new(), "_ZUqEla8nko")
+            .await
+            .expect("Shorts okunmalı");
+        println!("{post:#?}");
+        assert_eq!(post.author.handle, "MrBeast");
+        assert!(post.author.avatar.is_some());
+        assert!(post.stats.views.is_some());
     }
 
     #[tokio::test]
