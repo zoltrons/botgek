@@ -24,14 +24,14 @@ card ([shop.md](shop.md)).
   - Price: lines consisting only of an amount, from the title to "Ek Hizmetler" / "Şimdi Al". The first amount
     is the price to pay, the last one (if higher) the old price; the discount is computed from both.
     Instalments and extra services are not read.
-  - "Kampanyalı Fiyat" becomes a badge below the price; "Son N Ürün!" → **Son N adet**.
+  - "Kampanyalı Fiyat" becomes a badge below the price; "Son N Ürün!" → **Only N left**.
   - Delivery: the "…kapında" line; free with "Ücretsiz Kargo", only the date with conditional shipping ("350
     TL ve Üzeri").
   - Seller: first `/magaza/` link. Details: key/value pairs of the first "… Özellikleri" section (at most 6,
     long ones skipped).
   - Image: first `/prod/` product image without `mnresize/W/H/`.
   - The button address is the product path in the review link (an old id may redirect to another product).
-- Card: orange `#F27A1A`, "Trendyol'da aç" button. The page has no return period.
+- Card: orange `#F27A1A`, "Open on Trendyol" button. The page has no return period.
 
 ## Invariants
 

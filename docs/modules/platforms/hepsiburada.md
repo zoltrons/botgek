@@ -29,7 +29,7 @@ Turns Hepsiburada product links (`hepsiburada.com` / `m.hepsiburada.com` `/{name
   - Details: selected variants ("SSD Kapasitesi: 512 GB", without text in parentheses) and the "Ürün
     Bilgileri" pairs; "Yok" and long values are skipped, at most 6.
   - Image: first `productimages.hepsiburada.net/s/N/{size}/ID.jpg` of the gallery with the size set to `1500`.
-- Color `#FF6000`, "Hepsiburada'da aç" button. Return period and stock are not read.
+- Color `#FF6000`, "Open on Hepsiburada" button. Return period and stock are not read.
 
 ## When changing
 

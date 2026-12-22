@@ -29,10 +29,10 @@ Data comes from public pages without a key:
 | Profile | `/{user}/` | No JSON-LD. From the HTML: display name, avatar, badge (Pro/Patron/HQ), bio, statistics, location, external links, favorite films, recent activity. | Blue `0x40BCF4` |
 
 - A review with a spoiler warning has its text behind `||...||`, joined into one paragraph and cut at
-  `SPOILER_LIMIT` (280) with a "Devamını oku" link.
-- The review/diary card is a single section: `**Name** izledi|inceledi`, linked film title (`###`), day linked
+  `SPOILER_LIMIT` (280) with a "Read more" link.
+- The review/diary card is a single section: `**Name** watched|reviewed`, linked film title (`###`), day linked
   to the entry (without the year if it is the current one) + stars + rewatch + heart, poster beside it; the
-  text follows after a divider. The badge logo sits beside the name. "İncelemeyi/Kaydı aç" and "Filmi aç" are
+  text follows after a divider. The badge logo sits beside the name. "Open review/entry" and "Open film" are
   right below the card (`CustomCard::buttons`).
 - A custom poster chosen by the user (`preferredAlternativePosterId`) is resolved from the entry page.
 - On a film card the details are one block: original title, director, cast (`MAX_CAST` = 3), then
@@ -81,7 +81,7 @@ query asks account by account (about 20-30 s for 50 accounts).
   `/diary/` is read too (newest first): the rating from the newest rated entry, the heart from the newest
   entry (`latest_diary_viewing`). If the diary returns 403/429/503 the account counts as unreadable; if it is
   empty the main page's entry is used.
-- The response is a V2 card (`who_watched_card`). The list is cut at 3800 characters with "… ve N kişi daha".
+- The response is a V2 card (`who_watched_card`). The list is cut at 3800 characters with "… and N more".
   The footer counts the watchers and unreadable accounts.
 
 ## Invariants

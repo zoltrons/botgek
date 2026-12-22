@@ -13,7 +13,7 @@ shop product card: if `CustomCard.embed` is set the body is a classic embed + bu
 | `builtin/render.rs` | `RenderOptions`, `plan_media`, `resolve_media`, visibility (`apply_visibility`), number formatting, markdown escaping. |
 | `builtin/v2.rs` | `V2Card` and the component tree of the card. |
 | `builtin/components.rs` | Components V2 type codes and shared parts. |
-| `builtin/pager.rs` | ◀ ▶ gallery pages and "Devamını oku" text pages. |
+| `builtin/pager.rs` | ◀ ▶ gallery pages and "Read more" text pages. |
 | `builtin/media.rs` | Media downloads, file name and MIME, Discord file limit, `is_twimg_mp4`. |
 
 ## Input and output
@@ -56,16 +56,16 @@ at level 3 (`guild_file_limit`). For an interaction response Discord's `attachme
 The user's note goes **outside** the card, on top, as a `Text Display` (the V2 flag forbids `content`). Inside
 the card, in order:
 
-1. For a reply, the context (`reply_context`): small gray `-#` lines and a thin divider. `╭ Thread'in devamı ·
-   [önceki gönderi]` for the author's own thread, otherwise `╭ [Yanıtlanan]: **Name** @user`, followed by at
+1. For a reply, the context (`reply_context`): small gray `-#` lines and a thin divider. `╭ Continues a thread ·
+   [previous post]` for the author's own thread, otherwise `╭ [In reply to]: **Name** @user`, followed by at
    most 3 lines / 220 characters of the parent's text if the platform supplied it. A hidden card omits the
    text.
 2. Author line: bold name, regular username (`**Name** ✓ [@user](profile)`). A name equal to the username is
    written once. An OG-only post has no author line. Reddit's top line is small and gray: `-#
    **[r/sub](subreddit)** • flair • Posted by u/user`.
 3. Post text. A Reddit title is `### Title` (bold when hidden). The first `REDDIT_PREVIEW_CHARS` (600)
-   characters of a Reddit body are visible and the rest sits in the collapsible "Devamını göster"; beyond
-   `REDDIT_BODY_LIMIT` (2500), or the remaining text budget, a "Devamını oku" button opens the pages. In
+   characters of a Reddit body are visible and the rest sits in the collapsible "Show more"; beyond
+   `REDDIT_BODY_LIMIT` (2500), or the remaining text budget, a "Read more" button opens the pages. In
    plain-text sources a line-start `>`, `#`, `-#` is escaped (`escape_block_markers`).
 4. The post's own media gallery, **above** the quote.
 5. Divider and quote block: `> **Name** ✓ [@user](quote link) · <t:…:R>` and at most `QUOTE_LINES` (6) lines

@@ -35,7 +35,7 @@ Amazon's promo strip as the thumbnail.
 - The title is split at the first `, `: the first part is the product name, the rest goes into the details,
   completed from the two-column tables. At most 6 details (`MAX_SPECS`); a table row that does not fit uncut
   is skipped.
-- Card: see [shop.md](shop.md). Specific to Amazon: orange `#FF9900`, the "Amazon'da aç" button (clean
+- Card: see [shop.md](shop.md). Specific to Amazon: orange `#FF9900`, the "Open on Amazon" button (clean
   `/dp/ASIN`) and the return period in the footer.
 
 ## Invariants

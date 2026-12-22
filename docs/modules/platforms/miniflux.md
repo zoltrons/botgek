@@ -15,9 +15,9 @@ OpenGraph tags, so Discord's own preview is empty.
   subfolders work.
 - The page is fetched with `safe_http`; title, source, author, first image and `entry-content` are read. The
   page's date has no timezone and is converted with `MINIFLUX_UTC_OFFSET` (default `+03:00`).
-- Text up to 1000 characters (`PREVIEW_CHARS`) is shown in full with only the "Makaleyi aç" button.
-- A longer article that fits on one page has its rest in the collapsible "Devamını göster". Beyond that
-  "Devamını oku" switches the message in place to pages of 3500 characters (`PAGE_CHARS`), split at a
+- Text up to 1000 characters (`PREVIEW_CHARS`) is shown in full with only the "Open article" button.
+- A longer article that fits on one page has its rest in the collapsible "Show more". Beyond that
+  "Read more" switches the message in place to pages of 3500 characters (`PAGE_CHARS`), split at a
   paragraph/line/space: `◀ n/N ▶ Daralt`. `less` returns to the summary. Body and button row are found by
   their fixed `id`s (7401, 7402); a spoiler wrapper is kept.
 - `html_to_text` converts the article to Discord markdown: headings, bold/italics/code/links/lists are kept,

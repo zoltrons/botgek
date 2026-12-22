@@ -116,7 +116,7 @@ file under `mod tests`.
 | `src/converters/builtin/render.rs` | Media plan, downloads, visibility decision, number formatting. |
 | `src/converters/builtin/components.rs` | Components V2 type codes and shared parts (`text`, `section`, `thumbnail`, `separator`, `row`, `link_button`). |
 | `src/converters/builtin/v2.rs` | Components V2 card body (`build_payload`). |
-| `src/converters/builtin/pager.rs` | ◀ ▶ gallery pages for posts with more than 10 images; "Devamını oku" text pages of Reddit and Steam news (ephemeral). |
+| `src/converters/builtin/pager.rs` | ◀ ▶ gallery pages for posts with more than 10 images; "Read more" text pages of Reddit and Steam news (ephemeral). |
 | `src/converters/builtin/avatar_emoji.rs` | Uploads X author avatars as application emojis and caches them. |
 | `src/converters/builtin/media.rs` | Media downloads, file name/MIME, Discord file limit, `is_twimg_mp4`. |
 | `src/converters/builtin/animated_webp.rs` | `/make-gif`: X MP4 ─► animated WebP (OpenH264 + libwebp). |
@@ -149,7 +149,7 @@ file under `mod tests`.
 | `src/converters/builtin/facebook.rs` | Facebook post/video/reel. |
 | `src/converters/builtin/youtube.rs` | YouTube Shorts and community posts. |
 | `src/converters/builtin/letterboxd.rs` | Letterboxd film/review/profile cards, diary RSS parsing. |
-| `src/converters/builtin/miniflux.rs` | Miniflux share card + "Devamını oku" button. |
+| `src/converters/builtin/miniflux.rs` | Miniflux share card + "Read more" button. |
 | `src/converters/builtin/amazon.rs` | Amazon product page (datacat Markdown) ─► `Product`. |
 | `src/converters/builtin/trendyol.rs` | Trendyol product page ─► `Product`. |
 | `src/converters/builtin/hepsiburada.rs` | Hepsiburada product page ─► `Product`. |

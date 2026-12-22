@@ -32,7 +32,7 @@ Turns Bluesky (AT Protocol) posts with their links, image/video embeds, quote an
   `app.bsky.unspecced.getPostThreadV2`. If the request fails the mark stays on and the next share tries again.
 - An adult content label (`has_adult_label`) sets `sensitive`.
 - A repost gets the label `Repost • {user}`. If the parent of a reply is missing the footer keeps the label
-  `Yanıt`.
+  `Reply`.
 - Without `replyCount` the replies returned in the thread are counted.
 - `alt` texts of images and videos go to `Media::alt`.
 

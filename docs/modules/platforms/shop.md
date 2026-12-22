@@ -25,7 +25,7 @@ columns and the timestamp shows in the viewer's local time.
 - Inline fields: details, at most 6.
 - Footer: seller (if different from the brand) · return period; timestamp = when the price was read (only with
   a price).
-- Color of the shop; button "Amazon'da aç" / "Trendyol'da aç" / "Hepsiburada'da aç".
+- Color of the shop; button "Open on Amazon" / "Open on Trendyol" / "Open on Hepsiburada".
 - Category rank, monthly sales and the 5-star share are left out on purpose (the owner's decision).
 
 ## Invariants

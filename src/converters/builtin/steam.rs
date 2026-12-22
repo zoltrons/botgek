@@ -48,7 +48,7 @@ const DESCRIPTION_PREVIEW: usize = 160;
 const MAX_TAGS: usize = 3;
 const MAX_DEVELOPERS: usize = 2;
 const YEAR: i64 = 365 * 86_400;
-/// Tags that are content warnings rather than genres (Çıplaklık, Cinsel İçerik, Vahşet, Şiddet):
+/// Tags that are content warnings rather than genres (nudity, sexual content, gore, violence):
 /// they must not take up space on the genre line.
 const CONTENT_TAGS: [u64; 4] = [6650, 12095, 4345, 4667];
 

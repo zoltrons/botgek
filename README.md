@@ -28,7 +28,7 @@ or English. Server settings are managed in Discord with `/settings`.
 | Facebook | Posts, videos, reels |
 | YouTube | Shorts, community posts |
 | Letterboxd | Films, reviews, profiles |
-| Miniflux | Share links; long articles open with a "Devamını oku" (read more) button |
+| Miniflux | Share links; long articles open with a "Read more" button |
 | Amazon | Products (`amazon.com.tr`, `amzn.eu`): price, rating, details |
 | Trendyol | Products (`trendyol.com/…-p-{id}`) |
 | Hepsiburada | Products (`hepsiburada.com/…-p-{SKU}`, `-pm-`) |

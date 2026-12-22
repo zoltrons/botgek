@@ -32,7 +32,7 @@ and a comment link into a reply card. Merges the picture and sound of a video in
   (`/r/{sub}/s/{code}`) is requested with a browser User-Agent and the ids, including a comment id, are read
   from the final permalink (`resolve_permalink`).
 - For a comment link (`.../comment/{id}`) the card is the comment itself (`reply_card`): author, text and
-  score from the comment, `extra_label` `Yanıt • u/...`. The quote holds the parent comment (if any) and at
+  score from the comment, `extra_label` `Reply • u/...`. The quote holds the parent comment (if any) and at
   the bottom the post title; the post's media go to the gallery. The parent comes from the `reddit_gql` branch
   (`isFocusedThreadOnly: false`); on the unauthenticated path only the post is quoted.
 - A video in a comment (`VideoAsset`) has only an HLS list: for the two comments shown the list is read and
@@ -44,7 +44,7 @@ and a comment link into a reply card. Merges the picture and sound of a video in
   The score is in `Stats.likes`.
 - An external link goes out with its domain name; `enrich` adds title and site after the card is sent (3 s
   limit).
-- A body over 2500 characters is shortened with a "Devamını oku" button (`rtext:` + `compact_path`) that opens
+- A body over 2500 characters is shortened with a "Read more" button (`rtext:` + `compact_path`) that opens
   the full text in a message visible only to the clicking user, in ◀ ▶ pages of 3500 characters
   (`pager::text_page`). The limit drops to the space left by the rest of the card (at least 700), so neither
   the note nor the body is cut without a button.

@@ -28,14 +28,14 @@ searches the store.
 - Three requests in parallel, for the Turkish store (`TR`, US dollars), with texts in the card's language:
   - `IStoreBrowseService/GetItems` (no key): name, description, developer, release, platform, Steam Deck,
     review summary, images, current price, end of the discount. If it fails there is no card.
-  - `IStoreService/GetTagList`: tag names, once per process. Content warning tags (Çıplaklık, Cinsel İçerik,
-    Vahşet, Şiddet) stay out of the genre line.
+  - `IStoreService/GetTagList`: tag names, once per process and language. Content warning tags (nudity, sexual content,
+    gore, violence) stay out of the genre line.
   - `ISteamUserStats/GetNumberOfCurrentPlayers`: players right now.
 - Thumbnail: `hero_capsule` (374×448, the closest to a square, which V2 crops to), otherwise
   `library_capsule_2x` / `library_capsule` / `main_capsule`.
 - Price history: SteamDB `api/GetPriceHistory/?appid=&cc=tr` through the datacat proxy (SteamDB answers direct
   requests with 403), only for games with a price. The anonymous history covers ~2 years, so the card says
-  "son 2 yılda" and never claims all time.
+  "past 2 years" and never claims all time.
   - SteamDB blocks the proxy at times, and datacat then queues a request for **up to 60 s** for its browser
     quota. The request is therefore made once (every retry uses the same shared quota), with a 75 s timeout,
     in a background task (one per game, `IN_FLIGHT`). A shorter timeout would cut it off and waste the quota.
@@ -43,11 +43,11 @@ searches the store.
     message is edited** when it arrives (`steam::needs_enrichment` / `steam::enrich`).
   - A successful history is cached for 3 h, a failure for 10 min. If the cached history is stale Steam's
     current price is appended.
-- Closed, the card shows only what helps to decide: title, dimmed details (developer · release · Erken
-  Erişim), rating line, description (240 characters, otherwise up to a sentence end near 160), `#` price and
-  the discount line. The collapsible "Ayrıntılar" has the history lines, review count, genres (at most 3),
-  platform and Steam Deck. Below: "Steam'de aç" + "SteamDB". A free game shows `# Ücretsiz`; an unreleased one
-  has no price section but "Çıkış: …".
+- Closed, the card shows only what helps to decide: title, dimmed details (developer · release · Early
+  access), rating line, description (240 characters, otherwise up to a sentence end near 160), `#` price and
+  the discount line. The collapsible "Details" has the history lines, review count, genres (at most 3),
+  platform and Steam Deck. Below: "Open on Steam" + "SteamDB". A free game shows `# Free`; an unreleased one
+  has no price section but "Release: …".
 
 ### News and announcements
 
@@ -56,8 +56,8 @@ searches the store.
 - `store.steampowered.com/events/ajaxgetpartnerevent/?appid=&event_gid=|announcement_gid=&lang_list=` (no
   key) returns the card's language first (Turkish or English), then the other (`language_order`).
 - Card: `##` plain title, `-#` details (game · type · date), cover (`jsondata.localized_capsule_image`,
-  otherwise the first image in the body), the first ~400 characters and the rest under "Devamını göster",
-  "Steam'de aç" + "Oyun sayfası". A body over 3200 characters ends with "Devamını oku" (`rtext:` +
+  otherwise the first image in the body), the first ~400 characters and the rest under "Show more",
+  "Open on Steam" + "Game page". A body over 3200 characters ends with "Read more" (`rtext:` +
   `steam_news::compact_path`), which opens pages as on Reddit.
 - Types: 12 patch notes, 13 update, 14 major update, 28 news, anything else announcement.
 - BBCode: headings become bold lines; `[b]/[i]/[u]/[strike]`, `[url]`, `[list]/[*]` and `[spoiler]` are
