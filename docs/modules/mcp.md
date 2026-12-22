@@ -15,7 +15,7 @@ protocol versions, limits and call examples are in [MCP.md](../MCP.md).
   headers are checked before the body: Bearer token, `Origin`, protocol version.
 - Every tool is defined with its schema in `tool_definitions` and dispatched by `call_tool`. `tool_result`
   wraps the response in `content` with an error flag.
-- `convert_preview` uses the panel's HTTP client and the `builtin::fetch` path. `post_json` summarizes the
+- `convert_preview` uses the bot's HTTP client and the `builtin::fetch` path. `post_json` summarizes the
   output with a limited quote depth.
 
 ## Invariants

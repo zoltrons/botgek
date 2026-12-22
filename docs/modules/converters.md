@@ -43,6 +43,7 @@ returns `false`, the original message stays and the caller can go on to the AI f
 A single consumer empties the queue. It takes a job only when a slot is free (`CONVERSION_WORKERS` = 8) and
 runs each in its own `tokio::spawn` task, so a panic loses only that card. Without a free slot jobs wait in
 the channel, which keeps the backpressure. Each job calls `builtin::handle`, which has its own limit of 16.
+One server can hold at most 16 jobs, running and queued (`GUILD_JOBS`), so a link flood leaves room for others.
 
 ### Interaction flow (`convert_now`)
 
@@ -60,7 +61,7 @@ Differences from the automatic flow:
 ## Invariants
 
 - A new `Platform` variant needs `display_name`, `builtin::platform_key`, the `builtin::fetch` dispatch, the
-  `settings` module key and the panel. The compiler catches the first three.
+  `settings` module key. The compiler catches the first three.
 - When the queue is full a job is rejected explicitly, never silently delayed.
 - `parse_message` is pure and uses no network.
 

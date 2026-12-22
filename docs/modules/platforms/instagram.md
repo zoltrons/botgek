@@ -37,7 +37,7 @@ Three endpoints are requested in **parallel** (`tokio::join!`), so the total lat
 
 ## Invariants
 
-- `INSTAGRAM_SESSIONID` is read only from `.env` and never reaches `settings.json`, panel, MCP or logs.
+- `INSTAGRAM_SESSIONID` is read only from `.env` and never reaches `settings.json`, MCP or logs.
 - The path without a cookie must keep working; session data only enriches.
 - `build_post` merges the three sources; a missing one does not block the others.
 

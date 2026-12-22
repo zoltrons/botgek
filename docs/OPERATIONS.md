@@ -10,21 +10,17 @@ Deployment, updates, backups, monitoring and performance measurements. For confi
 - The container runs as the non-root user `1000:1000`.
 - The root file system is read-only; only the `/app/data` volume is writable. `/tmp` is a 16 MB tmpfs.
 - All Linux capabilities are dropped (`cap_drop: ALL`) and `no-new-privileges` is on.
-- The panel port is published only on the **host's 127.0.0.1**; inside the container `WEB_BIND=0.0.0.0` is used.
+- The HTTP port is published only on the **host's 127.0.0.1**; inside the container `WEB_BIND=0.0.0.0` is used.
 - The memory limit is 256 MB; logs use the `local` driver and rotate at 10 MB × 3 files.
 - `restart: unless-stopped` is set.
 
-Reach the panel of a remote machine through an SSH tunnel:
+To reach the MCP endpoint of a remote machine use an SSH tunnel:
 
 ```sh
 ssh -L 3000:127.0.0.1:3000 user@server
 ```
 
-For HTTPS in production put a reverse proxy (Caddy, Nginx, Traefik) in front and set `WEB_SECURE_COOKIE=true`.
-The proxy must add `X-Forwarded-For`: the login rate limit reads the client address from it, and without the
-header all visitors count as one address. If the panel is also open to the local network, put the proxy's
-address into `WEB_TRUSTED_PROXIES`; otherwise a client on the network could forge the header and bypass the
-limit.
+For HTTPS put a reverse proxy (Caddy, Nginx, Traefik) in front.
 
 ### Updating
 
@@ -36,11 +32,41 @@ docker compose up -d
 
 To build from source run `docker compose up -d --build`; this takes long on a Raspberry Pi.
 
+### Upgrading to the version with `/settings`
+
+This version removes the web panel and moves the server settings into the database (schema 4). Back up
+`settings.json` and the SQLite file first.
+
+- On first start the server records move from `settings.json` to the database. The old file stays next to it as
+  `settings.json.schema3.bak` (only written if there were server records).
+- `ADMIN_TOKEN`, `WEB_SECURE_COOKIE` and `WEB_TRUSTED_PROXIES` are no longer used. Remove them from `.env`.
+- Commands have new English base names (`/convert`, `/duel`, …). Turkish clients still see Turkish names.
+- After the first start, use MCP `settings_patch`:
+  - Set `ai_guilds`. The AI chat is off in every server that is not listed.
+  - Set `guilds.<id>.language` to `"tr"` for existing Turkish servers. Without it, a server whose Discord
+    language is English gets English cards for users whose language is not known yet.
+
+  ```json
+  { "patch": { "ai_guilds": ["<server-id>"], "guilds": { "<server-id>": { "language": "tr" } } } }
+  ```
+
+- An existing `settings.json` keeps its explicit `engine.translation_target` (usually `"tr"`). That stays the
+  default for new servers until you set it to `"auto"`.
+
+Rollback: stop the bot, copy `settings.json.schema3.bak` over `settings.json`, set `ADMIN_TOKEN` again and start
+the previous image. The old version does not read the server settings in the database, so changes made after the
+upgrade are not visible to it. If you upgrade again, records already in the database win over the file.
+
+```sh
+docker compose stop botgek
+docker run --rm -v botgek_botgek-data:/data alpine cp /data/settings.json.schema3.bak /data/settings.json
+```
+
 ### Moving an existing installation
 
 - The `settings.json` in the root directory is mounted read-only as `/app/settings.legacy.json`.
 - On first start it is imported if `/app/data/settings.json` does not exist.
-- Later panel saves go to the file in the `botgek-data` volume; the old file on the host is no longer updated.
+- Later saves go to the `botgek-data` volume; the old file on the host is no longer updated.
 - Back up the settings and SQLite files before updating.
 - `docker compose down -v` deletes the persistent volume; do not use it for normal updates.
 
@@ -64,7 +90,8 @@ docker run --rm -v botgek_botgek-data:/data -v "$PWD":/backup alpine \
 docker compose start botgek
 ```
 
-To restore, put the settings file at the path given by `BOTGEK_SETTINGS_PATH`.
+To restore, put the settings file at the path given by `BOTGEK_SETTINGS_PATH`. Server settings are in the SQLite
+file, not in `settings.json`.
 
 ## Health endpoints and monitoring
 
@@ -72,15 +99,14 @@ To restore, put the settings file at the path given by `BOTGEK_SETTINGS_PATH`.
 | --- | --- | --- |
 | `GET /api/health` | None | Liveness: only says that the HTTP server is up. Returns `OK`. |
 | `GET /api/ready` | None | Checks the Discord connection and persistent SQLite access; `503` if broken. The body has only two booleans. |
-| `GET /api/metrics` | Required | Success/error per platform, latency histogram, cache hits, overloads, Discord REST, conversion phases, upstream hosts, SQLite, gateway and process metrics. MCP `bot_diagnostics` reads it by section. Reset on restart; contains no users, data or tokens. |
-| `GET /api/logs` | Required | The newest 200 entries at `info` and above in the in-memory log ring; "Recent events" in the panel. May contain post URLs. |
 | `POST /mcp` | `MCP_TOKEN` (Bearer) | Development/diagnostics MCP endpoint; `503` without a token. See [MCP.md](MCP.md). |
 
 `/api/health` alone does not prove that the bot is connected to Discord; orchestration should use `/api/ready`.
-The image's `HEALTHCHECK` does so with `botgek --healthcheck`: if the WebUI is on, it polls
-`WEB_PORT/api/ready` at the `WEB_BIND` address (`127.0.0.1` for `0.0.0.0`). If the WebUI does not start
-(`ADMIN_TOKEN` empty or invalid, broken `WEB_BIND`) the container counts as healthy. The state is shown by
+The image's `HEALTHCHECK` does so with `botgek --healthcheck`, which polls `WEB_PORT/api/ready` at the `WEB_BIND` address (`127.0.0.1` for `0.0.0.0`).
+If `WEB_BIND` is invalid the HTTP server does not start and the container counts as healthy. The state is shown by
 `docker ps`; `restart: unless-stopped` does not restart an unhealthy container by itself.
+
+Metrics and logs are read through MCP (`bot_diagnostics`, `bot_logs`).
 
 ### Logging
 
@@ -123,7 +149,7 @@ Discord; its timings depend on upstream cache, location and network.
 
 | Workflow | When | What it does |
 | --- | --- | --- |
-| `build-release.yml` | push to `main`, `v*` tag, PR, manual | Tests, fmt, Clippy, panel tests; then the arm64 package and Docker image. PRs only build. |
+| `build-release.yml` | push to `main`, `v*` tag, PR, manual | Tests, fmt, Clippy; then the arm64 package and Docker image. PRs only build. |
 | `quality.yml` | PRs/pushes that change code | RustSec `cargo audit`; an informational LCOV coverage report (no threshold) on the main branch and manual runs. |
 | `release.yml` | Manual | Version bump, `Cargo.toml`/`Cargo.lock`, tests, `chore(release): vX.Y.Z` commit, annotated tag and the release chain. |
 
@@ -150,10 +176,10 @@ gateway is updated, and do not assume the dependency audit passes without its CI
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| Panel does not open | `ADMIN_TOKEN` missing or shorter than 32 characters, or invalid `WEB_BIND` | Fix `.env` and restart; look for `WebUI disabled` in the log. |
+| `/mcp` or health endpoints unreachable | Invalid `WEB_BIND` or port in use; for MCP, `MCP_TOKEN` missing or too short | Fix `.env` and restart; look for `HTTP server` or `MCP` in the log. |
 | Bot does not start | SQLite cannot be opened, or a broken settings file | Check volume permissions and the log. |
 | `/api/ready` returns 503 | SQLite not accessible or Discord disconnected | Check volume permissions and logs. |
 | No card is sent | Message Content Intent off, missing permission, or capacity full | Check the portal and permissions, and the logs. |
-| Original message is not deleted | No **Manage Messages**, `DELETE_ORIGINAL=false`, or the panel setting is off | Grant the permission or change the setting. |
+| Original message is not deleted | No **Manage Messages**, `DELETE_ORIGINAL=false`, or deletion is off in `/settings` | Grant the permission or change the setting. |
 | Reels do not play on the card | `INSTAGRAM_SESSIONID` empty or expired | Set a new `sessionid` cookie; the log shows a session error when it expires. |
 | Commands are missing | No `applications.commands` in the invite link | Invite the bot again with the right scope. |

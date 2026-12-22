@@ -2,7 +2,7 @@
 
 ## Purpose
 
-In-process counters and latency distributions, read by the panel's `/api/metrics` endpoint and the MCP tools.
+In-process counters and latency distributions, read by the MCP tools.
 There is no external metrics system.
 
 ## Files

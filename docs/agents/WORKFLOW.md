@@ -5,6 +5,9 @@ exceed 2000. Guessing or rereading files from the top is expensive; the order be
 
 Routing table and file map: [MAP.md](MAP.md).
 
+Optional and local: `.discord-docs/` (untracked, start at `MAP.md` and `BOT-RULES.md`) mirrors the Discord docs.
+The source is <https://docs.discord.com/developers/intro>.
+
 ## 1. Reading order
 
 1. **`AGENTS.md`** is loaded automatically; do not read it again.
@@ -38,7 +41,7 @@ scripts/outline.sh src/settings.rs         # outline of a file with line numbers
 scripts/outline.sh --find get_message_settings # where a definition is
 scripts/outline.sh --refs BuiltinPost      # which files use it, how often
 git grep -n 'SETTINGS_SCHEMA_VERSION' -- 'src/*' 'docs/*'
-git grep -n '\.route(' -- src/web/mod.rs   # panel API endpoints
+git grep -n '\.route(' -- src/web.rs       # HTTP endpoints
 git grep -n 'live_' -- 'src/*.rs'          # live (network) tests
 ```
 
@@ -56,7 +59,6 @@ reading code.
    | Text, comment, doc | Nothing to run |
    | Behavior of one module | `cargo fmt --all` + `cargo test --locked <module>` ("Verify" in MAP) |
    | Settings schema, platform, shared pipeline | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` |
-   | Panel (`web/ui/`) | `node --check src/web/ui/app.js` + `node --test tests/web-ui.test.cjs` |
    | File added/deleted/moved | `scripts/outline.sh --check` |
 
 4. Normal tests use no network. Tests with the `live_` prefix are `#[ignore]` and run only on request
@@ -67,15 +69,13 @@ reading code.
 
 ## 5. Common pitfalls in this repository
 
-- **Language:** code, comments, logs, docs and the panel are in English. Text shown **in Discord** (cards,
-  command names and descriptions, replies, owner DMs) and the AI prompts are in Turkish. Patterns that read
+- **Language:** code, comments, logs and docs are in English. Text shown **in Discord** (cards, command names
+  and descriptions, replies) is Turkish and English through `Lang::pick`; the AI prompts and owner DMs are in Turkish. Patterns that read
   Turkish pages (Amazon, Trendyol, Hepsiburada, Steam) and their fixtures stay in the page's language.
 - **Error text:** text for users contains no secrets; details go only to the log.
 - **Network code:** every new network call defines a timeout, a response size limit and its error behavior. URLs
   from user input go through the `safe_http` rules.
 - **Platform modules** know nothing about Discord, settings or card layout; they only return `BuiltinPost`.
-- **Settings resolution lives in two places:** `settings.rs` and `web/ui/app.js`. If one changes, so do the
-  fixture (`tests/fixtures/settings-resolution.json`) and the other implementation.
 - **Budgets are documented:** if you change a time or capacity constant, fix the table in
   `docs/ARCHITECTURE.md`.
 - **Commit message:** `fix(commands): …`, `feat(card): …`, `docs: …`.

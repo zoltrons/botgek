@@ -9,9 +9,9 @@ translated with X's own translation.
 
 | File | Content |
 | --- | --- |
-| `builtin/twitter.rs` | Sources, parallel fetching, merging, link preview, sources for `/gif-yap`. |
+| `builtin/twitter.rs` | Sources, parallel fetching, merging, link preview, sources for `/make-gif`. |
 | `builtin/avatar_emoji.rs` | Uploads the avatars of author and quoted author as application emojis; the card writes `<:xav_…:id>` before the name. |
-| `builtin/translate.rs` | Only decides which posts are translated, and the Turkish translation note. No network. |
+| `builtin/translate.rs` | Only decides which posts are translated, and the translation note. No network. |
 | `builtin/twitter/tests.rs` | Table-driven tests with virtual time (`start_paused`). |
 
 ## Input and output
@@ -25,7 +25,7 @@ translated with X's own translation.
 | Source | Endpoint | Role |
 | --- | --- | --- |
 | FxTwitter | `api.fxtwitter.com` | Main source. Full text, media, quote, metrics with views, community note, translation. |
-| vxTwitter | `api.vxtwitter.com` | The only fallback, data only. No views, long text cut off. `/dönüştür kaynak:vxTwitter` makes it the main source (FxTwitter is then the fallback). |
+| vxTwitter | `api.vxtwitter.com` | The only fallback, data only. No views, long text cut off. `/convert source:vxTwitter` makes it the main source (FxTwitter is then the fallback). |
 
 Flow (`fetch`, `first_data`, `fx_once`):
 
@@ -39,8 +39,8 @@ Flow (`fetch`, `first_data`, `fx_once`):
 3. After the card is sent `enrich` fills in the missing translation and the gaps of Vx (views, community note,
    cut-off text; `complete_from_fx`) from the same Fx response (`FX_TIMEOUT` 8 s). The card is edited only if
    something visible changes.
-4. The translation is only X's own (Grok). Turkish and English posts are not translated when the target is
-   Turkish.
+4. The translation is only X's own (Grok). Posts in the target language or in a `translation_skip` language
+   (default `en`) are not translated.
 5. Without any data after 3 s (`FETCH_FIRST_DATA_BUDGET`) the conversion is abandoned and the original message
    stays.
 6. If the post has no media but an external link, `enrich` adds a link preview (`LINK_PREVIEW_TIMEOUT` 2 s;
@@ -56,8 +56,8 @@ media links.
 
 ### Translation decision (`translate.rs`)
 
-Undetermined languages (`und`, `zxx`, `mul`, ...) count as unknown. The card gets a Turkish note that follows
-vowel harmony (`İngilizce'den çevrildi`), with names from a table.
+Undetermined languages (`und`, `zxx`, `mul`, ...) count as unknown. The card gets a note in its language:
+`Translated from Japanese`, or in Turkish with vowel harmony (`Japonca'dan çevrildi`). Names come from a table.
 
 ### Avatar emojis (`avatar_emoji.rs`)
 
@@ -73,7 +73,7 @@ vowel harmony (`İngilizce'den çevrildi`), with names from a table.
 
 ## Invariants
 
-- X data comes from FxTwitter; vxTwitter is the fallback, or the main source through `/dönüştür kaynak:`.
+- X data comes from FxTwitter; vxTwitter is the fallback, or the main source through `/convert source:`.
 - An incomplete result is not cached.
 - The quote chain has a single level.
 - Only X's own translation is used.
@@ -81,7 +81,7 @@ vowel harmony (`İngilizce'den çevrildi`), with names from a table.
 ## When changing
 
 - New budget: a constant at the top of `twitter.rs` and the table in [ARCHITECTURE.md](../../ARCHITECTURE.md).
-- New language name: `TURKISH_LANGUAGE_NAMES`, and extend the vowel harmony test.
+- New language name: `LANGUAGE_NAMES`, and extend the vowel harmony test.
 - Source endpoints: `Source::get`; conversion: `fx_to_post`, `vx_to_post`.
 
 ## Tests

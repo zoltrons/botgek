@@ -66,7 +66,7 @@ is never modified; visibility is applied on every send.
    translation, Reddit link title, Steam price history) is fetched after the card is sent and the card edited
    in place, the way it was sent (`SentVia`). The cached post is replaced by the completed one. A card is
    edited only if something visible changed (`card_changed`), and never if it has files (the edit would upload
-   them again). An error leaves the card intact. Apps → Yenile (`regenerate`) waits for enrichment, at most 12
+   them again). An error leaves the card intact. Apps → Refresh (`regenerate`) waits for enrichment, at most 12
    s (`REFRESH_ENRICH_BUDGET`).
 7. For Twitch and Kick the remote video becomes a permanent file (`keep_video`): one video at a time, at most
    2 attempts; the upload uses its own route and does not hold up the channel's next cards. A refresh that

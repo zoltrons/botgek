@@ -2,9 +2,8 @@
 
 ## Purpose
 
-Persistently records which user shared which message for every card. This gives the Apps → Sil permission and
-keeps replies to cards from triggering the AI chat. It also holds the Letterboxd follows and the avatar share
-counters.
+Persistently records which user shared which message for every card. This gives the Apps → Delete permission and
+keeps replies to cards from triggering the AI chat. It also holds the server settings, user languages, Letterboxd follows and avatar share counters.
 
 ## Files
 
@@ -18,9 +17,13 @@ cards (message_id INTEGER PRIMARY KEY, channel_id INTEGER, author_id INTEGER, cr
 letterboxd_follows (channel_id INTEGER, username TEXT, guild_id INTEGER, last_entry INTEGER,
                     PRIMARY KEY (channel_id, username))
 avatar_shares (handle TEXT PRIMARY KEY, emoji TEXT, shares INTEGER, shared_at INTEGER)
+guild_settings (guild_id INTEGER PRIMARY KEY, settings TEXT)   -- JSON, see settings.md
+user_locales (user_id INTEGER PRIMARY KEY, locale TEXT)
 ```
 
-- `cards.source_url` is written for every card (Apps → Yenile reads the link from it). `source_id` is written
+- `user_locales`: the Discord client language a user last used a command or button with. Not pruned.
+- `forget_guild` removes a server's Letterboxd follows when the bot leaves it.
+- `cards.source_url` is written for every card (Apps → Refresh reads the link from it). `source_id` is written
   only if the original message was kept, or afterwards if its deletion failed; edit/delete tracking finds the
   card through it.
 - `letterboxd_follows`: an account followed by a channel and the id of the last diary entry sent there.

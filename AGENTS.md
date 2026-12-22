@@ -36,13 +36,13 @@ Read the matching module doc before changing a module.
 
 ## Bot MCP server
 
-The bot serves a development/debug MCP server at `/mcp` on the WebUI address, guarded by
+The bot serves a development/debug MCP server at `/mcp` on the HTTP server address, guarded by
 `MCP_TOKEN`. Setup, client registration, call examples, tools, and limits: [docs/MCP.md](docs/MCP.md).
 
 ## AI-assisted changes
 
-- Write code, comments, logs, docs and the panel in English. Text shown in Discord (cards, command names,
-  replies, owner DMs) and the AI prompts stay in Turkish, as do patterns and fixtures of Turkish pages.
+- Write code, comments, logs and docs in English. Text shown in Discord is written in Turkish and English through
+  `Lang::pick`; the AI prompts stay in Turkish, as do patterns and fixtures of Turkish pages.
 - Start with a concrete failure case and the behavior that must remain unchanged. Inspect the
   callers, the relevant module invariants and the existing test before editing.
 - Keep one behavioral change per commit. Stage named paths, inspect the staged diff and run
@@ -63,4 +63,4 @@ The bot serves a development/debug MCP server at `/mcp` on the WebUI address, gu
   Keep live services, production data and credentials out of fixtures and logs.
 - Run the narrow test after each change. Before handoff run `cargo fmt --all --check`,
   `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`. Follow
-  CONTRIBUTING.md for panel changes. Report skipped checks and remaining risks explicitly.
+  CONTRIBUTING.md. Report skipped checks and remaining risks explicitly.

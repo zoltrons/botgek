@@ -6,8 +6,8 @@
 
 A self-hosted bot that turns social media links shared in Discord into Components V2 cards. Written in Rust.
 
-The code, docs and admin panel are in English. What the bot shows in Discord (cards, command names, replies) is
-in Turkish.
+The code and docs are in English. What the bot shows in Discord (cards, command names, replies) is in Turkish
+or English. Server settings are managed in Discord with `/settings`.
 
 ## Supported platforms
 
@@ -37,13 +37,43 @@ in Turkish.
 ## Features
 
 - Turns a link into a single card. If no card can be made, the original message stays as it is.
-- Modules, role filters and translation are managed per server and channel in a web panel.
-- Translates X posts into the language you choose.
+- Administrators manage modules, role filters and translation per server and channel with `/settings`.
+- Cards and replies are in Turkish or English.
+- Translates X posts into the server's language or one you choose.
 - Sensitive content is a spoiler by default.
-- Optional AI chat with Groq (with web search) and Gemini.
+- Optional AI chat with Groq (with web search) and Gemini, in the servers the bot operator allows.
 - An [MCP server](docs/MCP.md) at `/mcp` for development and debugging.
 
-## Installation
+## Add it to your server
+
+1. Invite the bot with this link. `<APPLICATION_ID>` is the application id of the bot you are adding:
+
+   ```text
+   https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot+applications.commands&permissions=275414903808
+   ```
+
+2. The bot posts a setup message. It goes to the system channel, or to the first text channel the bot can write
+   in. An administrator presses **Start setup** (Turkish: **Kurulumu başlat**) and chooses language, modules,
+   translation, roles and message options.
+3. Change these later with `/settings` (Turkish clients: `/ayarlar`). Only members with **Administrator** can use
+   it.
+
+| Permission | Why |
+| --- | --- |
+| View Channel | See the channels where links are posted. |
+| Send Messages | Send cards. |
+| Send Messages in Threads | Send cards in threads and forum posts. |
+| Embed Links | Send shop product cards, which are embeds, and show links. |
+| Attach Files | Upload media. |
+| Read Message History | Read earlier messages: message commands, `/make-gif`, reply context. |
+| Manage Messages | Delete the original message, or hide its link preview when it stays. |
+| Manage Webhooks | Send the card with the sharer's name and avatar. |
+
+Without Manage Messages or Manage Webhooks the bot still converts links: originals stay, and cards come from the
+bot. Removing the bot from a server deletes that server's settings and Letterboxd follows. See the
+[privacy notice](docs/PRIVACY.md).
+
+## Self-hosting
 
 A ready-made image is published in the GitHub Container Registry (`ghcr.io/zoltrons/botgek:latest`, only
 `linux/arm64`). `docker-compose.yml` uses it:
@@ -52,47 +82,52 @@ A ready-made image is published in the GitHub Container Registry (`ghcr.io/zoltr
 git clone https://github.com/zoltrons/botgek.git
 cd botgek
 cp .env.example .env
-# set DISCORD_TOKEN and ADMIN_TOKEN in .env
+# set DISCORD_TOKEN in .env
 docker compose up -d
 ```
 
 To build from source run `docker compose up -d --build`. Without Docker `cargo run --locked` is enough (needs
 Rust 1.89 or newer).
 
-The panel opens at `http://127.0.0.1:3000`. `openssl rand -hex 32` generates a token.
-
 ### Discord setup
 
 1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Enable the Message Content Intent on the Bot page.
-3. Invite the bot with these permissions: Send Messages, Send Messages in Threads, Embed Links, Attach Files,
-   Read Message History. Add Manage Messages if it should delete original messages, and Manage Webhooks if it
-   should send through webhooks.
-4. The invite link needs the `applications.commands` scope.
+2. Enable the **Message Content Intent** on the Bot page. It is a privileged intent and the bot needs it to read
+   links.
+3. Invite the bot as described above.
+
+Discord limits privileged intents for large bots. According to
+[Gateway: Privileged Intents](https://docs.discord.com/developers/events/gateway#privileged-intents), verification
+is required for apps in 100 or more servers, and an app with more than 10,000 unique users needs a review to keep
+privileged intents. Check that page for the current rules.
 
 Environment variables and details: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Commands
 
+Turkish Discord clients see Turkish command names ([table](docs/modules/commands.md#command-names)).
+
 | Command | What it does |
 | --- | --- |
-| `/dönüştür link:<link>` | Converts the link. Works in DMs too. |
-| Right-click a message → Apps → Dönüştür | Converts the link in that message. |
-| `/gif-yap link:<link>` | Converts the video of an X post (up to 10 s) to animated WebP and uploads it. |
-| `/steam oyun:<name>` | Searches Steam and sends the game's card. |
-| `/steamtop`, `/steamoyuncu oyun:<name>` | The 10 most played games; current and peak players of one game. |
-| `/letterboxd takip\|bırak\|liste` | Posts new diary entries of Letterboxd accounts to the channel. |
-| `/kimizledi film:<name>` | Who among the followed accounts watched a film, and their ratings. |
-| `/uyum kişi:<@user>` | Match card of two people. |
-| `/düello rakip:<@user>` | Rock paper scissors. |
-| `/sayı-tahmini` | Number guessing game. |
-| `/8top soru:<question>` | Magic 8 ball. |
-| `/bomba rakip:<@user>` | Wire cutting game. |
-| `/refleks` | Reaction speed game. |
-| `/fal` | Coffee fortune. |
+| `/convert link:<link>` | Converts the link. Works in DMs too. |
+| Right-click a message → Apps → Convert | Converts the link in that message. |
+| `/settings` | Settings of the server (administrators). |
+| `/help` | What the bot does. |
+| `/make-gif link:<link>` | Converts the video of an X post (up to 10 s) to animated WebP and uploads it. |
+| `/steam game:<name>` | Searches Steam and sends the game's card. |
+| `/steamtop`, `/steamplayers game:<name>` | The 10 most played games; current and peak players of one game. |
+| `/letterboxd follow\|unfollow\|list` | Posts new diary entries of Letterboxd accounts to the channel. |
+| `/whowatched film:<name>` | Who among the followed accounts watched a film, and their ratings. |
+| `/match person:<@user>` | Match card of two people. |
+| `/duel rival:<@user>` | Rock paper scissors. |
+| `/guess-number` | Number guessing game. |
+| `/8ball question:<question>` | Magic 8 ball. |
+| `/bomb rival:<@user>` | Wire cutting game. |
+| `/reflex` | Reaction speed game. |
+| `/fortune` | Coffee fortune. |
 
-Right-clicking a card offers **Apps → Sil** (delete; for the sharer or members with Manage Messages) and
-**Apps → Yenile** (refresh; for the sharer or the bot owner).
+Right-clicking a card offers **Apps → Delete** (for the sharer or members with Manage Messages) and
+**Apps → Refresh** (for the sharer or the bot owner).
 
 ## Documentation
 
@@ -102,6 +137,7 @@ Right-clicking a card offers **Apps → Sil** (delete; for the sharer or members
 - [Operations](docs/OPERATIONS.md)
 - [Development](docs/DEVELOPMENT.md)
 - [MCP server](docs/MCP.md)
+- [Privacy](docs/PRIVACY.md)
 
 ## Credits
 

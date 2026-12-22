@@ -27,7 +27,6 @@ Setup, test commands and how to add a platform: [docs/DEVELOPMENT.md](docs/DEVEL
 - [ ] `cargo fmt --all --check` passes.
 - [ ] `cargo clippy --all-targets --locked -- -D warnings` passes.
 - [ ] `cargo test --locked` passes.
-- [ ] If the panel changed, `node --check src/web/ui/app.js` and `node --test tests/web-ui.test.cjs` pass.
 - [ ] New behavior has a test, or the PR explains why not.
 - [ ] User-visible changes are reflected in README/docs.
 - [ ] No tokens, cookies, webhook URLs or personal data were added.
@@ -35,7 +34,8 @@ Setup, test commands and how to add a platform: [docs/DEVELOPMENT.md](docs/DEVEL
 
 ## Code expectations
 
-- Code, comments, logs and docs are in English. Text shown in Discord is in Turkish.
+- Code, comments, logs and docs are in English. Text shown in Discord is written in
+  Turkish and English through `Lang::pick`.
 - Formatting with `rustfmt` and lints with Clippy `-D warnings` are mandatory.
 - Aim for 80 lines and 5 parameters per new function. Clippy enforces 140 lines and 7 parameters, counted by
   Clippy, without exceptions, also in tests and build scripts. For other lints limit an exception to the item
@@ -57,7 +57,7 @@ feat(card): add the community note to the card
 docs: simplify the installation steps
 ```
 
-The scope (`commands`, `card`, `twitter`, `reddit`, `web`, `ci`, `docs`) names the area the change touches.
+The scope (`commands`, `card`, `twitter`, `reddit`, `settings`, `web`, `ci`, `docs`) names the area the change touches.
 
 ## License
 

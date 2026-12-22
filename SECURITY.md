@@ -26,23 +26,22 @@ published.
 
 These areas are of particular interest:
 
-- authentication, session and CSRF checks of the admin panel,
+- permission checks of the `/settings` screen and its `custom_id` handling,
 - authentication, Origin check and read-only SQL limits of the MCP endpoint,
 - SSRF and DNS rebinding protection for URLs from user input,
 - XSS, markdown and mention injection in card rendering,
-- unauthorized access or data loss in the settings file and its migration,
+- unauthorized access or data loss in the settings file, the server settings in SQLite and their migration,
 - checks for Discord webhook impersonation and the delete permission,
 - unbounded requests, memory or concurrency that could lead to denial of service.
 
 ## Hardening a deployment
 
-- Do not expose the panel directly to the internet; use `127.0.0.1` with an SSH tunnel or HTTPS reverse proxy.
-- Set `WEB_SECURE_COOKIE=true` behind HTTPS. The application does not terminate TLS.
-- Generate a random secret of at least 32 characters for `ADMIN_TOKEN` (`openssl rand -hex 32`) and rotate it
-  regularly.
-- Keep `MCP_TOKEN` different from `ADMIN_TOKEN`; the MCP endpoint shares the panel's address, so apply the same
-  access restrictions.
+- Do not expose the HTTP port (health endpoints and `/mcp`) to the internet; use `127.0.0.1` with an SSH tunnel
+  or an HTTPS reverse proxy. The application does not terminate TLS.
+- Leave `MCP_TOKEN` empty if you do not use MCP. Otherwise generate a random secret of at least 32 characters
+  (`openssl rand -hex 32`): it can read and change all settings and read the database.
 - Invite the bot with minimal permissions. Grant **Manage Webhooks** only if you need impersonation.
+- Add servers to `ai_guilds` only if their messages may go to your AI providers ([privacy notice](docs/PRIVACY.md)).
 - Keep `.env` out of Git and restrict its file permissions.
 - With `docker compose`, keep the non-root user, the read-only root file system and `cap_drop: ALL`.
 - Keep the logs private; conversion logs can contain post URLs.

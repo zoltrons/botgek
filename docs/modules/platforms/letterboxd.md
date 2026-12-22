@@ -3,15 +3,15 @@
 ## Purpose
 
 Turns Letterboxd film, review and profile links into Components V2 cards. It also holds the follow feed of
-`/letterboxd` and the `/kimizledi` query.
+`/letterboxd` and the `/whowatched` query.
 
 ## Files
 
 | File | Content |
 | --- | --- |
-| `builtin/letterboxd.rs` | Fetching, parsing, cards, diary RSS, `/kimizledi` card. |
+| `builtin/letterboxd.rs` | Fetching, parsing, cards, diary RSS, `/whowatched` card. |
 | `src/letterboxd_feed.rs` | Polling the follow feed. |
-| `src/commands/letterboxd.rs` | `/letterboxd` and `/kimizledi`. |
+| `src/commands/letterboxd.rs` | `/letterboxd` and `/whowatched`. |
 | `src/store.rs` | `letterboxd_follows`. |
 
 ## Input and output
@@ -46,7 +46,7 @@ Data comes from public pages without a key:
 
 ### Follow feed
 
-`/letterboxd takip` follows accounts in the current channel (`takip`/`bırak` take at most 10 comma-separated
+`/letterboxd follow` follows accounts in the current channel (`follow`/`unfollow` take at most 10 comma-separated
 names or profile links; `liste` shows all follows of the server grouped by channel). The commands work only in
 server channels where the bot is a member and need Manage Server by default. Existing entries are not sent:
 the newest id becomes the starting point. At most 50 follows per server (`MAX_FOLLOWS_PER_GUILD`).
@@ -67,7 +67,7 @@ the newest id becomes the starting point. At most 50 follows per server (`MAX_FO
   removed. After a temporary error the rest is tried in the next round. An unknown outcome is not sent again.
   Messages use `allowed_mentions: {parse: []}`.
 
-### Who watched it (`/kimizledi film:`)
+### Who watched it (`/whowatched film:`)
 
 Public, server only: lists who among the accounts followed by any channel of the server
 (`store::letterboxd_guild_users`) watched a film, with ratings, hearts and average. There is no cache; each

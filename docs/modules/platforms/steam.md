@@ -10,9 +10,9 @@ game picked in `/steam` into a game card, and news/announcement links into a new
 | File | Content |
 | --- | --- |
 | `builtin/steam.rs` | Fetching, buyer information (lowest price, discounts in the last 12 months), card, store search. |
-| `builtin/steam_players.rs` | Cards of `/steamtop` and `/steamoyuncu`. |
+| `builtin/steam_players.rs` | Cards of `/steamtop` and `/steamplayers`. |
 | `builtin/steam_news.rs` | News/announcement card: event data, BBCode → markdown, excerpt. |
-| `commands/steam.rs` | `/steam oyun:` (autocomplete + conversion), `/steamtop`, `/steamoyuncu oyun:`. |
+| `commands/steam.rs` | `/steam game:` (autocomplete + conversion), `/steamtop`, `/steamplayers game:`. |
 
 ## Input and output
 
@@ -25,7 +25,7 @@ searches the store.
 ### Game card
 
 - The parser reduces all three domains to `https://store.steampowered.com/app/{id}/`.
-- Three requests in parallel, for the Turkish store (`TR`, US dollars) in Turkish:
+- Three requests in parallel, for the Turkish store (`TR`, US dollars), with texts in the card's language:
   - `IStoreBrowseService/GetItems` (no key): name, description, developer, release, platform, Steam Deck,
     review summary, images, current price, end of the discount. If it fails there is no card.
   - `IStoreService/GetTagList`: tag names, once per process. Content warning tags (Çıplaklık, Cinsel İçerik,
@@ -53,8 +53,8 @@ searches the store.
 
 - Links: `store.steampowered.com/news/app/{id}/view/{event}` and
   `steamcommunity.com/games/{id}/announcements/detail/{announcement}`, without the query.
-- `store.steampowered.com/events/ajaxgetpartnerevent/?appid=&event_gid=|announcement_gid=&lang_list=21_0` (no
-  key) returns the Turkish translation, otherwise English.
+- `store.steampowered.com/events/ajaxgetpartnerevent/?appid=&event_gid=|announcement_gid=&lang_list=` (no
+  key) returns the card's language first (Turkish or English), then the other (`language_order`).
 - Card: `##` plain title, `-#` details (game · type · date), cover (`jsondata.localized_capsule_image`,
   otherwise the first image in the body), the first ~400 characters and the rest under "Devamını göster",
   "Steam'de aç" + "Oyun sayfası". A body over 3200 characters ends with "Devamını oku" (`rtext:` +
@@ -67,11 +67,11 @@ searches the store.
 
 - `/steam`: from 2 characters on, autocomplete returns at most 10 store results (2.2 s budget) with the value
   `app:{id}`. Text typed without picking one is searched and the first result used; a pasted Steam link opens
-  directly. The card takes the same path as `/dönüştür` (`commands::convert_for_command`). Autocomplete skips
+  directly. The card takes the same path as `/convert` (`commands::convert_for_command`). Autocomplete skips
   hooks and logs.
 - `/steamtop`: top 10 of `ISteamChartsService/GetGamesByConcurrentPlayers` (official, no key) with current
   players and `peak_in_game` (the 24-hour peak).
-- `/steamoyuncu oyun:`: current count from Steam, 24-hour and all-time peak from SteamDB `/app/{id}/charts/`
+- `/steamplayers game:`: current count from Steam, 24-hour and all-time peak from SteamDB `/app/{id}/charts/`
   (datacat, `x-render: off`). One request per game runs in the background for up to 75 s; the command waits at
   most 20 s. Results and failures are cached for 10 min. Without SteamDB the card has only the current count.
   The page also has peaks of the same name for Twitch viewers: only the two items after "players right now"

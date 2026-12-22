@@ -38,7 +38,7 @@ columns and the timestamp shows in the viewer's local time.
   cached card stays unchanged.
 - A user note over 2000 characters (Nitro) becomes a description-only embed above the card (up to 4096): the
   original message is deleted, so the note must not be cut.
-- Apps → Yenile (`builtin::regenerate`) reads an embed card with `embed_card_source`: the spoiler from the
+- Apps → Refresh (`builtin::regenerate`) reads an embed card with `embed_card_source`: the spoiler from the
   last embed's description starting with `||`, the note from `content` or the first embed, the link from the
   record or the button. A refresh never reveals a hidden card or drops the note.
 - No card branches for a single shop; add a `Product` field instead. A change to the card changes all three

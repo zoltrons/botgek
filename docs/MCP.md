@@ -1,7 +1,7 @@
 # MCP server
 
 Botgek publishes a [Model Context Protocol](https://modelcontextprotocol.io) (Streamable HTTP) server at
-`/mcp`, on the **same address and port** as the WebUI. During development and debugging it gives an MCP client
+`/mcp`, on the bot's internal HTTP server (`WEB_BIND`, `WEB_PORT`). During development and debugging it gives an MCP client
 access to version, readiness, metrics, recent logs, settings, Discord cache, card database and link previews,
 without a shell or `docker exec`. There is no extra container, port or service.
 
@@ -9,10 +9,9 @@ Configuration keys: [CONFIGURATION.md](CONFIGURATION.md). Internals: [modules/mc
 
 ## Requirements
 
-- A running bot with the WebUI. Without `ADMIN_TOKEN` the WebUI does not start, and neither does MCP.
-- `MCP_TOKEN` in `.env`: **32–512 characters**, no leading/trailing whitespace, **different** from
-  `ADMIN_TOKEN`. If empty or invalid the endpoint stays closed (**503**); the WebUI and the Discord bot are
-  unaffected.
+- A running bot.
+- `MCP_TOKEN` in `.env`: **32–512 characters**, no leading/trailing whitespace. If empty or invalid the endpoint
+  stays closed (**503**); the health endpoints and the Discord bot are unaffected.
 - With Docker, Compose passes `MCP_TOKEN` to the container; no extra port mapping is needed.
 - An MCP client that supports HTTP POST with a Bearer header.
 
@@ -167,8 +166,8 @@ Invoke-RestMethod -Uri "http://127.0.0.1:3000/mcp" -Method Post -Headers $header
 | `bot_metrics` | Conversion queue, success/error per platform and latency buckets. |
 | `bot_diagnostics` | Detailed telemetry, filtered with `section` (see below). |
 | `bot_logs` | Latest tracing logs in memory (`limit`, `min_level`; at most 512 events). |
-| `settings_get` | Active settings and content revision. |
-| `settings_patch` | JSON merge patch; written to disk with the same normalization, affects the bot **immediately**. |
+| `settings_get` | Bot-wide defaults and all server records, with the content revision. |
+| `settings_patch` | JSON merge patch; saved with the same normalization as `/settings`, affects the bot **immediately**. Only way to set `ai_guilds`. |
 | `discord_overview` | Servers/channels/roles in the Serenity cache, with boost level (`premium_tier`) and upload limit (`file_limit_bytes`); no request to Discord. |
 | `db_stats` | Card database path, record count, file size and the limit of 200,000 records. |
 | `db_query` | A single **read-only** `SELECT`/`WITH`; at most 200 rows. |
@@ -176,7 +175,8 @@ Invoke-RestMethod -Uri "http://127.0.0.1:3000/mcp" -Method Post -Headers $header
 | `discord_test_card` | Sends a real Components V2 card to a channel of the authorized test server (deleted right away by default). For testing Discord REST/media/phase telemetry. |
 
 Defaults: `bot_logs.limit=120`, `bot_logs.min_level=info`, `db_query.limit=50`, and 20 seconds of fetching for
-`convert_preview`.
+`convert_preview`. `convert_preview` and `discord_test_card` accept `locale` (`tr`, `en-US`) to simulate the
+sender's Discord language.
 
 ### Telemetry sections
 
@@ -203,12 +203,12 @@ at `warn`, so `bot_logs` and the metrics can show the same event.
 
 - `db_query` accepts only a single `SELECT`/`WITH`; write statements are rejected and BLOB content is not
   dumped.
-- `settings_patch` is persistent. Pass `expected_revision` to guard against concurrent panel saves; the write
+- `settings_patch` is persistent. Pass `expected_revision` to guard against concurrent `/settings` saves; the write
   is rejected if the revision differs.
 - `bot_logs` lasts as long as the process and may contain URLs; be careful when sharing logs.
-- The endpoint uses the WebUI's address (`WEB_BIND`, default `127.0.0.1`). For remote access use an SSH tunnel
+- The endpoint uses the HTTP server's address (`WEB_BIND`, default `127.0.0.1`). For remote access use an SSH tunnel
   or an HTTPS reverse proxy; do not expose the port to the internet.
-- `MCP_TOKEN` and `ADMIN_TOKEN` must be different secrets. The token is compared in constant time and does not
+- The token is compared in constant time and does not
   appear in responses or logs.
 
 ## Troubleshooting

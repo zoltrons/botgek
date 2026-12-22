@@ -22,6 +22,8 @@ the `ai_chat` module on.
 
 ## How it works
 
+The AI chat runs only in servers listed in `ai_guilds`, never in DMs.
+
 ### Request
 
 - Providers: Groq `https://api.groq.com/openai/v1/chat/completions`, Gemini

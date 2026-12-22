@@ -6,14 +6,13 @@
 | --- | --- |
 | Rust | `rust-toolchain.toml` pins **1.99.1**; the source needs at least **1.89** (edition 2024). |
 | C compiler / linker | Needed on Linux; SQLite is compiled from the bundled source. |
-| Node.js | Only for the panel's syntax check and tests. |
 | Docker + Compose v2 | Only for running in a container (optional). |
 
 ## Running locally
 
 ```sh
 cp .env.example .env
-# set DISCORD_TOKEN and (for the panel) ADMIN_TOKEN
+# set DISCORD_TOKEN
 cargo run --locked
 ```
 
@@ -26,19 +25,11 @@ cargo run --locked
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-
-node --check src/web/ui/app.js
-node --check src/web/ui/login.js
-node --test tests/web-ui.test.cjs
 ```
 
 A normal test run **does not connect to social media services**. Local HTTP tests open fixture servers on
-loopback only; file tests use temporary files. The Rust and JavaScript settings tests share the contract
+loopback only; file tests use temporary files. The settings tests check scope resolution against
 `tests/fixtures/settings-resolution.json`.
-
-The Rust panel tests check the embedded assets and API endpoints with real HTTP requests, and that the panel
-calls only API paths defined on the server. The Node tests run the panel's settings resolution and its
-save/race behavior in a browser-like context.
 
 ### Live tests
 
@@ -64,8 +55,9 @@ The file map with the purpose of every file is in [agents/MAP.md](agents/MAP.md)
 2. `src/converters/builtin/`: platform module with `fetch`.
 3. `src/converters/builtin/mod.rs`: `fetch` dispatch and platform key.
 4. `src/settings.rs`: module key and role filter.
-5. `src/web/ui/` and `settings.json`: panel switches and defaults.
-6. Tests: parser unit tests, a loopback fixture if possible, and the panel contract.
+5. `settings.json`: the default. `/settings` lists modules from `Module::ALL`.
+6. Tests: parser unit tests and a loopback fixture if possible. Every user-visible text needs Turkish and English
+   (`Lang::pick`).
 7. Docs: `docs/modules/platforms/<platform>.md`, the index in `docs/modules/README.md` and `docs/agents/MAP.md`.
 
 New network access needs a timeout, a response size limit and defined error behavior; for URLs from user input

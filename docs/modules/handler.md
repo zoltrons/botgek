@@ -4,7 +4,7 @@
 
 Receives the Discord gateway events: messages, edits, deletions and interactions. Queues link conversions and
 triggers the AI chat. The card delete permission (`may_delete_card`, `can_manage_messages`) is decided here
-and used by the Apps → Sil command.
+and used by the Apps → Delete command.
 
 ## Files
 
@@ -12,7 +12,7 @@ and used by the Apps → Sil command.
 
 ## Input and output
 
-- Input: serenity events (`ready`, `message`, `message_update`, `message_delete`, `interaction_create`, ...).
+- Input: serenity events (`ready`, `message`, `message_update`, `message_delete`, `interaction_create`, `guild_create`, `guild_delete`, ...).
 - Output: calls to `converters::enqueue_message`, AI replies, deleted card messages.
 
 `Handler` carries the shared `AppSettings` (`Arc<RwLock<_>>`), `Config`, the shared `reqwest::Client` and
@@ -24,14 +24,15 @@ and used by the Apps → Sil command.
 
 1. The bot's own messages, webhook messages and types other than `Regular`/`InlineReply` are skipped.
 2. A message without `://`, bot mention or reply can trigger nothing; settings are not even resolved.
-3. Effective settings come from `get_message_settings(guild, channel, thread_parent)`.
+3. Effective settings come from `locale::resolve` (scopes, AI permission, card language).
 4. If the author is a bot: with `respond_to_bots` on and `claim_bot_source` passed (the same message once per
    5 min) the conversion is queued. Impersonation is forced off and the AI never runs.
 5. For a normal user: first `enqueue_message`, then `reply_with_ai` if the `ai_chat` module is on.
 
 ### AI trigger
 
-Rules of `should_trigger_ai_chat`, in order:
+The `ai_chat` module is off in DMs and in servers outside `ai_guilds`. Rules of `should_trigger_ai_chat`, in
+order:
 
 1. A reply to a bot output (card, embed, feed entry, command response) never triggers, even with a mention.
 2. A reply to an AI chat reply of the bot triggers.
@@ -53,7 +54,7 @@ zero-width space. `ai_error_notice` turns provider errors into fixed texts witho
 
 ### Card delete permission
 
-Cards are deleted with the Apps → Sil message command (`commands::delete_card`); reactions are not used.
+Cards are deleted with the Apps → Delete message command (`commands::delete_card`); reactions are not used.
 Allowed: the user who shared the card (from the `store` record) or a member who can manage messages in the
 channel. Threads inherit permissions from their parent; `can_manage_messages` also looks in `guild.threads`.
 
@@ -62,13 +63,19 @@ channel. Threads inherit permissions from their parent; `can_manage_messages` al
 A card knows its source through `source_id` in the `store` record. The logic is in `converters/tracking.rs`:
 
 - If the source is deleted (`message_delete`, `message_delete_bulk`) the card is deleted too.
-- For edits only real ones (`edited_timestamp` set) of messages from the last hour are handled. Nothing
+- For edits only real ones (`edited_timestamp` set and at most 60 s old) of messages from the last hour are handled. Nothing
   happens if the link is unchanged. Otherwise the old card is deleted and a new link is converted through the
   normal queue, with the message fetched through REST. AI chat is not triggered.
 - An edit during a conversion waits until the job ends. Deletion has priority. An edit that does not match the
   current REST version is skipped. If the old card cannot be deleted, no new one is sent.
 - The bot deletes a source only after verifying again that it is unedited and has no attachments or stickers.
   The card of a message deleted on purpose is kept. If the deletion fails the source mapping is recorded.
+
+### `guild_create` and `guild_delete`
+
+A real join (`is_new` and joined less than 10 minutes ago) posts the setup message
+(`commands::settings::welcome`). Leaving a server (not an outage) deletes its settings record and Letterboxd
+follows. Card records and user languages stay. A removal while the bot is offline is not noticed.
 
 ### `interaction_create`
 
@@ -86,6 +93,7 @@ Slash, message command, component and modal interactions go to `commands::handle
 - Reply references are built with `soft_reply`: if the target message was deleted Discord sends a normal
   message instead of rejecting the request.
 - A conversion from a bot source has no impersonation.
+- The gateway client uses autosharding (`start_autosharded`).
 - `discord_thread_parent` lets threads inherit their parent channel's settings. There is no category scope.
 
 ## When changing

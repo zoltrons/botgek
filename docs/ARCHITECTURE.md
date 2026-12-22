@@ -1,14 +1,14 @@
 # Architecture
 
-Botgek is a single Rust binary: Discord gateway client, conversion engine, admin panel and SQLite store run in
+Botgek is a single Rust binary: Discord gateway client, conversion engine, internal HTTP server and SQLite store run in
 the same process. This document covers the request life cycle, time budgets, caching, concurrency and the
 reasons behind the design. Files and their purposes are in [agents/MAP.md](agents/MAP.md); each module's
 internals are in [modules/](modules/README.md).
 
 ## Request life cycle
 
-1. A gateway event reaches `handler`. Bot messages are ignored by default; the panel can enable safe bot
-   conversion without impersonation.
+1. A gateway event reaches `handler`. Bot messages are ignored by default; the `respond_to_bots` setting
+   enables safe bot conversion without impersonation.
 2. A supported link in the message puts a job into the conversion queue (**capacity 32**). When the queue is
    full the job is not silently delayed: it is rejected and the original message stays.
 3. `parser` extracts the platform, canonical URL, spoiler mark and user comment.
@@ -50,10 +50,11 @@ These are configured limits, **not a measured p95 or a RAM guarantee**.
 | --- | --- |
 | Automatic message conversion | 8 (queue capacity 32) |
 | Native conversion handler | 16 |
-| Interactions (`/dönüştür`, message command) | 4 |
+| Jobs (running and queued) of one server | 16 |
+| Interactions (`/convert`, message command) | 4 |
 | Reddit video merge | 2 |
 | Spotify preview video | 2 |
-| `/gif-yap` | 1 |
+| `/make-gif` | 1 |
 | AI requests | 2 |
 
 Interactions have a small capacity of their own, separate from the automatic queue: under load the command
@@ -79,7 +80,7 @@ each platform are in [modules/platforms/](modules/platforms/). Several of them u
 (Facebook, Pixiv, Twitch, YouTube, Kick, Xbox); those with a fallback use the page's public OG preview when
 the endpoint cannot be read.
 
-There is no ffmpeg: Reddit videos are merged, Spotify previews encoded and `/gif-yap` videos converted in
+There is no ffmpeg: Reddit videos are merged, Spotify previews encoded and `/make-gif` videos converted in
 Rust.
 
 ## Preview safety
@@ -98,30 +99,28 @@ addresses:
   exception is the shop product card (Amazon/Trendyol/Hepsiburada), a classic embed by the owner's choice (see
   [modules/platforms/shop.md](modules/platforms/shop.md)).
 - Empty custom emoji fields use the Unicode default, so installs without a custom emoji set can make cards too.
-- `settings.json` is written to a temporary file in the same directory, flushed and atomically replaced. Panel
-  saves are serialized and the disk work does not block an async worker.
+- `settings.json` is written to a temporary file in the same directory, flushed and atomically replaced. Server
+  records are rows in SQLite. Saves are serialized and the disk work does not block an async worker.
 - A broken settings file never starts the bot with the default access policy: fix the file or restore a backup.
 - SQLite uses WAL; work goes through a bounded blocking worker. Card records are limited to 200,000 entries and
   pruned.
 - If SQLite cannot be opened the bot refuses to start, instead of running without persistence.
 
-## WebUI and authentication
+## Internal HTTP server
 
-- The panel is served from embedded assets; there is no separate frontend server.
-- `ADMIN_TOKEN` must have 32–512 characters. Without a valid token the panel stays closed and the bot keeps
-  running.
-- Sessions, the login rate limit, CSRF and security headers are described in [modules/web.md](modules/web.md).
+- `/api/health`, `/api/ready` and `/mcp` ([modules/web.md](modules/web.md)). There is no web panel.
 - The application does not terminate TLS; remote access needs an HTTPS reverse proxy or an SSH tunnel.
-- The same Axum server publishes a Streamable HTTP MCP endpoint at `/mcp`, protected by its own `MCP_TOKEN`
-  ([MCP.md](MCP.md)).
+- `/mcp` is a Streamable HTTP MCP endpoint protected by `MCP_TOKEN` ([MCP.md](MCP.md)).
 
 ## AI and translation
 
-- AI chat runs only with `GROQ_API_KEY` or `GEMINI_API_KEY` and the `ai_chat` module on. It is triggered by
+- AI chat runs only with `GROQ_API_KEY` or `GEMINI_API_KEY`, the `ai_chat` module on and the server listed in
+  `ai_guilds`; never in DMs. It is triggered by
   mentioning the bot or replying to one of its chat messages; bot messages never trigger it. Providers, context
   and privacy: [modules/ai.md](modules/ai.md).
-- X posts are translated only with X's own translation. The target language is set in the panel (`tr`, `en`,
-  `de` or another BCP-47 code).
+- X posts are translated only with X's own translation. The target is the server's language or a language chosen in
+  `/settings`; languages in `translation_skip` are left as they are.
+- Card texts and replies are Turkish or English (`src/locale.rs`).
 - Card conversion and AI chat use the same role filter policy.
 
 ## Error semantics

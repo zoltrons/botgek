@@ -9,7 +9,7 @@ log ring.
 
 | File | Content |
 | --- | --- |
-| `src/main.rs` | CLI flags, logging, loading settings and database, HTTP client, Discord client, starting the panel, shutdown signals. |
+| `src/main.rs` | CLI flags, logging, loading settings and database, HTTP client, Discord client, starting the HTTP server, shutdown signals. |
 | `src/config.rs` | `Config`: fixed configuration from environment variables. Helpers `parse_bool` and `env_bool`. |
 | `src/version.rs` | Version details embedded at build time and the User-Agent strings. |
 | `build.rs`, `build-support/version-parse.rs` | Derive the version from git tags. The logic is shared between `build.rs` and `version.rs` (`include!`). |
@@ -26,20 +26,22 @@ log ring.
    without `.env`. An unknown flag exits with code 2.
 2. `.env` is loaded and logging set up: terminal layer and `logs::CaptureLayer`. Default filter
    `botgek=info,serenity=warn`.
-3. `Config::from_env` and `AppSettings::load` run. The settings live in an `Arc<RwLock<AppSettings>>`.
-4. The SQLite store opens (`store::init`). If it cannot, the process exits.
+3. `Config::from_env` runs.
+4. The SQLite store opens (`store::init`), then `AppSettings::load` reads `settings.json` and the server records.
+   If either fails the process exits. The settings live in an `Arc<RwLock<AppSettings>>`.
 5. A single `reqwest::Client` is built: rustls, HTTP/2, 30 s total and 8 s connect timeout, 300 s pool idle
-   time. Panel, MCP and converters share it.
+   time. MCP and converters share it.
 6. Discord, X, Reddit and other endpoints are warmed in the background (`prewarm_connections`). The warmup
    interval (240 s) must be shorter than the pool idle time.
-7. The gateway client starts. The panel runs in its own `tokio` task with Discord's `Http` and cache.
+7. The gateway client starts with autosharding. The HTTP server runs in its own `tokio` task with Discord's
+   `Http` and cache.
 8. Ctrl+C and SIGTERM are handled; the shard manager shuts down cleanly.
 
 ### Configuration (`Config`)
 
 Fields and variables: [CONFIGURATION.md](../CONFIGURATION.md).
 
-- `INSTAGRAM_SESSIONID` is read only from `.env` and never written to `settings.json` or the panel. The
+- `INSTAGRAM_SESSIONID` is read only from `.env` and never written to the settings. The
   `Debug` output hides secrets.
 - `DEV_GUILD_ID` registers commands in a single server (`commands::register`). An invalid value is ignored
   with a warning.
@@ -64,7 +66,7 @@ removed). `CaptureLayer` logs nothing itself, so there is no feedback loop.
 - When the Discord client stops, automatic conversions are no longer accepted. Queued and running jobs get 20
   seconds in total.
 - `KEEPALIVE_INTERVAL` is always shorter than `POOL_IDLE_TIMEOUT` (tested).
-- Secrets (`ADMIN_TOKEN`, `MCP_TOKEN`, `INSTAGRAM_SESSIONID`, `DISCORD_TOKEN`) are never logged or echoed.
+- Secrets (`MCP_TOKEN`, `INSTAGRAM_SESSIONID`, `DISCORD_TOKEN`) are never logged or echoed.
   Comparison is constant-time (`utils::secret_matches`).
 - `truncate_chars` cuts at a character boundary, not a byte, and appends `…`. Card components use it on every
   send, so keep its fast path.

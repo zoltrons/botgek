@@ -11,7 +11,7 @@ the code is drawn in [agents/MAP.md](../agents/MAP.md#at-a-glance).
 | --- | --- |
 | [runtime.md](runtime.md) | `main.rs`, `config.rs`, `version.rs`, `utils/`, `logs.rs`, `alerts.rs` |
 | [handler.md](handler.md) | `handler.rs` |
-| [settings.md](settings.md) | `settings.rs`, `policy.rs` |
+| [settings.md](settings.md) | `settings.rs`, `policy.rs`, `locale.rs` |
 | [store.md](store.md) | `store.rs` |
 | [telemetry.md](telemetry.md) | `telemetry.rs`, `benchmarks.rs` |
 | [commands.md](commands.md) | `commands/` |
@@ -19,7 +19,7 @@ the code is drawn in [agents/MAP.md](../agents/MAP.md#at-a-glance).
 | [pipeline.md](pipeline.md) | `builtin/mod.rs`, `model.rs`, `cache.rs`, `coordination.rs`, `transport.rs`, `raw.rs`, `webhook.rs` |
 | [rendering.md](rendering.md) | `builtin/render.rs`, `v2.rs`, `components.rs`, `media.rs`, `pager.rs` |
 | [preview.md](preview.md) | `builtin/preview.rs`, `opengraph.rs`, `safe_http.rs` |
-| [web.md](web.md) | `web/` |
+| [web.md](web.md) | `web.rs` |
 | [mcp.md](mcp.md) | `mcp.rs` |
 | [ai.md](ai.md) | `ai/` |
 | [platforms/](platforms/) | One file per platform, see below |
@@ -66,7 +66,8 @@ All documents use the same headings, so the same kind of information is always i
 
 ## Code conventions
 
-- Code, comments, logs and docs are in English; text shown in Discord and the AI prompts are in Turkish.
+- Code, comments, logs and docs are in English; text shown in Discord is written in Turkish and
+  English (`Lang::pick`); the AI prompts are in Turkish.
 - Errors mostly travel as `Result<_, String>`. Text shown to users contains no secrets; details go to the log.
 - The platform key is a lowercase string (`twitter`, `reddit`, ...) from `builtin::platform_key`, used by
   settings, telemetry and logs.
