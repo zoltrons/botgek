@@ -170,6 +170,14 @@ pub fn record_count() -> Option<i64> {
     database().map(Db::count)
 }
 
+/// Links converted since the database exists.
+pub fn converted_links() -> u64 {
+    database()
+        .and_then(|db| db.converted_links().ok())
+        .and_then(|links| u64::try_from(links).ok())
+        .unwrap_or(0)
+}
+
 pub fn healthy() -> bool {
     DB.as_ref().is_ok_and(|db| {
         db.path() != ":memory:"
@@ -272,7 +280,35 @@ impl Db {
                  ON letterboxd_follows(guild_id);",
         )?;
         Self::migrate_source_columns(&connection)?;
+        Self::create_link_counter(&connection)?;
         Ok(connection)
+    }
+
+    /// Total of converted links. Card records are pruned and deleted, so they cannot be counted
+    /// later: a trigger counts every new record. The upsert of an existing one does not fire it.
+    fn create_link_counter(connection: &Connection) -> Result<(), rusqlite::Error> {
+        connection.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS counters (
+                 name  TEXT    PRIMARY KEY,
+                 value INTEGER NOT NULL
+             );
+             INSERT OR IGNORE INTO counters SELECT 'links', COUNT(*) FROM cards;
+             CREATE TRIGGER IF NOT EXISTS count_links AFTER INSERT ON cards BEGIN
+                 UPDATE counters SET value = value + 1 WHERE name = 'links';
+             END;
+             COMMIT;",
+        )
+    }
+
+    fn converted_links(&self) -> Result<i64, String> {
+        self.with_connection(crate::telemetry::DbOp::Count, |connection| {
+            connection.query_row(
+                "SELECT value FROM counters WHERE name = 'links'",
+                [],
+                |row| row.get(0),
+            )
+        })
     }
 
     /// Adds the source message columns to an old schema (card → source message mapping).
@@ -1057,6 +1093,32 @@ mod tests {
 
     fn open_test(path: &str) -> Db {
         Db::open(path).expect("test database")
+    }
+
+    #[test]
+    fn link_total_survives_deletion_pruning_and_reopening() {
+        let path = test_db_path("links");
+        cleanup(&path);
+        let name = path.display().to_string();
+        let (channel, user) = (ChannelId::new(1), UserId::new(1));
+        {
+            let db = open_test(&name);
+            // A database from before the counter starts with its existing cards.
+            db.remember(MessageId::new(1), channel, user);
+            let reset = "DROP TABLE counters; DROP TRIGGER count_links;";
+            db.connection.lock().unwrap().execute_batch(reset).unwrap();
+        }
+        let db = open_test(&name);
+        assert_eq!(db.converted_links(), Ok(1));
+        db.remember(MessageId::new(2), channel, user);
+        db.remember(MessageId::new(2), channel, user);
+        db.move_card(MessageId::new(2), MessageId::new(3));
+        assert_eq!(db.converted_links(), Ok(2), "the same card counts once");
+        db.forget(MessageId::new(3));
+        db.prune(0);
+        drop(db);
+        assert_eq!(open_test(&name).converted_links(), Ok(2));
+        cleanup(&path);
     }
 
     #[test]

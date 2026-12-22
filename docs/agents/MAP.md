@@ -72,6 +72,7 @@ file under `mod tests`.
 | `src/handler.rs` | Gateway events: messages, edits, deletions, interactions, card delete permission, AI trigger and rate budget. |
 | `src/locale.rs` | `Lang`, the user's remembered locale, `resolve` (language, translation target, AI permission). |
 | `src/policy.rs` | The single decision point of the role filter. |
+| `src/presence.rs` | Bot status with server and link totals, refreshed every 5 minutes. |
 | `src/letterboxd_feed.rs` | Letterboxd follow feed: RSS polling, rate/backoff, sending cards to channels. |
 | `src/settings.rs` | Settings schema, scope resolution (global ─► server ─► channel), validation, the single save path. Tests in `src/settings/tests.rs`. |
 | `src/store.rs` | SQLite: card ─► sharing user, server settings, user languages, Letterboxd follows, read-only queries. |

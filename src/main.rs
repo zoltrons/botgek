@@ -11,6 +11,7 @@ mod locale;
 mod logs;
 mod mcp;
 mod policy;
+mod presence;
 #[cfg(test)]
 mod proptests;
 mod settings;
@@ -383,6 +384,8 @@ async fn main() {
         settings.clone(),
         client.cache.clone(),
     );
+
+    presence::spawn(client.shard_manager.clone(), client.cache.clone());
 
     // Start the internal HTTP server in the background (health endpoints and MCP)
     let web_settings = settings.clone();
