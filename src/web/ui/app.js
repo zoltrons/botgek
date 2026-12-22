@@ -1582,6 +1582,11 @@ function setSaving(busy) {
 async function saveSettingsToServer() {
     // Ctrl+S düğmeyi atlar: aynı anda tek kayıt yürür.
     if (saveInFlight) return;
+    // Ayarlar yüklenmeden model varsayılanlarla doludur: kaydetmek gerçek ayarları silerdi.
+    if (!settingsRevision) {
+        showToast('kaydedilmedi · ayarlar henüz yüklenmedi, önce geri yükle', true);
+        return;
+    }
     saveInFlight = true;
     commitDomToActiveConfig();
     const submitted = JSON.stringify(buildPayload());
@@ -1591,9 +1596,7 @@ async function saveSettingsToServer() {
     try {
         const res = await apiFetch('/api/settings', {
             method: 'POST',
-            headers: settingsRevision
-                ? { 'Content-Type': 'application/json', 'If-Match': settingsRevision }
-                : { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'If-Match': settingsRevision },
             body: submitted
         });
         if (res.ok) {

@@ -26,7 +26,7 @@ Oturum gerektirir:
 | --- | --- |
 | `GET /` , `/app.js` | Panel. Oturum yoksa `/` giriş sayfasına yönlenir, diğerleri 401 döner. |
 | `GET /api/settings` | Etkin global ayarlar. `ETag` başlığı ayar revizyonunu taşır. |
-| `POST /api/settings` | Ayarları kaydeder. `If-Match` revizyonu uyuşmazsa 412 ve `conflict: true`. |
+| `POST /api/settings` | Ayarları kaydeder. `If-Match` zorunludur (yoksa 428); revizyon uyuşmazsa 412 ve `conflict: true`. |
 | `GET /api/info` | Sürüm ve port bilgisi. |
 | `GET /api/discord/roles`, `/api/discord/channels` | Sunucu rolleri ve kanalları (Discord önbelleğinden). |
 | `GET /api/metrics` | Telemetri anlık görüntüsü. |

@@ -33,7 +33,7 @@ test('edits made while a save is pending remain dirty', async () => {
     let finish;
     let submitted;
     const context = {
-        state: { value: 1 }, dirty: true, savedSnapshot: '', editRevision: 1, saveInFlight: false, settingsRevision: null,
+        state: { value: 1 }, dirty: true, savedSnapshot: '', editRevision: 1, saveInFlight: false, settingsRevision: '"abc"',
         commitDomToActiveConfig() {}, setSaving() {}, updateDirtyUI() {}, refreshScope() {}, showToast() {}, confirmSaveInPlace() {},
         apiFetch: (_url, request) => { submitted = request.body; return new Promise(resolve => { finish = resolve; }); }
     };
@@ -54,7 +54,7 @@ test('a second save while one is in flight is ignored', async () => {
     let finish;
     let requests = 0;
     const context = {
-        state: { value: 1 }, dirty: true, savedSnapshot: '', editRevision: 1, saveInFlight: false, settingsRevision: null,
+        state: { value: 1 }, dirty: true, savedSnapshot: '', editRevision: 1, saveInFlight: false, settingsRevision: '"abc"',
         commitDomToActiveConfig() {}, setSaving() {}, updateDirtyUI() {}, refreshScope() {}, showToast() {}, confirmSaveInPlace() {},
         apiFetch: () => { requests += 1; return new Promise(resolve => { finish = resolve; }); }
     };
@@ -66,6 +66,21 @@ test('a second save while one is in flight is ignored', async () => {
     assert.equal(requests, 1);
     finish({ ok: true, json: async () => ({ success: true, settings: { value: 1 } }) });
     await first;
+    assert.equal(context.saveInFlight, false);
+});
+
+test('nothing is saved before the settings are loaded', async () => {
+    let requests = 0;
+    let toasts = 0;
+    const context = {
+        saveInFlight: false, settingsRevision: null,
+        showToast() { toasts += 1; }, apiFetch: async () => { requests += 1; }
+    };
+    vm.createContext(context);
+    vm.runInContext(functionSource('saveSettingsToServer'), context);
+    await context.saveSettingsToServer();
+    assert.equal(requests, 0);
+    assert.equal(toasts, 1);
     assert.equal(context.saveInFlight, false);
 });
 

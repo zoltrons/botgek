@@ -611,11 +611,19 @@ async fn save_settings(
     headers: axum::http::HeaderMap,
     Json(new_settings): Json<AppSettings>,
 ) -> Response {
-    let expected_revision = headers
+    // Gövde ayarların tamamını değiştirir: hangi sürümden üretildiğini söylemeyen kayıt reddedilir.
+    let Some(expected_revision) = headers
         .get(header::IF_MATCH)
         .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let update = commit_settings(state, expected_revision, move |_| Ok(new_settings)).await;
+        .map(str::to_string)
+    else {
+        return (
+            StatusCode::PRECONDITION_REQUIRED,
+            Json(serde_json::json!({"success": false, "error": "If-Match başlığı gerekli"})),
+        )
+            .into_response();
+    };
+    let update = commit_settings(state, Some(expected_revision), move |_| Ok(new_settings)).await;
     match update {
         Ok(settings) => (
             StatusCode::OK,
@@ -1275,6 +1283,16 @@ mod tests {
         }
     }
 
+    /// Ayarların güncel revizyonu (`If-Match` için).
+    async fn revision(client: &reqwest::Client, base: &str) -> String {
+        let loaded = client
+            .get(format!("{base}/api/settings"))
+            .send()
+            .await
+            .unwrap();
+        loaded.headers()["etag"].to_str().unwrap().to_string()
+    }
+
     async fn check_settings_limits_and_logs(
         client: &reqwest::Client,
         base: &str,
@@ -1290,6 +1308,15 @@ mod tests {
                 .status(),
             StatusCode::FORBIDDEN
         );
+        // Revizyonsuz kayıt (ayarları yüklememiş panel) her şeyi varsayılana döndürürdü.
+        let blind = client
+            .post(format!("{base}/api/settings"))
+            .header("x-botgek-request", "1")
+            .json(&serde_json::json!({}));
+        assert_eq!(
+            blind.send().await.unwrap().status(),
+            StatusCode::PRECONDITION_REQUIRED
+        );
         // Genel 64 KB sınırını aşan ayar gövdesi kabul edilir; ayar sınırını aşan reddedilir.
         for (padding, status) in [
             (100 * 1024, StatusCode::OK),
@@ -1298,6 +1325,7 @@ mod tests {
             let response = client
                 .post(format!("{base}/api/settings"))
                 .header("x-botgek-request", "1")
+                .header("if-match", revision(client, base).await)
                 .header("content-type", "application/json")
                 .body(format!("{{}}{}", " ".repeat(padding)))
                 .send()
@@ -1307,6 +1335,7 @@ mod tests {
         }
         let saved = client.post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
+            .header("if-match", revision(client, base).await)
             .json(&serde_json::json!({"schema_version":999,"role_filters":{"spotify":{"mode":"allowlist","roles":[" 42 ", "bad", "42"]}}}))
             .send().await.unwrap();
         assert_eq!(saved.status(), StatusCode::OK);
@@ -1371,17 +1400,25 @@ mod tests {
         base: &str,
         settings_path: &std::path::Path,
     ) {
+        let loaded = revision(client, base).await;
         let first = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
+            .header("if-match", &loaded)
             .json(&serde_json::json!({"modules":{"twitter":false}}));
         let second = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
+            .header("if-match", &loaded)
             .json(&serde_json::json!({"modules":{"twitter":true}}));
         let (first, second) = tokio::join!(first.send(), second.send());
-        assert_eq!(first.unwrap().status(), StatusCode::OK);
-        assert_eq!(second.unwrap().status(), StatusCode::OK);
+        let mut statuses = [first.unwrap().status(), second.unwrap().status()];
+        statuses.sort_unstable();
+        assert_eq!(
+            statuses,
+            [StatusCode::OK, StatusCode::PRECONDITION_FAILED],
+            "aynı revizyondan yalnızca bir kayıt geçer"
+        );
         let published: serde_json::Value = client
             .get(format!("{base}/api/settings"))
             .send()
@@ -1398,22 +1435,11 @@ mod tests {
         );
 
         // İki sekme aynı revizyonu yükler; ilk kayıt geçer, eski görünümden yapılan ikinci kayıt 412 ile reddedilir ve ilkini ezmez.
-        let loaded = client
-            .get(format!("{base}/api/settings"))
-            .send()
-            .await
-            .unwrap();
-        let revision = loaded
-            .headers()
-            .get("etag")
-            .expect("ayarlar revizyon taşımalı")
-            .to_str()
-            .unwrap()
-            .to_string();
+        let loaded = revision(client, base).await;
         let tab_a = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
-            .header("if-match", &revision)
+            .header("if-match", &loaded)
             .json(&serde_json::json!({"modules":{"reddit":false}}))
             .send()
             .await
@@ -1426,11 +1452,11 @@ mod tests {
             .to_str()
             .unwrap()
             .to_string();
-        assert_ne!(new_revision, revision, "kayıt revizyonu değiştirmeli");
+        assert_ne!(new_revision, loaded, "kayıt revizyonu değiştirmeli");
         let tab_b = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
-            .header("if-match", &revision)
+            .header("if-match", &loaded)
             .json(&serde_json::json!({"modules":{"tiktok":false}}))
             .send()
             .await
@@ -1458,6 +1484,7 @@ mod tests {
         let failed = client
             .post(format!("{base}/api/settings"))
             .header("x-botgek-request", "1")
+            .header("if-match", &new_revision)
             .json(&serde_json::json!({"ai":{"model":"must-not-publish"}}))
             .send()
             .await
