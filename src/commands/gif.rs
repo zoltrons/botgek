@@ -79,6 +79,9 @@ pub async fn handle(
         return;
     }
 
+    // İndirmeden önce alınır ve yükleme bitene dek tutulur: bekleyen komutlar video biriktirip
+    // container'ın bellek sınırını aşmasın.
+    let _slot = animated_webp::CONVERT_SLOT.acquire().await;
     let result = match find_tweet(command, http_client, config).await {
         Some(url) => match twitter::gif_sources_for(http_client, &url).await {
             Ok(sources) if sources.is_empty() => Err(NO_VIDEO.to_string()),

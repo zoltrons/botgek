@@ -14,8 +14,8 @@
 //! - Çözücü kareleri gösterim sırasıyla verir; k. kareye sıralanmış k. gösterim zamanı atanır.
 //! - [`MAX_DURATION_MS`]'den uzun video kesilmez, **reddedilir**; kare hızı [`MAX_FPS`] ile
 //!   sınırlanır. Kareler biriktirilmeden kodlayıcıya akıtılır.
-//! - Aynı anda tek dönüşüm çalışır ([`CONVERT_SLOT`]); yuva iş parçacığı bitene dek tutulur.
-//!   Zaman aşımı yoktur: süre sınırı dönüşümü zaten kısa tutar.
+//! - Aynı anda tek komut çalışır: çağıran [`CONVERT_SLOT`]'u indirmeden **önce** alır ve sonuç
+//!   yüklenene dek tutar; bekleyen komutlar bellekte video tutmaz.
 
 use openh264::OpenH264API;
 use openh264::decoder::{DecodedYUV, Decoder, DecoderConfig, Flush};
@@ -36,8 +36,8 @@ const MAX_FPS: u64 = 15;
 const QUALITY: f32 = 80.0;
 const METHOD: usize = 0;
 
-/// Aynı anda tek dönüşüm.
-static CONVERT_SLOT: Semaphore = Semaphore::const_new(1);
+/// Aynı anda tek `/gif-yap`: indirme, dönüşüm ve yükleme.
+pub static CONVERT_SLOT: Semaphore = Semaphore::const_new(1);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConvertError {
@@ -47,21 +47,14 @@ pub enum ConvertError {
     Failed(String),
 }
 
-/// MP4 adresini indirip animasyonlu WebP'ye çevirir.
+/// MP4 adresini indirip animasyonlu WebP'ye çevirir. Çağıran [`CONVERT_SLOT`]'u tutmalıdır.
 pub async fn from_url(url: &str) -> Result<Vec<u8>, ConvertError> {
     let file = super::media::download(url, MAX_SOURCE_BYTES)
         .await
         .ok_or_else(|| ConvertError::Failed(format!("video indirilemedi: {url}")))?;
-    let slot = CONVERT_SLOT
-        .acquire()
+    tokio::task::spawn_blocking(move || convert(&file.bytes))
         .await
-        .map_err(|_| ConvertError::Failed("dönüşüm yuvası kapalı".into()))?;
-    tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        convert(&file.bytes)
-    })
-    .await
-    .map_err(|err| ConvertError::Failed(format!("dönüşüm görevi çöktü: {err}")))?
+        .map_err(|err| ConvertError::Failed(format!("dönüşüm görevi çöktü: {err}")))?
 }
 
 /// H.264 MP4 → animasyonlu WebP (sonsuz döngü, kayıplı).
