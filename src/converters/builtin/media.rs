@@ -242,12 +242,6 @@ async fn download_inner(url: &str, max_bytes: u64) -> Option<MediaFile> {
     let (_, response) = super::safe_http::public_get(&download_url(url), MEDIA_TIMEOUT, USER_AGENT)
         .await
         .ok()?;
-    if let Some(len) = response.content_length()
-        && len > max_bytes
-    {
-        return None;
-    }
-
     let mime = response
         .headers()
         .get("content-type")
@@ -269,14 +263,9 @@ async fn download_inner(url: &str, max_bytes: u64) -> Option<MediaFile> {
         return None;
     }
 
-    let mut response = response;
-    let mut bytes: Vec<u8> = Vec::with_capacity(64 * 1024);
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = crate::utils::read_limited_bytes(response, max_bytes as usize)
+        .await
+        .ok()?;
     if bytes.is_empty() {
         return None;
     }

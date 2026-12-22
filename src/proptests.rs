@@ -73,7 +73,7 @@ fn arb_supported_url() -> impl Strategy<Value = (Platform, String)> {
         )),
         "[A-Za-z0-9_-]{11}".prop_map(|id| (
             Platform::YouTube,
-            format!("https://www.youtube.com/watch?v={id}")
+            format!("https://www.youtube.com/post/{id}")
         )),
         arb_slug().prop_map(|slug| (
             Platform::Letterboxd,

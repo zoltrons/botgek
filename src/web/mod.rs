@@ -718,8 +718,6 @@ mod tests {
             web_port: 8123,
             dev_guild_id: None,
             owner_id: None,
-            zipline: None,
-            cobalt_url: None,
         }
     }
 

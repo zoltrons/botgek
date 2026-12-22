@@ -47,6 +47,9 @@ pub const COMPONENTS_V2_FLAG: u64 = 1 << 15;
 pub const TEXT_DISPLAY_LIMIT: usize = 4000;
 /// Tüm bileşenler genelinde toplam kümülatif metin sınırı (Discord Developer Docs: max 4,000 chars across all components).
 pub const CUMULATIVE_TEXT_LIMIT: usize = 4000;
+/// Bu uzunluğa kadar kullanıcı notu kartta hiç kesilmez: önce kartın kendi metinleri kısalır ve
+/// kalan pay onlara yeter. Daha uzun notta özgün mesaj silinmez (bkz. `should_delete_original`).
+pub const NOTE_SAFE_LIMIT: usize = 3000;
 /// Mesaj metni (`content`) sınırı.
 const MESSAGE_CONTENT_LIMIT: usize = 2000;
 /// Embed açıklaması sınırı.
@@ -141,12 +144,15 @@ fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
     sum_text_displays(top, children, |s| s.chars().count())
 }
 
+/// Toplam metni sınıra indirir. Önce kartın metinleri (`children`) kısalır; kullanıcının notu
+/// (`top`) ancak kart daha fazla kısalamıyorsa kesilir, çünkü özgün mesaj silinince geri gelmez.
 fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
     // Hızlı yol: toplam bayt sayısı sınırı aşmıyorsa karakter sayısı da aşamaz (chars <= bytes).
     if sum_text_displays(top, children, str::len) <= CUMULATIVE_TEXT_LIMIT {
         return;
     }
 
+    let note_count = text_displays_mut(top, &mut []).len();
     let mut displays: Vec<(usize, &mut Value)> = text_displays_mut(top, children)
         .into_iter()
         .map(|display| {
@@ -154,8 +160,14 @@ fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
             (len, display)
         })
         .collect();
-    let mut total: usize = displays.iter().map(|(len, _)| len).sum();
+    let total = displays.iter().map(|(len, _)| len).sum();
+    let (note, card) = displays.split_at_mut(note_count);
+    let total = shrink_longest(card, total);
+    shrink_longest(note, total);
+}
 
+/// En uzun metinden başlayarak `total` sınıra inene dek kısaltır; kalan toplamı döner.
+fn shrink_longest(displays: &mut [(usize, &mut Value)], mut total: usize) -> usize {
     while total > CUMULATIVE_TEXT_LIMIT {
         let overflow = total - CUMULATIVE_TEXT_LIMIT;
         let Some((idx, &(current_len, _))) =
@@ -178,6 +190,7 @@ fn enforce_cumulative_text_limit(top: &mut [Value], children: &mut [Value]) {
         displays[idx].0 = shortened_len;
         displays[idx].1["content"] = json!(shortened);
     }
+    total
 }
 
 pub fn build_payload(card: &V2Card<'_>) -> Value {
@@ -452,9 +465,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
 
     // Başlık, gövde ve (gizliyken) alıntı metni tek metin bileşeninde, tek spoiler içinde durur.
     let mut body: Vec<String> = Vec::new();
-    // YouTube'un yedek önizlemesi başlığı bağlantı satırında zaten gösterir.
-    let titled = card.post.platform == Platform::Reddit
-        || (card.post.platform == Platform::YouTube && card.post.link_preview.is_none());
+    let titled = card.post.platform == Platform::Reddit;
     if titled
         && let Some(title) = card
             .post
@@ -2213,47 +2224,6 @@ mod tests {
     }
 
     #[test]
-    fn youtube_video_title_is_drawn_once() {
-        let mut post = BuiltinPost::new(
-            Platform::YouTube,
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            Author::new("Kanal", "kanal"),
-        );
-        post.title = Some("Video *başlığı*".to_string());
-        let options = options();
-        let emojis = emojis();
-        let lines = texts(&build_payload(&card(
-            &post,
-            &options,
-            &ResolvedMedia::default(),
-            &emojis,
-        )));
-        assert_eq!(
-            lines
-                .iter()
-                .filter(|l| l.contains("Video \\*başlığı\\*"))
-                .count(),
-            1
-        );
-
-        // Yedek önizleme başlığı bağlantı satırında taşır: `###` satırı eklenmez.
-        post.link_preview = Some(LinkPreview {
-            url: post.url.clone(),
-            title: post.title.clone(),
-            description: None,
-            image: None,
-            site_name: Some("YouTube".to_string()),
-        });
-        let lines = texts(&build_payload(&card(
-            &post,
-            &options,
-            &ResolvedMedia::default(),
-            &emojis,
-        )));
-        assert!(!lines.iter().any(|l| l.starts_with("### ")), "{lines:?}");
-    }
-
-    #[test]
     fn reddit_title_respects_sensitive_and_user_spoilers() {
         let mut post = BuiltinPost::new(
             Platform::Reddit,
@@ -3690,6 +3660,32 @@ mod tests {
             .map(|s| s.chars().count())
             .sum();
         assert!(total <= CUMULATIVE_TEXT_LIMIT);
+    }
+
+    /// Özgün mesaj silindiği için not kesilmez; kartın metinleri kısalır.
+    #[test]
+    fn user_note_survives_while_the_card_shrinks() {
+        let mut post = sample_post();
+        post.text = "p".repeat(1500);
+        let mut quote = sample_post();
+        quote.text = "q".repeat(900);
+        post.quote = Some(Box::new(quote));
+        let (options, emojis) = (options(), emojis());
+        let resolved = ResolvedMedia::default();
+        for len in [1990, NOTE_SAFE_LIMIT] {
+            let note = "n".repeat(len);
+            let mut c = card(&post, &options, &resolved, &emojis);
+            c.user_comment = Some(&note);
+            let payload = build_payload(&c);
+            assert_eq!(top_level(&payload), vec![note], "not kesilmemeli");
+            let total = sum_text_displays(payload["components"].as_array().unwrap(), &[], |s| {
+                s.chars().count()
+            }) + texts(&payload)
+                .iter()
+                .map(|s| s.chars().count())
+                .sum::<usize>();
+            assert!(total <= CUMULATIVE_TEXT_LIMIT, "{total}");
+        }
     }
 
     #[test]

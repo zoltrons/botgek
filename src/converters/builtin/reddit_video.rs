@@ -36,6 +36,7 @@ use url::Url;
 
 use super::media::MediaFile;
 use super::{REQUEST_TIMEOUT, USER_AGENT};
+use crate::utils::read_limited_bytes;
 
 /// Tek bir parça (segment) okuması için üst sınır: 16 MB.
 ///
@@ -265,9 +266,8 @@ fn location_url(location: &SourceLocation) -> Result<Url, HlsError> {
 /// Bayt aralıklı playlist'te dosyanın bir kez bütün indirileceği en büyük boyut. Parçalar tek
 /// dosyanın ardışık aralıklarıdır; her biri ayrı istekle alınınca 83+83 parçalı 5,5 dk'lık video
 /// 5 sn'lik birleştirme bütçesini aşıyordu. Daha büyük dosya parça parça istenir (bellekte dosya
-/// ve çıktı birlikte durur). Hedef boyutun en büyüğü (Zipline sınırı) kadardır: seçilen kalite
-/// her zaman tek seferde iner.
-const WHOLE_FILE_MAX_BYTES: usize = super::zipline::MAX_BYTES as usize;
+/// ve çıktı birlikte durur). Üç katı bellek (video, ses, çıktı) sınırı aşmasın.
+const WHOLE_FILE_MAX_BYTES: usize = 50 * 1024 * 1024;
 
 /// Bir dosyanın tek seferlik bütün indirmesi; `None` = indirilemedi ya da çok büyük.
 type WholeFile = Arc<tokio::sync::OnceCell<Option<Arc<Vec<u8>>>>>;
@@ -308,7 +308,7 @@ impl ReqwestSource {
                 .await
                 .ok()
                 .filter(|response| response.status().is_success())?;
-            read_limited(response, WHOLE_FILE_MAX_BYTES)
+            read_limited_bytes(response, WHOLE_FILE_MAX_BYTES)
                 .await
                 .ok()
                 .map(Arc::new)
@@ -385,7 +385,9 @@ impl Source for ReqwestSource {
                 return Err(HlsError::Http(format!("{url}: {}", response.status())));
             }
 
-            let bytes = read_limited(response, MAX_PART_BYTES).await?;
+            let bytes = read_limited_bytes(response, MAX_PART_BYTES)
+                .await
+                .map_err(HlsError::Http)?;
             // Reddit'in AAC parçalarındaki `sbgp`(roll) kutuları motorun "resource-only" profiline
             // takılır; kutu **silinmez**, aynı boyutta `free` kutusuna çevrilir (bkz.
             // `neutralize_sample_group_boxes`): dönen bayt sayısı istenen aralıkla birebir aynı kalmalı.
@@ -468,29 +470,6 @@ fn neutralize_sample_group_boxes(data: &[u8]) -> Option<Vec<u8>> {
             .copy_from_slice(b"free");
     }
     Some(output)
-}
-
-/// Yanıt gövdesini sınırlı okuyup ham baytları döner.
-async fn read_limited(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>, HlsError> {
-    if let Some(len) = response.content_length()
-        && len > max as u64
-    {
-        return Err(HlsError::InvalidInput(format!(
-            "yanıt çok büyük: {len} bayt"
-        )));
-    }
-    let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| HlsError::Http(err.to_string()))?
-    {
-        if body.len() + chunk.len() > max {
-            return Err(HlsError::InvalidInput("parça boyutu sınırı aşıldı".into()));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
 }
 
 /// Crate hatalarını tek biçime indirger (yalnızca loglanır; akışı bozmaz).

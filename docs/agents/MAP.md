@@ -31,7 +31,7 @@ komut işleyicisi ─► `converters::convert_now`.
 | Yeni platform ekle | parser ─► platform modülü ─► `builtin/mod.rs` ─► `settings.rs` ─► panel | DEVELOPMENT.md (Yeni platform ekleme) | `platform_key`, `Module` | tam doğrulama |
 | Kart görünümü (düzen, metrik, buton) | `src/converters/builtin/v2.rs` | rendering.md | `build_payload`, `V2Card` | `cargo test v2` |
 | Medya sayısı, indirme, video boyutu | `render.rs`, `media.rs` | rendering.md | `plan_media`, `resolve_media` | `cargo test render` |
-| Gönderim, webhook taklidi, silme | `builtin/mod.rs` (`handle`), `raw.rs`, `transport.rs` | pipeline.md | `send_via_webhook`, `delete_original` | `cargo test builtin` |
+| Gönderim, webhook taklidi, silme | `builtin/mod.rs` (`handle`), `webhook.rs`, `raw.rs`, `transport.rs` | pipeline.md | `send_via_webhook`, `delete_original` | `cargo test builtin` |
 | Önbellek, tek uçuş, hata önbelleği | `builtin/cache.rs`, `coordination.rs` | pipeline.md | `post_cache_key` | `cargo test cache` |
 | Kuyruk, eşzamanlılık, `/dönüştür` akışı | `src/converters/mod.rs` | converters.md | `enqueue_message`, `convert_now` | `cargo test converters::` |
 | Kaynak mesaj düzenlendi/silindi | `src/converters/tracking.rs`, `handler.rs` | handler.md | `message_update`, `message_delete` | `cargo test --locked converters::tracking` + `cargo test --locked converters::tests` |
@@ -149,13 +149,12 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/steam_news.rs` | Steam haber/duyuru kartı: olay uç noktası (Türkçe öncelikli), BBCode → markdown özet, kapak. |
 | `src/converters/builtin/steam_chart.rs` | Steam fiyat geçmişi grafiği (PNG, tiny-skia + gömülü Inter alt kümesi `src/assets/`). |
 | `src/converters/builtin/shop.rs` | Mağaza ürün kartı (Amazon/Trendyol/Hepsiburada ortak): `Product`, v1 embed kartı, tutar yardımcıları. (~295) |
-| `src/converters/builtin/zipline.rs` | Botun ürettiği videoları Zipline'a yükler (Discord eki yerine). |
+| `src/converters/builtin/webhook.rs` | Taklit webhook'u: hedef kanal, bulma/oluşturma, önbellek, gönderim. (~470) |
 | `src/converters/builtin/pixiv.rs` | Pixiv eseri. |
 | `src/converters/builtin/artstation.rs` | ArtStation eseri: proje JSON'u datacat vekilinden, görseller `4k` CDN bağlantısıyla. |
 | `src/converters/builtin/tumblr.rs` | Tumblr (fxtumblr renderer + OG yedeği). |
 | `src/converters/builtin/facebook.rs` | Facebook gönderi/video/reel. |
-| `src/converters/builtin/youtube.rs` | YouTube topluluk gönderisi; 5 dk ve altı video (`COBALT_URL` ─► Zipline). |
-| `deploy/ytdlp/` | `COBALT_URL` için cobalt API'si uyumlu yt-dlp servisi (Python, Docker). |
+| `src/converters/builtin/youtube.rs` | YouTube topluluk gönderisi. |
 | `src/converters/builtin/letterboxd.rs` | Letterboxd film/inceleme/profil kartları, günlük RSS ayrıştırma. (~2400) |
 | `src/converters/builtin/pager.rs` | 10'dan fazla görselli gönderide ◀ ▶ galeri sayfalama (`custom_id` = sayfa + bağlantı); Reddit "Devamını oku" metin sayfaları (ephemeral). |
 | `src/converters/builtin/miniflux.rs` | Miniflux paylaşım kartı + "Devamını oku" butonu. (~330) |

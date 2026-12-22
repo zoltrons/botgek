@@ -145,10 +145,6 @@ static YOUTUBE_COMMUNITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.|m\.)?youtube\.com/post/[A-Za-z0-9_-]+[^\s|<>()]*")
         .expect("geçerli YouTube community regex")
 });
-static YOUTUBE_VIDEO_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:[^\s|<>()#]*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})[^\s|<>()]*")
-        .expect("geçerli YouTube video regex")
-});
 
 // ==================== MINIFLUX ====================
 const MINIFLUX_HOST: &str = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?";
@@ -282,7 +278,7 @@ fn sanitize_urls(post: ParsedPost) -> ParsedPost {
 // ==================== AMAZON ====================
 
 static AMAZON_DP_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://(?:www\.)?(amazon\.(?:com\.tr|com))/(?:[^\s|<>()]*?/)?(?:dp|gp/product)/([A-Z0-9]{10})[^\s|<>()]*")
+    Regex::new(r"(?i)https?://(?:www\.)?amazon\.com\.tr/(?:[^\s|<>()]*?/)?(?:dp|gp/product)/([A-Z0-9]{10})[^\s|<>()]*")
         .expect("geçerli Amazon regex")
 });
 static AMAZON_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -294,9 +290,8 @@ static AMAZON_SHORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 /// (`amzn.eu/d/…`) ASIN'i ancak yönlendirmeyle verir, olduğu gibi bırakılır.
 fn parse_amazon(raw_content: &str) -> Option<ParsedPost> {
     match_url(raw_content, Platform::Amazon, &AMAZON_DP_REGEX, |caps| {
-        let domain = caps.get(1)?.as_str().to_ascii_lowercase();
-        let asin = caps.get(2)?.as_str().to_ascii_uppercase();
-        Some(format!("https://www.{domain}/dp/{asin}"))
+        let asin = caps.get(1)?.as_str().to_ascii_uppercase();
+        Some(format!("https://www.amazon.com.tr/dp/{asin}"))
     })
     .or_else(|| {
         match_url(raw_content, Platform::Amazon, &AMAZON_SHORT_REGEX, |caps| {
@@ -496,9 +491,7 @@ fn candidate_platform_mask(raw: &str) -> u32 {
             || host == b"boxd.it"
         {
             mask |= BIT_LETTERBOXD;
-        } else if host == b"amazon.com"
-            || host == b"www.amazon.com"
-            || host == b"amazon.com.tr"
+        } else if host == b"amazon.com.tr"
             || host == b"www.amazon.com.tr"
             || host == b"amzn.eu"
             || host == b"amzn.to"
@@ -894,17 +887,6 @@ fn parse_youtube(raw_content: &str) -> Option<ParsedPost> {
         &YOUTUBE_COMMUNITY_REGEX,
         |caps| canonical_path_url(whole_link(caps)?, "www.youtube.com"),
     )
-    .or_else(|| {
-        match_url(
-            raw_content,
-            Platform::YouTube,
-            &YOUTUBE_VIDEO_REGEX,
-            |caps| {
-                let id = caps.get(1)?.as_str();
-                Some(format!("https://www.youtube.com/watch?v={id}"))
-            },
-        )
-    })
 }
 
 /// Miniflux paylaşım bağlantısı. Kanonik biçim `{şema}://{sunucu}{alt dizin}/share/{kod}`
@@ -1166,12 +1148,26 @@ mod amazon_tests {
     #[test]
     fn non_product_amazon_link_is_ignored() {
         assert!(parse_message("https://www.amazon.com.tr/gp/bestsellers/computers").is_none());
+        // Kart yalnızca Türkiye sayfasını okuyabilir (TL fiyat, Türkçe alanlar).
+        assert!(parse_message("https://www.amazon.com/dp/B0GHR4L88D").is_none());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// YouTube videoları dönüştürülmez: Discord'un kendi oynatıcısı kalır.
+    #[test]
+    fn youtube_videos_are_left_to_discord() {
+        for url in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?si=abc",
+            "https://youtube.com/shorts/a-B_c1d2e3f",
+        ] {
+            assert_eq!(parse_message(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn miniflux_share_links_are_canonicalized() {
@@ -1566,26 +1562,6 @@ mod tests {
                 "hello https://m.youtube.com/post/UCabc_123",
                 Platform::YouTube,
                 "https://www.youtube.com/post/UCabc_123",
-            ),
-            (
-                "https://www.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&t=10s",
-                Platform::YouTube,
-                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            ),
-            (
-                "bak https://youtu.be/dQw4w9WgXcQ?si=abc",
-                Platform::YouTube,
-                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            ),
-            (
-                "https://youtube.com/shorts/a-B_c1d2e3f",
-                Platform::YouTube,
-                "https://www.youtube.com/watch?v=a-B_c1d2e3f",
-            ),
-            (
-                "||https://www.youtube.com/watch?v=dQw4w9WgXcQ||",
-                Platform::YouTube,
-                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             ),
         ];
         for (input, platform, url) in cases {

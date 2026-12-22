@@ -522,10 +522,6 @@ mod tests {
             !resolved.engine.impersonate_user,
             "etkileşim dönüşümünde taklit kapalı olmalı"
         );
-        assert!(
-            !resolved.engine.translate_english,
-            "etkileşim dönüşümü İngilizce gönderileri çevirmemeli"
-        );
         assert_eq!(
             resolved.engine.translation_target, "de",
             "hedef dil ayarı korunmalı"

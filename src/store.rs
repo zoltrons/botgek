@@ -256,11 +256,6 @@ impl Db {
                  last_entry INTEGER NOT NULL,
                  PRIMARY KEY (channel_id, username)
              );
-             CREATE TABLE IF NOT EXISTS hosted_videos (
-                 source     TEXT    PRIMARY KEY,
-                 url        TEXT    NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
              CREATE TABLE IF NOT EXISTS avatar_shares (
                  handle    TEXT    PRIMARY KEY,
                  emoji     TEXT    NOT NULL,
@@ -268,9 +263,7 @@ impl Db {
                  shared_at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_letterboxd_follows_guild
-                 ON letterboxd_follows(guild_id);
-             CREATE INDEX IF NOT EXISTS idx_hosted_videos_created
-                 ON hosted_videos(created_at);",
+                 ON letterboxd_follows(guild_id);",
         )?;
         Self::migrate_source_columns(&connection)?;
         Ok(connection)
@@ -615,7 +608,13 @@ impl Db {
     }
 
     /// Kanala gönderilen son kaydı ilerletir (geri almaz; takip bu arada silindiyse etkisiz).
-    pub fn set_letterboxd_last_entry(&self, channel_id: ChannelId, username: &str, entry: u64) {
+    /// Yazılamadıysa `false`: çağıran kaydı bellekte tutmazsa aynı gönderi her turda yinelenir.
+    pub fn set_letterboxd_last_entry(
+        &self,
+        channel_id: ChannelId,
+        username: &str,
+        entry: u64,
+    ) -> bool {
         let result = self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
             connection.execute(
                 "UPDATE letterboxd_follows SET last_entry = ?3
@@ -623,44 +622,11 @@ impl Db {
                 params![channel_id.get() as i64, username, entry as i64],
             )
         });
-        if let Err(err) = result {
-            warn!("Letterboxd son kaydı yazılamadı ({channel_id}, {username}): {err}");
-        }
-    }
-
-    /// `created_at`'i `since`'ten yeni olan barındırılmış video adresi.
-    pub fn hosted_video(&self, source: &str, since: i64) -> Option<String> {
-        self.with_connection(crate::telemetry::DbOp::Video, |connection| {
-            connection
-                .query_row(
-                    "SELECT url FROM hosted_videos WHERE source = ?1 AND created_at >= ?2",
-                    params![source, since],
-                    |row| row.get(0),
-                )
-                .optional()
-        })
-        .unwrap_or_else(|err| {
-            warn!("Barındırılan video okunamadı ({source}): {err}");
-            None
-        })
-    }
-
-    /// Barındırılan videoyu kaydeder; `expired`'dan eski kayıtları siler (Zipline o dosyaları
-    /// zaten silmiştir, tablo büyümez).
-    pub fn remember_hosted_video(&self, source: &str, url: &str, now: i64, expired: i64) {
-        let result = self.with_connection(crate::telemetry::DbOp::Video, |connection| {
-            connection.execute(
-                "INSERT OR REPLACE INTO hosted_videos (source, url, created_at) VALUES (?1, ?2, ?3)",
-                params![source, url, now],
-            )?;
-            connection.execute(
-                "DELETE FROM hosted_videos WHERE created_at < ?1",
-                params![expired],
-            )
-        });
-        if let Err(err) = result {
-            warn!("Barındırılan video yazılamadı ({source}): {err}");
-        }
+        result
+            .inspect_err(|err| {
+                warn!("Letterboxd son kaydı yazılamadı ({channel_id}, {username}): {err}");
+            })
+            .is_ok()
     }
 
     /// X hesabının bir kart paylaşımını sayar ve güncel avatar emojisinin adını yazar (avatar
@@ -845,26 +811,13 @@ pub fn letterboxd_follows(guild_id: Option<GuildId>) -> Vec<LetterboxdFollow> {
     database().map_or_else(Vec::new, |db| db.letterboxd_follows(guild_id))
 }
 
-pub fn set_letterboxd_last_entry(channel_id: ChannelId, username: &str, entry: u64) {
-    if let Some(db) = database() {
-        db.set_letterboxd_last_entry(channel_id, username, entry);
-    }
+pub fn set_letterboxd_last_entry(channel_id: ChannelId, username: &str, entry: u64) -> bool {
+    database().is_some_and(|db| db.set_letterboxd_last_entry(channel_id, username, entry))
 }
 
 /// Kartı paylaşan kullanıcı.
 pub fn card_author(message_id: MessageId) -> Option<UserId> {
     database().and_then(|db| db.author(message_id))
-}
-
-/// Daha önce barındırılmış video adresi (bkz. [`Db::hosted_video`]).
-pub fn hosted_video(source: &str, since: i64) -> Option<String> {
-    database().and_then(|db| db.hosted_video(source, since))
-}
-
-pub fn remember_hosted_video(source: &str, url: &str, now: i64, expired: i64) {
-    if let Some(db) = database() {
-        db.remember_hosted_video(source, url, now, expired);
-    }
 }
 
 pub fn record_avatar_share(handle: &str, emoji: &str) {
@@ -997,22 +950,6 @@ mod tests {
         assert_eq!(db.pinned_avatar_emojis(1), ["xav_9"]);
     }
 
-    #[test]
-    fn hosted_videos_are_reused_until_they_expire() {
-        let db = open_test(":memory:");
-        db.remember_hosted_video("youtube:a", "https://z/u/a.mp4", 1_000, 0);
-        assert_eq!(
-            db.hosted_video("youtube:a", 1_000).as_deref(),
-            Some("https://z/u/a.mp4")
-        );
-        assert_eq!(db.hosted_video("youtube:a", 1_001), None);
-        assert_eq!(db.hosted_video("youtube:b", 0), None);
-        // Yeni kayıt eskisinin yerine geçer ve süresi dolanları siler.
-        db.remember_hosted_video("youtube:b", "https://z/u/b.mp4", 5_000, 2_000);
-        assert_eq!(db.hosted_video("youtube:a", 0), None);
-        assert!(db.hosted_video("youtube:b", 0).is_some());
-    }
-
     /// Sonsuz sorgu kesilir ve bağlantı sonraki işler için kullanılabilir kalır.
     #[test]
     fn runaway_diagnostic_query_is_interrupted() {
@@ -1049,8 +986,8 @@ mod tests {
             FollowOutcome::Full
         );
 
-        db.set_letterboxd_last_entry(channel, "ana", 7);
-        db.set_letterboxd_last_entry(channel, "ana", 6); // geri gitmez
+        assert!(db.set_letterboxd_last_entry(channel, "ana", 7));
+        assert!(db.set_letterboxd_last_entry(channel, "ana", 6)); // geri gitmez
         let follows = db.letterboxd_follows(Some(guild));
         assert_eq!(follows.len(), 2);
         let first = follows.iter().find(|f| f.channel_id == channel).unwrap();
@@ -1062,6 +999,14 @@ mod tests {
 
         assert!(db.unfollow_letterboxd(channel, "ana"));
         assert!(!db.unfollow_letterboxd(channel, "ana"));
+        db.with_connection(crate::telemetry::DbOp::Query, |connection| {
+            connection.pragma_update(None, "query_only", true)
+        })
+        .unwrap();
+        assert!(
+            !db.set_letterboxd_last_entry(ChannelId::new(11), "ana", 8),
+            "yazılamayan kayıt bildirilmeli"
+        );
         assert_eq!(db.letterboxd_follows(Some(guild)).len(), 1);
     }
 

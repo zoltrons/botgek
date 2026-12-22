@@ -125,8 +125,6 @@ pub enum DbOp {
     Healthy,
     /// Letterboxd takip tablosu.
     Follow,
-    /// Barındırılan video tablosu (kaynak → Zipline adresi).
-    Video,
     /// X avatar emojisi paylaşım sayacı (kalıcı tutulacak hesaplar).
     Avatar,
 }

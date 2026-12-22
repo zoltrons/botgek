@@ -6,7 +6,7 @@
 //! çevrilir" kararını verir; ağ isteği `twitter` modülündedir.
 //!
 //! Varsayılan akışta Türkçe (`tr`) ve İngilizce (`en`) gönderiler olduğu gibi bırakılır;
-//! `translate_english` ayarı açılırsa İngilizce de çevrilir (`/dönüştür` artık açmaz).
+//! `/dönüştür` de aynı kuralı kullanır.
 
 /// Dilin belirlenemediği/çeviriye uygun olmadığı kodlar (X'in sözde dilleri dahil).
 const UNKNOWN_LANGUAGE_CODES: [&str; 7] = ["und", "zxx", "mul", "qme", "qam", "qht", "art"];
@@ -42,15 +42,14 @@ pub fn normalize_language(language: Option<&str>) -> Option<String> {
 /// Gönderi hedef dile çevrilmeli mi?
 ///
 /// Hedef dilden farklı her dil çevrilir. Varsayılan mesaj akışında hedef `tr` iken
-/// İngilizce gönderiler **bilinçli olarak atlanır** (gecikme politikası). Etkileşim
-/// dönüşümü `translate_english` ile bu istisnayı kaldırır ve İngilizceyi de çevirir.
+/// İngilizce gönderiler **bilinçli olarak atlanır** (gecikme politikası).
 /// Dili belirsiz gönderiler çevrilmez.
-pub fn needs_translation(language: Option<&str>, target: &str, translate_english: bool) -> bool {
+pub fn needs_translation(language: Option<&str>, target: &str) -> bool {
     let target = normalize_language(Some(target));
     match normalize_language(language) {
         Some(lang) => {
             target.as_deref() != Some(lang.as_str())
-                && (translate_english || !(target.as_deref() == Some("tr") && lang == "en"))
+                && !(target.as_deref() == Some("tr") && lang == "en")
         }
         None => false,
     }
@@ -216,21 +215,18 @@ mod tests {
     #[test]
     fn only_foreign_languages_need_translation() {
         // Türkçe ve İngilizce gönderiler olduğu gibi bırakılır
-        assert!(!needs_translation(Some("tr"), "tr", false));
-        assert!(!needs_translation(Some("en-US"), "en", false));
-        assert!(!needs_translation(Some("TR"), "tr", false));
-        assert!(!needs_translation(Some("und"), "tr", false));
-        assert!(!needs_translation(None, "tr", false));
+        assert!(!needs_translation(Some("tr"), "tr"));
+        assert!(!needs_translation(Some("en-US"), "en"));
+        assert!(!needs_translation(Some("TR"), "tr"));
+        assert!(!needs_translation(Some("und"), "tr"));
+        assert!(!needs_translation(None, "tr"));
         // Diğer diller çevrilir
-        assert!(needs_translation(Some("de"), "tr", false));
-        assert!(needs_translation(Some("ja"), "tr", false));
-        assert!(needs_translation(Some("ru"), "tr", false));
-        assert!(needs_translation(Some("ar-SA"), "tr", false));
-
-        // Etkileşim dönüşümü İngilizceyi de çevirir (normal akıştaki gecikme istisnası yok).
-        assert!(!needs_translation(Some("en"), "tr", false));
-        assert!(needs_translation(Some("en"), "tr", true));
-        assert!(!needs_translation(Some("tr"), "tr", true));
+        assert!(needs_translation(Some("de"), "tr"));
+        assert!(needs_translation(Some("ja"), "tr"));
+        assert!(needs_translation(Some("ru"), "tr"));
+        assert!(needs_translation(Some("ar-SA"), "tr"));
+        // Hedef Türkçeyken İngilizce bilinçli olarak atlanır.
+        assert!(!needs_translation(Some("en"), "tr"));
     }
 
     #[test]

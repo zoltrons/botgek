@@ -29,8 +29,7 @@ impl PostExpiry {
     fn ttl(value: &BuiltinPost) -> Duration {
         use crate::converters::parser::Platform;
         match value.platform {
-            // YouTube: her yeniden çekim videoyu Zipline'a tekrar yükler.
-            Platform::Letterboxd | Platform::Spotify | Platform::YouTube => STABLE_TTL,
+            Platform::Letterboxd | Platform::Spotify => STABLE_TTL,
             _ => TTL,
         }
     }

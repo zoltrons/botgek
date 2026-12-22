@@ -472,9 +472,6 @@ pub struct EngineSettings {
     pub auto_translate: bool,
     /// BCP-47 birincil dil kodu ya da bölgesel kod.
     pub translation_target: String,
-    /// Yalnızca `/dönüştür` gibi etkileşimlerde: İngilizceyi de çevirir. Ayarlara yazılmaz.
-    #[serde(skip)]
-    pub translate_english: bool,
     /// Yalnızca `/dönüştür kaynak:vx`: X'in ana kaynağı vxTwitter olur. Ayarlara yazılmaz.
     #[serde(skip)]
     pub x_alternative_source: bool,
@@ -499,7 +496,6 @@ impl Default for EngineSettings {
             show_quote: true,
             auto_translate: true,
             translation_target: "tr".to_string(),
-            translate_english: false,
             x_alternative_source: false,
             impersonate_user: true,
             impersonate_skip_replies: true,

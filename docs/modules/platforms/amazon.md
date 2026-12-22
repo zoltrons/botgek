@@ -2,7 +2,7 @@
 
 ## Görev
 
-Amazon ürün bağlantılarını (`amazon.com.tr` / `amazon.com` `/dp/{ASIN}` ve `/gp/product/{ASIN}`,
+Amazon ürün bağlantılarını (`amazon.com.tr` `/dp/{ASIN}` ve `/gp/product/{ASIN}`,
 `amzn.eu/d/…` ve `amzn.to/…` kısa linkleri) temiz bir ürün kartına çevirir. Discord'un kendi önizlemesi
 başlığı kırpar, fiyat göstermez ve küçük görsel olarak Amazon'un tanıtım şeridini koyar.
 

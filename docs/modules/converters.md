@@ -51,7 +51,7 @@ iş sınırı uygular.
 Otomatik akıştan farkları:
 
 - Platform modülü kapalı olsa da dönüştürür.
-- X çevirisi açık, `translate_english` ile İngilizce dahil (`interaction_settings`).
+- X çevirisi açık (`interaction_settings`); İngilizce gönderi hedef `tr` iken çevrilmez.
 - Silinecek kaynak mesaj ve taklit edilecek gönderen yoktur: `delete_original` ve `impersonate_user` kapalıdır.
 - `actor` komutu kullanan kişidir. Rol filtresi ondan geçer, kartın paylaşan kaydı ona yazılır.
 - 4 eşzamanlı işle sınırlıdır, doluysa `ConvertError::Busy`.

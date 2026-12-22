@@ -38,8 +38,7 @@ reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "rustls",
     "http2",
-    "gzip",
-    "stream"
+    "gzip"
 ] }
 # Reddit videolarında video + ses rendition'larını tek MP4'te birleştirir (çok-izli oturum).
 # `default-source` kapalı: HTTP kaynağı kendi reqwest istemcimizle sağlanır; yeniden kodlama yoktur.

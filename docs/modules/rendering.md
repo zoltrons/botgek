@@ -40,12 +40,6 @@ Discord sınırı dosya başınadır: varsayılan `media::DISCORD_FILE_LIMIT` (2
 100 MiB (`guild_file_limit`). Etkileşim yanıtında Discord'un bildirdiği `attachment_size_limit` kullanılır.
 `max_video_mb` ayarı bu sınırı aşamaz. TikTok kalite seçimi önbelleğe girdiği için varsayılan sınıra göre yapılır.
 
-Zipline açıksa (`ZIPLINE=true` ve üç `ZIPLINE_*` değeri; `zipline::domain()`), indirilen video Discord'a ek olarak gönderilmez: `attach_video`
-onu Zipline'a yükler ve herkese açık adresini `attached_video`'ya yazar (kart onu `attachment://` referansı gibi
-galeride oynatır). Bu durumda sınır Discord'unki değil `zipline::MAX_BYTES` (50 MB) olur
-(`max_video_bytes`). Yükleme başarısızsa dosya `max_attachment_bytes`'a sığıyorsa eskisi gibi ek olur, sığmıyorsa
-uzak (sessiz) bağlantıya düşülür.
-
 ### Görünürlük
 
 `apply_visibility` hassas içerik, kaynak spoiler'ı, elle `||...||` ve NSFW kanal durumunu birleştirir.
@@ -83,6 +77,9 @@ Kullanıcının linkle yazdığı not kartın **dışında**, üstte düz metin 
    olur (en çok 1024 karakter); gizli kartta eklenmez. Bağlantı önizlemesinin açıklaması 200 karakterdir.
 6. Metrik satırı (`-#` küçük yazı): yanıt, repost, beğeni, görüntülenme. Reddit'te `1 upvote` / `N upvotes`.
 7. Alt bilgi: platform emojisi, etiket, göreli zaman, `[Link]`. Alıntı gösterilen kartta ana gönderinin zamanı alt bilgiden yazar satırına (`**Ad** ✓ @kullanıcı · <t:…:R>`) taşınır; iki zaman da adın yanında durur (`time_beside_author`).
+
+Toplam sınır aşılırsa önce kartın metinleri kısalır. Kullanıcı notu `NOTE_SAFE_LIMIT` (3000) karaktere kadar hiç
+kesilmez; daha uzunsa özgün mesaj silinmez (`note_fits`).
 
 Sınırlar: `TEXT_DISPLAY_LIMIT` 4000, `CUMULATIVE_TEXT_LIMIT` 4000 (toplam), `MEDIA_GALLERY_LIMIT` 10.
 Discord kapsayıcı başına çocuk sınırını Nisan 2025'te kaldırdı; mesaj başına toplam 40 bileşen geçerlidir,

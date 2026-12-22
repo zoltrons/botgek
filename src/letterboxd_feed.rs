@@ -8,8 +8,10 @@
 //! görülmedi. 429/403/503 gelirse aralık ikiye katlanır ([`MAX_GAP`]'e dek), başarıda
 //! yarıya iner. Atlanan tur kayıp değildir: kanal başına son gönderilen kayıt kimliği saklanır.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
+use serenity::all::ChannelId;
 use tracing::{debug, info, warn};
 
 use crate::converters::builtin::letterboxd::{self, DiaryEntry, DiaryError};
@@ -25,11 +27,16 @@ const MIN_ROUND: Duration = Duration::from_secs(30);
 /// Uzun aradan (kesinti, geri çekilme) sonra bir kanala tek turda gönderilen en fazla kayıt.
 const MAX_POSTS_PER_ROUND: usize = 5;
 
+/// Gönderilmiş ama veritabanına yazılamamış son kayıtlar (ör. disk dolu). Bunlar olmadan aynı
+/// kayıt her turda yeniden gönderilirdi.
+type Unsaved = HashMap<(ChannelId, String), u64>;
+
 /// Yoklama döngüsünü arka planda başlatır (süreç başına bir kez).
 pub fn spawn(client: reqwest::Client, token: String) {
     tokio::spawn(async move {
         info!("Letterboxd takip akışı başladı");
         let mut gap = REQUEST_GAP;
+        let mut unsaved = Unsaved::new();
         loop {
             let started = tokio::time::Instant::now();
             let follows = store::blocking(|| store::letterboxd_follows(None)).await;
@@ -40,7 +47,7 @@ pub fn spawn(client: reqwest::Client, token: String) {
                     Ok(entries) => {
                         gap = (gap / 2).max(REQUEST_GAP);
                         for sub in subs {
-                            deliver(&client, &token, sub, &entries).await;
+                            deliver(&client, &token, sub, &entries, &mut unsaved).await;
                         }
                     }
                     Err(DiaryError::Throttled) => {
@@ -69,17 +76,26 @@ fn unseen(entries: &[DiaryEntry], last: u64) -> Vec<&DiaryEntry> {
     new.split_off(new.len().saturating_sub(MAX_POSTS_PER_ROUND))
 }
 
+/// Kanala gönderilen son kayıt: veritabanındaki ya da yazılamadıysa bellekteki.
+fn last_sent(sub: &LetterboxdFollow, unsaved: &Unsaved) -> u64 {
+    let key = (sub.channel_id, sub.username.clone());
+    unsaved
+        .get(&key)
+        .map_or(sub.last_entry, |sent| sub.last_entry.max(*sent))
+}
+
 async fn deliver(
     client: &reqwest::Client,
     token: &str,
     sub: &LetterboxdFollow,
     entries: &[DiaryEntry],
+    unsaved: &mut Unsaved,
 ) {
-    let new = unseen(entries, sub.last_entry);
+    let mut seen = last_sent(sub, unsaved);
+    let new = unseen(entries, seen);
     let Some(newest) = new.last().map(|entry| entry.id) else {
         return;
     };
-    let mut seen = sub.last_entry;
     let mut gone = false;
     for entry in new {
         let result = raw::send_channel_message(
@@ -102,7 +118,15 @@ async fn deliver(
         // Bir sonraki ağ çağrısından önce ilerlemeyi kalıcılaştır.
         if !gone && next > seen {
             let (channel, user) = (sub.channel_id, sub.username.clone());
-            store::blocking(move || store::set_letterboxd_last_entry(channel, &user, next)).await;
+            let saved =
+                store::blocking(move || store::set_letterboxd_last_entry(channel, &user, next))
+                    .await;
+            let key = (channel, sub.username.clone());
+            if saved {
+                unsaved.remove(&key);
+            } else {
+                unsaved.insert(key, next);
+            }
             seen = next;
         }
         if stop {
@@ -153,6 +177,20 @@ mod tests {
         let ids: Vec<u64> = unseen(&entries, 2).iter().map(|e| e.id).collect();
         assert_eq!(ids, vec![5, 6, 7, 8, 9]);
         assert!(unseen(&entries, 9).is_empty());
+    }
+
+    #[test]
+    fn unsaved_progress_is_not_sent_again() {
+        let sub = LetterboxdFollow {
+            channel_id: ChannelId::new(1),
+            username: "ana".to_string(),
+            last_entry: 5,
+        };
+        let entries: Vec<DiaryEntry> = (1..=7).map(entry).collect();
+        let mut unsaved = Unsaved::new();
+        assert_eq!(unseen(&entries, last_sent(&sub, &unsaved)).len(), 2);
+        unsaved.insert((ChannelId::new(1), "ana".to_string()), 7);
+        assert!(unseen(&entries, last_sent(&sub, &unsaved)).is_empty());
     }
 
     #[test]

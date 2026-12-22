@@ -16,6 +16,7 @@ use crate::converters::parser::{ParsedPost, Platform};
 use crate::utils::truncate_chars;
 use regex::Regex;
 
+const STORE_HOST: &str = "amazon.com.tr";
 const AMAZON_ORANGE: u32 = 0xFF9900;
 /// Künye en çok 6 hücre (telefonda iki-üç satır); fazlası kartı kalabalıklaştırıyordu.
 const MAX_SPECS: usize = 6;
@@ -27,9 +28,6 @@ const MAX_SPEC_VALUE: usize = 30;
 static ASIN_IN_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)/(?:dp|gp/product|gp/aw/d|gp/offer-listing)/([A-Z0-9]{10})")
         .expect("geçerli ASIN URL regex")
-});
-static AMAZON_HOST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^https?://([^/]*amazon\.[^/]+)/").expect("geçerli host regex")
 });
 /// Kısa linkte ASIN sayfadan: künye tablosu ya da marka linkindeki `lp_asin`.
 static ASIN_IN_PAGE: LazyLock<Regex> = LazyLock::new(|| {
@@ -189,17 +187,12 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         .or_else(|| ASIN_IN_PAGE.captures(markdown))
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())?;
-    let host = AMAZON_HOST
-        .captures(source_url)
-        .and_then(|c| c.get(1))
-        .map_or_else(
-            || "www.amazon.com.tr".to_string(),
-            |m| m.as_str().to_string(),
-        );
-    let clean_url = format!("https://{host}/dp/{asin}");
-    let store = host
-        .trim_start_matches("www.")
-        .replacen("amazon", "Amazon", 1);
+    // Kısa link (`amzn.to`) başka ülkenin mağazasına çıkabilir: o sayfanın fiyatı okunamaz.
+    // Sayfa başlığı adı büyük harfle yazar ("Amazon.com.tr").
+    if !source_url.contains(STORE_HOST) && !markdown.to_ascii_lowercase().contains(STORE_HOST) {
+        return None;
+    }
+    let clean_url = format!("https://www.{STORE_HOST}/dp/{asin}");
 
     // Satıcılar teknik özellikleri başlığa virgülle dizer: ilk virgüle kadarı ürün adı,
     // kalanı künye. Baş kısım çok kısaysa (ör. "Krem, 80 ml") başlık bölünmez.
@@ -230,7 +223,7 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
     Some(Product {
         title: truncate_chars(&head, MAX_TITLE_CHARS),
         clean_url,
-        store,
+        store: "Amazon.com.tr".to_string(),
         brand: after
             .first()
             .and_then(|l| BYLINE.captures(l))
@@ -687,9 +680,10 @@ title: Lenovo IdeaPad Slim 3 Intel Core 5 320 16GB 512GB SSD 15.3&quot; WUXGA Fr
     }
 
     #[test]
-    fn store_follows_host() {
-        let p = parse_product(SAMPLE, "https://www.amazon.com/dp/B0GHR4L88D").unwrap();
-        assert_eq!(p.store, "Amazon.com");
-        assert_eq!(p.clean_url, "https://www.amazon.com/dp/B0GHR4L88D");
+    fn short_link_to_another_store_is_refused() {
+        let short = "https://amzn.to/abc";
+        assert!(parse_product(SAMPLE, short).is_some());
+        let american = SAMPLE.replace("mazon.com.tr", "mazon.com");
+        assert!(parse_product(&american, short).is_none());
     }
 }

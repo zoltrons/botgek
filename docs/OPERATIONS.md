@@ -5,14 +5,14 @@ anahtarları için [CONFIGURATION.md](CONFIGURATION.md) dosyasına bakın.
 
 ## Docker ile dağıtım
 
-Depodaki `docker-compose.yml` imajı kaynak koddan derler ve şu güvenlik önlemlerini uygular:
+Depodaki `docker-compose.yml` GHCR'deki hazır imajı (linux/arm64) çeker ve şu güvenlik önlemlerini uygular:
 
 - Container root olmayan `1000:1000` kullanıcısıyla çalışır.
 - Kök dosya sistemi salt okunurdur; yalnızca `/app/data` volume'u yazılabilir. `/tmp` 16 MB'lık tmpfs'tir.
 - Tüm Linux yetenekleri bırakılır (`cap_drop: ALL`) ve `no-new-privileges` açıktır.
 - Panel portu yalnızca **host 127.0.0.1** üzerinde yayınlanır; container içinde `WEB_BIND=0.0.0.0`
   kullanılır.
-- Bellek sınırı 256 MB'tır; json-file logları 10 MB × 3 dosya ile döndürülür.
+- Bellek sınırı 256 MB'tır; `local` sürücülü loglar 10 MB × 3 dosya ile döndürülür.
 - `restart: unless-stopped` etkindir.
 
 Uzak makinede panele erişmek için SSH tüneli kullanın:
@@ -30,11 +30,11 @@ yoksa ağdaki bir istemci başlığı sahteleyip sınırı aşabilir.
 
 ```sh
 git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-`docker compose pull` yalnızca `image:` kullanan bir Compose tanımı için yeni imajı çeker; bu dosyada imaj
-`build:` ile üretilir. Yayınlanmış GHCR imajına geçildiğinde `pull && up -d` kullanılabilir.
+Kaynaktan derlemek için `docker compose up -d --build` çalıştırın; Raspberry Pi'de uzun sürer.
 
 ### Mevcut kurulumdan geçiş
 
@@ -52,8 +52,8 @@ kullanıcısına (Docker: UID/GID 1000) dizin yazma izni verin; `chmod 666` kull
 ### Yedekleme ve geri yükleme
 
 ```sh
-# Ayar dosyası (host kurulumu)
-./backup-settings.sh
+# Ayar dosyası (host kurulumu; yol BOTGEK_SETTINGS_PATH ile değiştiyse onu yazın)
+cp -p settings.json "settings.json.bak-$(date +%Y%m%d-%H%M%S)"
 
 # Docker
 docker compose exec botgek cat /app/data/settings.json > settings.json.bak

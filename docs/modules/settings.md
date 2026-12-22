@@ -34,8 +34,8 @@ doğrular, atomik yazar ve eski dosyaları göç ettirir. `policy.rs` rol filtre
 - `ai` (`AiSettings`): model ve sistem istemi (persona).
 - `guilds`: sunucu kimliğine göre seyrek override. `GuildOverride` = düzleştirilmiş `Overrides` + `channels` (kanal kimliği → `Overrides`).
 
-`translate_english` ve `x_alternative_source` `#[serde(skip)]` alanlardır. Dosyaya yazılmaz, yalnızca
-`/dönüştür` etkileşimi çalışma zamanında türetir.
+`x_alternative_source` `#[serde(skip)]` alandır. Dosyaya yazılmaz, yalnızca `/dönüştür kaynak:vx` çalışma
+zamanında türetir.
 
 ### Kapsam çözümleme
 

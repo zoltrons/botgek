@@ -255,11 +255,7 @@ fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     let missing = |post: &BuiltinPost| {
         post.translation.is_none()
             && !post.text.trim().is_empty()
-            && needs_translation(
-                post.language.as_deref(),
-                &engine.translation_target,
-                engine.translate_english,
-            )
+            && needs_translation(post.language.as_deref(), &engine.translation_target)
     };
     engine.auto_translate
         && (missing(post) || (engine.show_quote && post.quote.as_deref().is_some_and(missing)))
@@ -311,8 +307,10 @@ pub async fn enrich(
     let (parent, position, preview, full) = tokio::join!(
         async { parent_post(client, parent_id.as_deref()?, engine).await },
         async {
-            post.thread_lookup
-                .then_some(thread_position(client, &id).await)
+            if !post.thread_lookup {
+                return None;
+            }
+            Some(thread_position(client, &id).await)
         },
         async { fetch_link_preview(preview_url.as_deref()?).await },
         async {
@@ -697,11 +695,7 @@ fn apply_translation(
         .map(str::trim)
         .filter(|text| !text.is_empty() && *text != post.text.trim());
     if let Some(text) = text
-        && needs_translation(
-            post.language.as_deref(),
-            &engine.translation_target,
-            engine.translate_english,
-        )
+        && needs_translation(post.language.as_deref(), &engine.translation_target)
     {
         post.text = strip_trailing_media_links(text);
         post.translation = Some(Translation {

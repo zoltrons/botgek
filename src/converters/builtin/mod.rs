@@ -42,9 +42,9 @@ pub mod tumblr;
 pub mod twitch;
 pub mod twitter;
 pub mod v2;
+mod webhook;
 pub mod xbox;
 pub mod youtube;
-pub mod zipline;
 
 use std::time::Duration;
 
@@ -127,6 +127,11 @@ pub fn platform_key(platform: Platform) -> &'static str {
         Platform::ArtStation => "artstation",
     }
 }
+
+use webhook::{
+    NamedWebhook, WebhookPlan, WebhookResolution, WebhookTarget, channel_webhook, send_via_webhook,
+    spawn_webhook_warmup, webhook_target,
+};
 
 mod model;
 pub use model::{
@@ -238,7 +243,7 @@ pub(super) async fn read_limited_text(
 fn post_cache_key(parsed: &ParsedPost, engine: &EngineSettings) -> String {
     // Elle seçilen yedek X kaynağı (vx) ana kaynaktan farklı veri döndürür: ayrı tutulur.
     format!(
-        "post:{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "post:{}|{}|{}|{}|{}|{}|{}|{}|{}",
         parsed.original_url,
         if engine.x_alternative_source {
             "vx"
@@ -246,7 +251,6 @@ fn post_cache_key(parsed: &ParsedPost, engine: &EngineSettings) -> String {
             "fx"
         },
         engine.auto_translate,
-        engine.translate_english,
         engine.translation_target,
         engine.show_quote,
         engine.max_video_mb,
@@ -306,7 +310,7 @@ pub async fn fetch(
             Platform::Steam => steam::fetch(client, parsed).await,
             Platform::ArtStation => artstation::fetch(client, parsed).await,
             Platform::Facebook => facebook::fetch(client, parsed).await,
-            Platform::YouTube => youtube::fetch(client, parsed, config.cobalt_url.as_ref()).await,
+            Platform::YouTube => youtube::fetch(client, parsed).await,
         }
     })
     .await;
@@ -658,62 +662,6 @@ mod tests {
 // MESAJ AKIŞI
 // =====================================================================================
 
-/// Taklit için kullanılan webhook adı (kanalda tek bir tane tutulup yeniden kullanılır).
-const WEBHOOK_NAME: &str = "Botgek Native Embed";
-
-/// Kanaldaki taklit webhook'u (kimlik + token).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NamedWebhook {
-    id: WebhookId,
-    token: String,
-}
-
-/// Taklit webhook'unun hedefi.
-///
-/// Alt başlıklarda (`thread`, forum gönderileri) webhook **üst kanalda** tutulur: Discord bu
-/// kanallarda webhook oluşturmayı desteklemez, bu yüzden webhook üst kanalda aranır/oluşturulur
-/// ve mesaj `thread_id` ile alt başlığa gönderilir. Aksi hâlde taklit gönderimi reddedilir ve
-/// kart bot adına gönderiliyordu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WebhookTarget {
-    /// Webhook'un sahibi olan kanal (alt başlıklarda üst kanal: metin / duyuru / forum).
-    channel_id: ChannelId,
-    /// Mesajın gönderileceği alt başlık (forum gönderisi dâhil).
-    thread_id: Option<ChannelId>,
-}
-
-/// Veri çekilirken başlatılan webhook çözümlemesinin sonucu.
-///
-/// Sonuç gönderim aşamasına taşınır; böylece soğuk thread/forum kanallarında hedef kanal
-/// ikinci kez REST'ten çözülmez ve warmup ile gerçek gönderim arasında yarış oluşmaz.
-/// Taklit webhook'unun gönderim öncesi çözüm durumu.
-///
-/// Sıcak önbellekte (99% istek) ya da kesin yetkisiz/DM kanallarda görev (`tokio::spawn`)
-/// açılmadan eşzamanlı çözülür; yalnızca önbellek ıskasında arka plan görevi başlar.
-enum WebhookResolution {
-    Ready(WebhookTarget, NamedWebhook),
-    Unavailable,
-    Pending(tokio::task::JoinHandle<(WebhookTarget, Option<NamedWebhook>)>),
-}
-
-impl WebhookTarget {
-    /// Kanal türü ve üst kanalına göre hedefi belirler.
-    ///
-    /// Üst kanalı bilinmeyen bir alt başlıkta eski davranışa düşülür (kanalın kendisi denenir).
-    fn new(channel_id: ChannelId, kind: ChannelType, parent_id: Option<ChannelId>) -> Self {
-        match (is_thread_kind(kind), parent_id) {
-            (true, Some(parent)) => Self {
-                channel_id: parent,
-                thread_id: Some(channel_id),
-            },
-            _ => Self {
-                channel_id,
-                thread_id: None,
-            },
-        }
-    }
-}
-
 /// Kanal türü bir alt başlık mı?
 ///
 /// Forum gönderileri Discord'da `PublicThread` olarak gelir; duyuru alt başlıkları ve kapalı
@@ -723,49 +671,6 @@ pub(crate) fn is_thread_kind(kind: ChannelType) -> bool {
         kind,
         ChannelType::NewsThread | ChannelType::PublicThread | ChannelType::PrivateThread
     )
-}
-
-/// Kanalın taklit hedefini yalnızca `ctx.cache`'ten (ağ isteği atmadan) çözer.
-fn cached_webhook_target(ctx: &Context, msg: &Message) -> Option<WebhookTarget> {
-    let channel_id = msg.channel_id;
-    let guild = ctx.cache.guild(msg.guild_id?)?;
-    let (kind, parent_id) = guild
-        .channels
-        .get(&channel_id)
-        .or_else(|| guild.threads.iter().find(|thread| thread.id == channel_id))
-        .map(|channel| (channel.kind, channel.parent_id))?;
-    Some(WebhookTarget::new(channel_id, kind, parent_id))
-}
-
-/// Mesajın bulunduğu kanalın taklit hedefini çözer.
-///
-/// Önbellek çoğu durumda yeterli (kanallar ve üst kanal kimlikleri önbellekte durur); soğuk
-/// önbellekte kanal REST'ten okunur.
-async fn webhook_target(ctx: &Context, msg: &Message) -> WebhookTarget {
-    if let Some(target) = cached_webhook_target(ctx, msg) {
-        return target;
-    }
-    let channel_id = msg.channel_id;
-
-    match ctx.http.get_channel(channel_id).await {
-        Ok(Channel::Guild(channel)) => {
-            WebhookTarget::new(channel_id, channel.kind, channel.parent_id)
-        }
-        Ok(_) => WebhookTarget {
-            channel_id,
-            thread_id: None,
-        },
-        Err(err) => {
-            warn!(
-                "Kanal bilgisi alınamadı ({}): {} — taklit webhook'u kanalın kendisinde denenecek",
-                channel_id, err
-            );
-            WebhookTarget {
-                channel_id,
-                thread_id: None,
-            }
-        }
-    }
 }
 
 /// Returns the effective NSFW flag for the message channel.
@@ -811,66 +716,6 @@ async fn resolve_channel_nsfw(ctx: &Context, msg: &Message) -> Option<bool> {
         _ => None,
     }
 }
-
-/// Çözülmüş webhook'un önbellekte kalma süresi.
-const WEBHOOK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Webhook kullanılamayan kanal (yetki yok/DM) kaydının süresi: 403 döngüsünü önler,
-/// izin verilince makul sürede yeniden denenir.
-const WEBHOOK_NEGATIVE_TTL: Duration = Duration::from_secs(15 * 60);
-
-struct WebhookExpiry;
-
-impl moka::Expiry<ChannelId, Option<NamedWebhook>> for WebhookExpiry {
-    fn expire_after_create(
-        &self,
-        _key: &ChannelId,
-        value: &Option<NamedWebhook>,
-        _created_at: std::time::Instant,
-    ) -> Option<Duration> {
-        Some(if value.is_some() {
-            WEBHOOK_TTL
-        } else {
-            WEBHOOK_NEGATIVE_TTL
-        })
-    }
-
-    fn expire_after_update(
-        &self,
-        _key: &ChannelId,
-        value: &Option<NamedWebhook>,
-        _updated_at: std::time::Instant,
-        _duration_until_expiry: Option<Duration>,
-    ) -> Option<Duration> {
-        Some(if value.is_some() {
-            WEBHOOK_TTL
-        } else {
-            WEBHOOK_NEGATIVE_TTL
-        })
-    }
-}
-
-static CHANNEL_WEBHOOKS: LazyLock<moka::sync::Cache<ChannelId, Option<NamedWebhook>>> =
-    LazyLock::new(|| {
-        moka::sync::Cache::builder()
-            .max_capacity(1024)
-            .expire_after(WebhookExpiry)
-            .eviction_listener(|_, _, cause| match cause {
-                moka::notification::RemovalCause::Expired => {
-                    crate::telemetry::cache(
-                        crate::telemetry::CacheKind::Webhook,
-                        crate::telemetry::Cache::Expired,
-                    );
-                }
-                moka::notification::RemovalCause::Size => {
-                    crate::telemetry::cache(
-                        crate::telemetry::CacheKind::Webhook,
-                        crate::telemetry::Cache::Evict,
-                    );
-                }
-                _ => {}
-            })
-            .build()
-    });
 
 /// Mesajı paylaşan kullanıcının görünen adı ve avatarı (webhook taklidi).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1047,232 +892,6 @@ fn bot_output_shape(msg: &Message) -> bool {
 }
 
 // -------------------------------------------------------------------------------------
-// TAKLİT WEBHOOK'U
-// -------------------------------------------------------------------------------------
-
-/// Taklit webhook'unu döner: önbellekte yoksa botun kendi webhook'unu arar,
-/// hiç yoksa oluşturur. `refresh` önbelleği zorla yeniler (eskimiş token için).
-///
-/// `channel_id` webhook'un **sahibi** olan kanaldır ([`WebhookTarget::channel_id`]): alt
-/// başlıklarda webhook oluşturulamadığı için orada üst kanal verilir.
-async fn channel_webhook(
-    ctx: &Context,
-    client: &reqwest::Client,
-    config: &Config,
-    channel_id: ChannelId,
-    refresh: bool,
-) -> Option<NamedWebhook> {
-    if !refresh && let Some(entry) = CHANNEL_WEBHOOKS.get(&channel_id) {
-        if entry.is_some() {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Webhook,
-                crate::telemetry::Cache::Hit,
-            );
-        } else {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Webhook,
-                crate::telemetry::Cache::NegativeHit,
-            );
-        }
-        return entry;
-    }
-    let _single_flight = coordination::lock(format!("webhook:{channel_id}")).await;
-    if !refresh && let Some(entry) = CHANNEL_WEBHOOKS.get(&channel_id) {
-        if entry.is_some() {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Webhook,
-                crate::telemetry::Cache::Hit,
-            );
-        } else {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Webhook,
-                crate::telemetry::Cache::NegativeHit,
-            );
-        }
-        return entry;
-    }
-    CHANNEL_WEBHOOKS.invalidate(&channel_id);
-    crate::telemetry::cache(
-        crate::telemetry::CacheKind::Webhook,
-        crate::telemetry::Cache::Miss,
-    );
-
-    let resolve_started = std::time::Instant::now();
-    let resolved = resolve_webhook(ctx, client, config, channel_id).await;
-    crate::telemetry::record_phase(
-        crate::telemetry::Phase::WebhookResolve,
-        resolve_started.elapsed(),
-    );
-    match resolved {
-        Ok(Some(webhook)) => {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Webhook,
-                crate::telemetry::Cache::Put,
-            );
-            CHANNEL_WEBHOOKS.insert(channel_id, Some(webhook.clone()));
-            Some(webhook)
-        }
-        Ok(None) => {
-            crate::telemetry::cache(
-                crate::telemetry::CacheKind::Webhook,
-                crate::telemetry::Cache::Put,
-            );
-            warn!(
-                "Taklit webhook'u için token alınamadı ({}): mesaj bot adına gönderilecek",
-                channel_id
-            );
-            CHANNEL_WEBHOOKS.insert(channel_id, None);
-            None
-        }
-        Err(err) => {
-            warn!(
-                "Taklit webhook'u kullanılamıyor ({}): {} — mesaj bot adına gönderilecek",
-                channel_id, err
-            );
-            if matches!(err, raw::DiscordError::Rejected(_)) {
-                crate::telemetry::cache(
-                    crate::telemetry::CacheKind::Webhook,
-                    crate::telemetry::Cache::Put,
-                );
-                CHANNEL_WEBHOOKS.insert(channel_id, None);
-            }
-            None
-        }
-    }
-}
-
-async fn resolve_webhook(
-    ctx: &Context,
-    client: &reqwest::Client,
-    config: &Config,
-    channel_id: ChannelId,
-) -> Result<Option<NamedWebhook>, raw::DiscordError> {
-    let hooks = raw::list_channel_webhooks(client, &config.discord_token, channel_id).await?;
-    let bot_id = ctx.cache.current_user().id.get();
-
-    // Yalnızca bu botun oluşturduğu, token'ı olan gelen (incoming) webhook'lar yeniden kullanılır.
-    let existing = hooks.iter().find(|hook| {
-        hook.get("type").and_then(serde_json::Value::as_u64) == Some(1)
-            && hook
-                .get("user")
-                .and_then(|user| user.get("id"))
-                .and_then(|id| id.as_str())
-                == Some(bot_id.to_string().as_str())
-    });
-
-    let created;
-    let value = if let Some(hook) = existing {
-        hook
-    } else {
-        created =
-            raw::create_channel_webhook(client, &config.discord_token, channel_id, WEBHOOK_NAME)
-                .await?;
-        &created
-    };
-
-    match raw::webhook_credentials(value) {
-        Some((id, token)) => Ok(Some(NamedWebhook { id, token })),
-        None => Err(raw::DiscordError::Unavailable),
-    }
-}
-
-/// Webhook üzerinden ham gövde gönderir; token eskimişse bir kez yenileyip tekrar dener.
-///
-/// Mesajın bulunduğu kanal bir alt başlık veya forum gönderisiyse webhook **üst kanalda**
-/// çözümlenir ve gönderim `thread_id` ile o alt başlığa yapılır (bkz. [`webhook_target`]).
-async fn send_via_webhook(
-    ctx: &Context,
-    client: &reqwest::Client,
-    config: &Config,
-    msg: &Message,
-    payload: &serde_json::Value,
-    files: &[serenity::all::CreateAttachment],
-    webhook: WebhookPlan<'_>,
-) -> Result<MessageId, raw::DiscordError> {
-    let WebhookPlan { warmup, wait, .. } = webhook;
-    let _webhook_send = crate::telemetry::PhaseTimer::new(crate::telemetry::Phase::WebhookSend);
-    let mut last_error = raw::DiscordError::Unavailable;
-    let (target, mut warmed) = match warmup {
-        Some(WebhookResolution::Ready(target, webhook)) => (target, Some(webhook)),
-        Some(WebhookResolution::Unavailable) => return Err(raw::DiscordError::Unavailable),
-        Some(WebhookResolution::Pending(handle)) => {
-            let wait_started = std::time::Instant::now();
-            let result = tokio::time::timeout(wait, handle).await;
-            crate::telemetry::record_phase(
-                crate::telemetry::Phase::WebhookWait,
-                wait_started.elapsed(),
-            );
-            match result {
-                Ok(Ok((target, Some(webhook)))) => (target, Some(webhook)),
-                Ok(Ok((_, None))) => return Err(raw::DiscordError::Unavailable),
-                Ok(Err(err)) => {
-                    warn!(
-                        "Webhook warmup görevi başarısız oldu: {err}; gönderim sırasında yeniden çözümlenecek"
-                    );
-                    let target = webhook_target(ctx, msg).await;
-                    let webhook =
-                        channel_webhook(ctx, client, config, target.channel_id, false).await;
-                    (target, webhook)
-                }
-                Err(_) => {
-                    // Veri hazır ama webhook hâlâ çözümleniyor: kartı bekletmek yerine bot adına
-                    // gönder. Warmup görevi arka planda sürer ve sonucu önbelleğe yazar, böylece
-                    // sonraki kart yeniden çözümleme maliyeti ödemez.
-                    info!(
-                        "Taklit webhook'u {} ms içinde hazır olmadı; kart bot adına gönderilecek ({})",
-                        wait.as_millis(),
-                        msg.id
-                    );
-                    return Err(raw::DiscordError::Unavailable);
-                }
-            }
-        }
-        None => {
-            let target = webhook_target(ctx, msg).await;
-            let webhook = channel_webhook(ctx, client, config, target.channel_id, false).await;
-            (target, webhook)
-        }
-    };
-
-    for attempt in 0..2 {
-        let webhook = if attempt == 0 {
-            // Warmup başarısızsa (ör. geçici ağ hatası) mevcut davranışı koru ve gönderim
-            // anında bir kez daha çözümle; kalıcı negatif önbellek varsa bu yalnızca ucuz bir
-            // cache hit olur.
-            match warmed.take() {
-                Some(webhook) => Some(webhook),
-                None => channel_webhook(ctx, client, config, target.channel_id, false).await,
-            }
-        } else {
-            channel_webhook(ctx, client, config, target.channel_id, true).await
-        };
-        let Some(webhook) = webhook else {
-            return Err(last_error);
-        };
-
-        match raw::execute_webhook(
-            client,
-            webhook.id,
-            &webhook.token,
-            target.thread_id,
-            payload,
-            files,
-        )
-        .await
-        {
-            Ok(Some(message_id)) => return Ok(message_id),
-            Ok(None) => return Err(raw::DiscordError::Ambiguous),
-            Err(err) if err.expired_webhook() => last_error = err,
-            Err(err) => return Err(err),
-        }
-    }
-
-    // İki denemede de başarısız: önbelleği bırak, sonraki mesajda yeniden çözümlenir.
-    CHANNEL_WEBHOOKS.invalidate(&target.channel_id);
-    Err(last_error)
-}
-
-// -------------------------------------------------------------------------------------
 // GÖNDERİM
 // -------------------------------------------------------------------------------------
 
@@ -1353,75 +972,6 @@ fn delete_wait(id: MessageId) -> Option<Duration> {
     } else {
         None
     }
-}
-
-/// Taklit webhook'unu **veri çekmeyle paralel** önceden çözer (önbelleğe yazar).
-///
-/// Soğuk kanalda webhook çözümlemesi 1-2 REST çağrısıdır (listele + gerekirse oluştur) ve
-/// eskiden gönderim anında bekleniyordu; artık dönüşümün kritik yolundan çıkar: kart
-/// gönderilirken webhook hazır olur. Başarısızlık önbelleğe yazılır ([`channel_webhook`]),
-/// bu yüzden gönderim yine tek denemede bot mesajına düşer.
-/// Botun ilgili kanalda `MANAGE_WEBHOOKS` iznine sahip olup olmadığını önbellekten okur.
-/// Sunucu, kanal veya bot üyesi önbellekte yoksa `None` döner (REST yolu çalışır).
-fn cached_can_manage_webhooks(
-    ctx: &Context,
-    guild_id: serenity::all::GuildId,
-    channel_id: ChannelId,
-) -> Option<bool> {
-    let bot_id = ctx.cache.current_user().id;
-    let guild = ctx.cache.guild(guild_id)?;
-    let member = guild.members.get(&bot_id)?;
-    let channel = guild.channels.get(&channel_id)?;
-    let perms = guild.user_permissions_in(channel, member);
-    Some(
-        perms.contains(serenity::all::Permissions::MANAGE_WEBHOOKS)
-            || perms.contains(serenity::all::Permissions::ADMINISTRATOR),
-    )
-}
-
-fn spawn_webhook_warmup(
-    ctx: &Context,
-    client: &reqwest::Client,
-    config: &Config,
-    msg: &Message,
-) -> WebhookResolution {
-    let Some(guild_id) = msg.guild_id else {
-        return WebhookResolution::Unavailable;
-    };
-    // Sıcak yol: hedef ve webhook önbellekteyse görev açmadan, klonlamadan 0 ms'de dön.
-    if let Some(target) = cached_webhook_target(ctx, msg) {
-        if let Some(entry) = CHANNEL_WEBHOOKS.get(&target.channel_id) {
-            return if let Some(webhook) = entry {
-                crate::telemetry::cache(
-                    crate::telemetry::CacheKind::Webhook,
-                    crate::telemetry::Cache::Hit,
-                );
-                WebhookResolution::Ready(target, webhook)
-            } else {
-                crate::telemetry::cache(
-                    crate::telemetry::CacheKind::Webhook,
-                    crate::telemetry::Cache::NegativeHit,
-                );
-                WebhookResolution::Unavailable
-            };
-        }
-        if cached_can_manage_webhooks(ctx, guild_id, target.channel_id) == Some(false) {
-            return WebhookResolution::Unavailable;
-        }
-    }
-
-    let ctx = ctx.clone();
-    let client = client.clone();
-    let config = config.clone();
-    let msg = msg.clone();
-    WebhookResolution::Pending(tokio::spawn(async move {
-        let target = webhook_target(&ctx, &msg).await;
-        if cached_can_manage_webhooks(&ctx, guild_id, target.channel_id) == Some(false) {
-            return (target, None);
-        }
-        let webhook = channel_webhook(&ctx, &client, &config, target.channel_id, false).await;
-        (target, webhook)
-    }))
 }
 
 /// Etkileşim yanıtı üzerinden kart teslimi.
@@ -1668,7 +1218,7 @@ pub async fn handle(
                 )
                 .await;
             } else {
-                finish(ctx, msg, config, engine, message_id, &parsed.original_url).await;
+                finish(ctx, msg, config, engine, message_id, parsed).await;
             }
             HandleResult::Sent { in_interaction }
         }
@@ -1990,6 +1540,9 @@ fn webhook_message_url(
     url
 }
 
+/// Apps → Yenile'de ek verinin beklendiği en uzun süre.
+const REFRESH_ENRICH_BUDGET: Duration = Duration::from_secs(12);
+
 /// Var olan bir kartı güncel veriyle **yerinde** yeniden üretir (Apps → Yenile).
 ///
 /// Mesaj kimliği değişmez: gönderen (taklit adı/avatarı ya da `Gönderen:` etiketi) ve
@@ -2041,10 +1594,12 @@ pub async fn regenerate(
     );
     let post = post.map_err(|err| format!("Gönderi verisi alınamadı: {err}"))?;
     // Yenileme beklenerek yapılır: ek veri (iplik konumu, yanıtlanan gönderi, eksik çeviri) doğrudan karta girer.
-    let post = match enrich(client, &post, engine).await {
-        Some(enriched) => std::sync::Arc::new(enriched),
-        None => post,
-    };
+    // Süre sınırlıdır: Steam fiyat geçmişi 80 sn sürebilir ve komut yuvasını tutardı.
+    let post =
+        match tokio::time::timeout(REFRESH_ENRICH_BUDGET, enrich(client, &post, engine)).await {
+            Ok(Some(enriched)) => std::sync::Arc::new(enriched),
+            _ => post,
+        };
     let post = render::apply_visibility(
         &post,
         parsed.is_spoiler,
@@ -2234,12 +1789,6 @@ struct CardContent<'a> {
     emojis: &'a EmojiSettings,
 }
 
-struct WebhookPlan<'a> {
-    identity: Option<&'a Impersonation>,
-    warmup: Option<WebhookResolution>,
-    wait: Duration,
-}
-
 /// V2 kart gövdesini üretir (yanıt bağlantısı dahil).
 ///
 /// `sender` verilirse kartın üstünde paylaşanın etiketi durur ve [`card_allowed_mentions`]
@@ -2372,6 +1921,14 @@ fn should_delete_original(config: &Config, engine: &EngineSettings, msg: &Messag
         && !carries_files(msg)
 }
 
+/// Kullanıcının notu kartta eksiksiz duruyor mu? Durmuyorsa özgün mesaj silinmez.
+fn note_fits(parsed: &ParsedPost) -> bool {
+    parsed
+        .user_comment
+        .as_deref()
+        .is_none_or(|note| note.trim().chars().count() <= v2::NOTE_SAFE_LIMIT)
+}
+
 /// Mesajda kartın taşımadığı dosya (ek, çıkartma) var mı? Varsa silmek onları geri dönüşsüz yok eder.
 fn carries_files(msg: &Message) -> bool {
     !msg.attachments.is_empty() || !msg.sticker_items.is_empty()
@@ -2392,9 +1949,10 @@ async fn finish(
     config: &Config,
     engine: &EngineSettings,
     message_id: MessageId,
-    source_url: &str,
+    parsed: &ParsedPost,
 ) {
-    let delete_original = should_delete_original(config, engine, msg);
+    let source_url = parsed.original_url.as_str();
+    let delete_original = should_delete_original(config, engine, msg) && note_fits(parsed);
     if delete_original {
         // Kaynak bilerek silinecek: eşleme tutulsaydı silme olayı kartı da götürürdü.
         remember_author(
@@ -2436,6 +1994,21 @@ async fn finish(
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    #[test]
+    fn original_is_kept_when_the_note_may_be_cut() {
+        let mut parsed = ParsedPost {
+            platform: Platform::Twitter,
+            is_spoiler: false,
+            user_comment: None,
+            original_url: "https://x.com/a/status/1".into(),
+        };
+        assert!(note_fits(&parsed));
+        parsed.user_comment = Some("n".repeat(v2::NOTE_SAFE_LIMIT));
+        assert!(note_fits(&parsed));
+        parsed.user_comment = Some("n".repeat(v2::NOTE_SAFE_LIMIT + 1));
+        assert!(!note_fits(&parsed));
+    }
 
     /// Yetişen avatar beklemeyi erken bitirir; yetişmeyen sınırda bırakılır ama yüklemesi sürer.
     #[tokio::test(start_paused = true)]
@@ -3003,21 +2576,5 @@ mod message_tests {
         engine.impersonate_user = false;
         assert!(!should_impersonate(&engine, false));
         assert!(!should_impersonate(&engine, true));
-    }
-
-    #[test]
-    fn translation_cache_keys_separate_english_override() {
-        let parsed = super::super::parser::parse_message("https://x.com/kullanici/status/1")
-            .expect("X bağlantısı çözümlenmeli");
-
-        let mut engine = EngineSettings::default();
-        let normal = post_cache_key(&parsed, &engine);
-        engine.translate_english = true;
-        let interaction = post_cache_key(&parsed, &engine);
-
-        assert_ne!(
-            normal, interaction,
-            "İngilizce çeviri istisnası ayrı önbellek anahtarı kullanmalı"
-        );
     }
 }

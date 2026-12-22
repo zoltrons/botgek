@@ -25,11 +25,6 @@ Gerçek `.env` dosyasını ve gizli değerleri asla Git'e eklemeyin. Depodaki `.
 | `FXTUMBLR_DOMAIN` | `tpmblr.com` | fxtumblr uyumlu Tumblr render hizmeti. Boş bırakılırsa public OG fallback kullanılır. |
 | `MINIFLUX_UTC_OFFSET` | `+03:00` | Miniflux hesabının saat dilimi (`+03:00`, `-05:30`, `3`). Paylaşım sayfasındaki zaman damgası saat dilimsiz geldiği için kart tarihi bu ofsetle UTC'ye çevrilir. Geçersiz değer uyarıyla varsayılana döner. |
 | `INSTAGRAM_SESSIONID` | boş | Instagram oturum çerezi. Reels videolarının kart içinde oynaması için gerekir; gizlidir, `settings.json`'a ve panele yazılmaz. |
-| `ZIPLINE` | `false` | Video barındırmayı açar. `false` iken Zipline'a hiç gidilmez, videolar Discord'a ek olarak yüklenir. `true` iken aşağıdaki üç değer gerekir; biri eksik ya da geçersizse uyarı yazılır ve barındırma kapalı kalır. |
-| `ZIPLINE_URL` | boş | Zipline yükleme API'sinin adresi (yerel ağ olabilir, ör. `http://192.168.1.2:3050`). `ZIPLINE=true` iken botun indirip ürettiği videolar (Reddit, Spotify, Twitch) Discord'a ek olarak yüklenmek yerine Zipline'a yüklenir: kart çok daha hızlı gider ve Discord'un ek sınırı yerine 50 MB geçerlidir. Dosyalar 30 gün sonra silinir. Yükleme başarısızsa ek yoluna düşülür. |
-| `ZIPLINE_TOKEN` | boş | Zipline API token'ı. Gizlidir; loglara ve panele yazılmaz. |
-| `ZIPLINE_DOMAIN` | boş | Dosya adreslerinde kullanılacak, **internetten erişilen** alan adı (ör. `z.ornek.com`; şema ve port yazılmaz). Discord videoyu bu adresten çeker. |
-| `COBALT_URL` | boş | cobalt API'si uyumlu indirme servisinin adresi (yerel ağ, ör. `http://192.168.1.2:9000/`). Önerilen servis depodaki `deploy/ytdlp` (yt-dlp); upstream cobalt'ın YouTube desteği güncel değil. Zipline açıkken 5 dakika ve altı YouTube videoları (`watch`, `shorts`, `youtu.be`) bu servisten 1080p sesli MP4 olarak çekilir, belleğe alınmadan Zipline'a aktarılır ve kartta oynar. Boşsa ya da video uzunsa orijinal mesaja dokunulmaz. Servis internete açılmamalıdır. |
 | `DEV_GUILD_ID` | yok | Tanımlıysa slash komutları global yerine yalnızca bu sunucuya kaydedilir ve anında görünür. Global kayda dokunmaz; user install/DM bağlamları sunucu komutlarında yoktur. Yalnızca geliştirme botunda kullanın. |
 | `OWNER_ID` | yok | Bot sahibinin Discord kullanıcı kimliği. Bu kullanıcı Apps → Yenile ile her kartı yenileyebilir; diğerleri yalnızca kendi paylaştığı kartı. Instagram çerezi reddedilince ya da AI anahtarı/modeli geçersizken bu kullanıcıya DM gider (aynı uyarı 6 saatte bir). |
 | `REDDIT_CLIENT_ID` | gömülü public kimlik | Reddit `installed_client` OAuth kimliği. Sır değildir; normalde değiştirmek gerekmez. |
@@ -166,7 +161,7 @@ Uygulama TLS sonlandırmaz. Uzak erişimde **HTTPS ters proxy** veya SSH tüneli
   yürür. Kayıtlar 200.000 girdiyle sınırlıdır ve budanır.
 - SQLite açılamazsa bellek içi fallback loglanır ve readiness başarısız olur; bunu kalıcı çalışma
   saymayın.
-- Ayar yedeği: `./backup-settings.sh` önce `BOTGEK_SETTINGS_PATH` değerini kullanır.
+- Ayar yedeği için bkz. [OPERATIONS.md](OPERATIONS.md#yedekleme-ve-geri-yükleme).
 - Docker'da dosya volume içindedir:
   `docker compose exec botgek cat /app/data/settings.json > settings.json.bak`.
 

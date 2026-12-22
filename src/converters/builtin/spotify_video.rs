@@ -101,19 +101,12 @@ async fn download(url: &str, max_bytes: u64) -> Option<Vec<u8>> {
     if !url.starts_with("https://") {
         return None;
     }
-    let (_, mut response) = super::safe_http::public_get(url, MEDIA_TIMEOUT, USER_AGENT)
+    let (_, response) = super::safe_http::public_get(url, MEDIA_TIMEOUT, USER_AGENT)
         .await
         .ok()?;
-    if response.content_length().is_some_and(|len| len > max_bytes) {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(64 * 1024);
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = crate::utils::read_limited_bytes(response, max_bytes as usize)
+        .await
+        .ok()?;
     (!bytes.is_empty()).then_some(bytes)
 }
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serenity::all::CreateAttachment;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use super::media::{self, DISCORD_FILE_LIMIT};
 use super::{BuiltinPost, Media, MediaKind};
@@ -87,10 +87,12 @@ pub const VIDEO_MERGE_BUDGET: Duration = Duration::from_millis(5_000);
 /// Spotify önizlemesi MP3'tür ve kartta oynamaz; kapakla tek MP4'e çevrilip ek olarak
 /// gönderilir (bkz. `spotify_video`).
 ///
+/// Facebook'un MP4 adresi imzalıdır ve süresi dolar; eski kartta da oynasın diye eklenir.
+///
 /// Twitch klibinin imzalı MP4 adresi (~24 saat geçerli) kartta doğrudan uzaktan oynar;
 /// her klipte ~600 ms indirme fazı bekletmez.
 fn video_requires_download(platform_key: &str) -> bool {
-    matches!(platform_key, "reddit" | "spotify")
+    matches!(platform_key, "reddit" | "spotify" | "facebook")
 }
 
 /// Ayarlardan türetilen render davranışı (**tek mod: doğrudan**).
@@ -133,27 +135,10 @@ impl RenderOptions {
         }
     }
 
-    /// Video indirme üst sınırı. Zipline açıksa video Discord'a yüklenmez: hedefin Discord
-    /// sınırı yerine barındırma sınırı ([`super::zipline::MAX_BYTES`]) geçerlidir.
+    /// Video indirme ve Discord'a yükleme üst sınırı: ayar ne olursa olsun hedefin dosya sınırını
+    /// aşmaz.
     pub fn max_video_bytes(&self) -> u64 {
-        let limit = if super::zipline::domain().is_some() {
-            super::zipline::MAX_BYTES
-        } else {
-            self.file_limit
-        };
-        (self.max_video_mb as u64 * 1024 * 1024).min(limit)
-    }
-
-    /// Discord'a ek olarak gönderilebilecek video üst sınırı: ayar ne olursa olsun hedefin
-    /// Discord sınırını aşmaz.
-    pub fn max_attachment_bytes(&self) -> u64 {
         (self.max_video_mb as u64 * 1024 * 1024).min(self.file_limit)
-    }
-
-    /// Dosya Discord'a ek olarak gönderilebilir mi (Zipline başarısızsa daha büyük video inmiş
-    /// olabilir; sınırı aşan ek gönderimi tümden düşürürdü).
-    pub fn fits_attachment(&self, len: usize) -> bool {
-        len as u64 <= self.max_attachment_bytes()
     }
 }
 
@@ -175,8 +160,7 @@ pub struct ResolvedMedia {
     pub images: Vec<String>,
     /// Mesaja eklenecek dosyalar.
     pub attachments: Vec<CreateAttachment>,
-    /// Botun ürettiği video: ek olarak gönderildiyse `attachment://` referansı, Zipline'a
-    /// yüklendiyse herkese açık adresi.
+    /// Botun indirdiği ya da ürettiği videonun `attachment://` referansı.
     pub attached_video: Option<String>,
     /// Video eklenemediyse doğrudan bağlantı (mesaj metnine yazılır).
     pub video_link: Option<String>,
@@ -363,25 +347,6 @@ async fn attach_video(
         );
         return;
     };
-    // Zipline açıksa video oraya yüklenir ve kart onun adresinden oynar (Discord'a ek
-    // yüklemekten çok daha hızlı); yükleme başarısızsa ek yoluna düşülür.
-    if super::zipline::domain().is_some() {
-        match super::zipline::upload(client, &file).await {
-            Ok(url) => {
-                resolved.attached_video = Some(url);
-                resolved.video_link = None;
-                return;
-            }
-            Err(err) => warn!("Video Zipline'a yüklenemedi, ek olarak denenecek: {err}"),
-        }
-    }
-    if !options.fits_attachment(file.bytes.len()) {
-        debug!(
-            "Video Discord ek sınırını aşıyor ({} bayt), uzak bağlantı kullanılıyor: {video_url}",
-            file.bytes.len()
-        );
-        return;
-    }
     let name = attachment_name(&file.filename, post.sensitive);
     resolved
         .attachments
@@ -540,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn only_reddit_and_spotify_require_a_video_download() {
+    fn only_some_platforms_require_a_video_download() {
         let engine = EngineSettings::default();
         assert!(
             RenderOptions::from_engine(&engine, "reddit").video_requires_download,
@@ -550,6 +515,7 @@ mod tests {
             RenderOptions::from_engine(&engine, "spotify").video_requires_download,
             "Spotify: MP3 önizleme kapakla MP4'e çevrilir"
         );
+        assert!(RenderOptions::from_engine(&engine, "facebook").video_requires_download);
         for platform in ["twitter", "instagram", "bluesky", "tiktok", "twitch"] {
             assert!(
                 !RenderOptions::from_engine(&engine, platform).video_requires_download,
@@ -681,18 +647,6 @@ mod tests {
         assert_eq!(options.max_video_bytes(), 100 * 1024 * 1024);
         options.max_video_mb = 8;
         assert_eq!(options.max_video_bytes(), 8 * 1024 * 1024);
-    }
-
-    /// Zipline başarısızken inen büyük video ek olarak gönderilmez.
-    #[test]
-    fn oversized_video_is_not_attached() {
-        let mut options = options();
-        options.max_video_mb = u8::MAX;
-        let limit = DISCORD_FILE_LIMIT as usize;
-        assert!(options.fits_attachment(limit));
-        assert!(!options.fits_attachment(limit + 1));
-        options.max_video_mb = 8;
-        assert!(!options.fits_attachment(8 * 1024 * 1024 + 1));
     }
 
     #[test]

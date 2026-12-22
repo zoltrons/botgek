@@ -301,7 +301,7 @@ async fn main() {
         .http2_keep_alive_while_idle(true)
         .http2_adaptive_window(true)
         .tcp_nodelay(true)
-        // hyper'ın varsayılanı 16 KiB: YouTube izleme sayfasının yanıt başlıkları ~17 KiB tutuyor
+        // hyper'ın varsayılanı 16 KiB: YouTube sayfalarının yanıt başlıkları ~17 KiB tutabiliyor
         // (2026-12-01) ve istek `PROTOCOL_ERROR` ile düşüyordu.
         .http2_max_header_list_size(64 * 1024)
         .build();
@@ -316,7 +316,6 @@ async fn main() {
 
     // Işık hızı: ilk dönüşümde DNS + TLS el sıkışması beklemesin diye bağlantılar ısıtılır.
     prewarm_connections(&http_client, config.reddit_client_id.clone());
-    converters::builtin::zipline::init(config.zipline.clone());
 
     // Letterboxd takip akışı: yalnızca REST kullanır, gateway bağlantısını beklemez.
     letterboxd_feed::spawn(http_client.clone(), config.discord_token.clone());
