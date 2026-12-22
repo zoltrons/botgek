@@ -19,7 +19,7 @@ videoyu kartın içinde oynatır.
   `gql.twitch.tv/gql` adresine tek sorgu atılır (`CLIP_QUERY`). Sorgu klip bilgisini ve imzalı MP4 adresini
   (`sig` ve `token`, yaklaşık 24 saat geçerli) birlikte döner.
 - En iyi kalite 720p ile sınırlıdır (`MAX_QUALITY`).
-- Kart Twitch moru (`0x9146FF`) vurgulu bir `CustomCard`'dır: bölüm, küçük görsel, ayraç, link butonları
+- Kart Twitch moru (`0x9146FF`) vurgulu bir `CustomCard`'dır: bölüm, en küçük boyda (`size: 4`) avatar, ayraç, link butonları
   (klip, kanal, varsa VOD anı).
 - Video kartta imzalı MP4 adresiyle doğrudan uzaktan oynar (indirme fazı 0 ms).
 - Uç nokta belgelenmemiştir. Sorgu başarısız olursa sayfanın genel OG önizlemesine düşülür.

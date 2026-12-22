@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::debug;
 
-use super::components::{link_button, row, section, separator, text, thumbnail};
+use super::components::{link_button, row, section, separator, small_thumbnail, text};
 use super::render::{escape_markdown, format_count};
 use super::{
     Author, BuiltinPost, CustomCard, Media, MediaKind, REQUEST_TIMEOUT, USER_AGENT, preview,
@@ -295,7 +295,7 @@ fn build_card(clip: &Clip, post: &BuiltinPost) -> CustomCard {
     }
     // Section aksesuarsız olamaz: avatar yoksa klip bağlantısı aksesuar olur.
     let accessory = match post.author.avatar.as_deref() {
-        Some(avatar) => thumbnail(avatar, "Yayıncı avatarı"),
+        Some(avatar) => small_thumbnail(avatar, "Yayıncı avatarı"),
         None => link_button("Twitch", &url, None),
     };
 
@@ -424,6 +424,7 @@ mod tests {
             "{text}"
         );
         assert_eq!(card.components[0]["accessory"]["type"], THUMBNAIL);
+        assert_eq!(card.components[0]["accessory"]["size"], 4);
     }
 
     #[test]

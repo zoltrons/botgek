@@ -61,6 +61,11 @@ pub fn thumbnail(url: &str, description: &str) -> Value {
     json!({ "type": THUMBNAIL, "media": { "url": url }, "description": description })
 }
 
+/// En küçük boy (`size: 4`, masaüstünde ve telefonda aynı): avatar gibi ikincil görseller için.
+pub fn small_thumbnail(url: &str, description: &str) -> Value {
+    with(thumbnail(url, description), "size", json!(4))
+}
+
 /// Tek başlıklı açılır bölüm; açıp kapama istemcide olur, bota etkileşim gelmez.
 /// `label` düz metindir (markdown işlemez), en fazla 100 karakter.
 pub fn collapsible(label: &str, components: Vec<Value>) -> Value {
