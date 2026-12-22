@@ -1603,17 +1603,13 @@ async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserI
         let delay = REFLEX_DELAY_MS.start + random_u64() % span;
         tokio::time::sleep(Duration::from_millis(delay)).await;
 
-        let card = REFLEXES
-            .with(key, |game| {
-                (game.phase == ReflexPhase::Waiting).then(|| {
-                    game.phase = ReflexPhase::Go {
-                        at_ms: unix_millis(),
-                    };
-                    reflex_card(key, game)
-                })
-            })
-            .flatten();
-        let Some(card) = card else {
+        // Tur ancak buton Discord'da yeşile dönünce başlar: o ana dek kırmızıya basan elenir.
+        let Some(card) = REFLEXES.with(key, |game| {
+            game.phase = ReflexPhase::Go { at_ms: 0 };
+            let card = reflex_card(key, game);
+            game.phase = ReflexPhase::Waiting;
+            card
+        }) else {
             return;
         };
         if let Err(err) = http
@@ -1624,11 +1620,10 @@ async fn start_reflex(ctx: &Context, id: InteractionId, token: &str, host: UserI
             REFLEXES.remove(key);
             return;
         }
-        // Süre, kartın gerçekten değiştiği andan ölçülür.
         REFLEXES.with(key, |game| {
-            if let ReflexPhase::Go { at_ms } = &mut game.phase {
-                *at_ms = unix_millis();
-            }
+            game.phase = ReflexPhase::Go {
+                at_ms: unix_millis(),
+            };
         });
 
         tokio::time::sleep(REFLEX_WINDOW).await;
