@@ -266,7 +266,8 @@ impl Db {
                  handle    TEXT    PRIMARY KEY,
                  emoji     TEXT    NOT NULL,
                  shares    INTEGER NOT NULL,
-                 shared_at INTEGER NOT NULL
+                 shared_at INTEGER NOT NULL,
+                 verified  INTEGER
              );
              CREATE TABLE IF NOT EXISTS guild_settings (
                  guild_id INTEGER PRIMARY KEY,
@@ -283,6 +284,9 @@ impl Db {
                  ON letterboxd_follows(guild_id);",
         )?;
         Self::migrate_source_columns(&connection)?;
+        if !Self::has_column(&connection, "avatar_shares", "verified")? {
+            connection.execute_batch("ALTER TABLE avatar_shares ADD COLUMN verified INTEGER;")?;
+        }
         Self::create_link_counter(&connection)?;
         Ok(connection)
     }
@@ -314,16 +318,23 @@ impl Db {
         })
     }
 
+    fn has_column(
+        connection: &Connection,
+        table: &str,
+        column: &str,
+    ) -> Result<bool, rusqlite::Error> {
+        connection
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists([table, column])
+    }
+
     /// Adds the source message columns to an old schema (card → source message mapping).
     ///
     /// `source_id` is the message with the user's link; edit/delete events reach the card through
     /// it. `source_url` is the link the card was made from, used to tell whether an edit changed
     /// it. Old records stay `NULL`.
     fn migrate_source_columns(connection: &Connection) -> Result<(), rusqlite::Error> {
-        let has_column = connection
-            .prepare("SELECT 1 FROM pragma_table_info('cards') WHERE name = 'source_id'")?
-            .exists([])?;
-        if !has_column {
+        if !Self::has_column(connection, "cards", "source_id")? {
             connection.execute_batch(
                 "ALTER TABLE cards ADD COLUMN source_id INTEGER;
                  ALTER TABLE cards ADD COLUMN source_url TEXT;",
@@ -719,6 +730,36 @@ impl Db {
         }
     }
 
+    /// Stores whether an X account is verified. An account without a counted share gets a row with 0
+    /// shares: its card may be counted a moment later.
+    pub fn record_verified(&self, handle: &str, verified: bool, now: i64) {
+        let result = self.with_connection(crate::telemetry::DbOp::Avatar, |connection| {
+            connection.execute(
+                "INSERT INTO avatar_shares (handle, emoji, shares, shared_at, verified)
+                 VALUES (?1, '', 0, ?2, ?3)
+                 ON CONFLICT(handle) DO UPDATE SET verified = excluded.verified
+                 WHERE verified IS NOT excluded.verified",
+                params![handle, now, verified],
+            )
+        });
+        if let Err(err) = result {
+            warn!("Verified mark could not be written ({handle}): {err}");
+        }
+    }
+
+    /// Is the X account known to be verified?
+    pub fn is_verified(&self, handle: &str) -> bool {
+        self.with_connection(crate::telemetry::DbOp::Avatar, |connection| {
+            connection
+                .prepare("SELECT 1 FROM avatar_shares WHERE handle = ?1 AND verified = 1")?
+                .exists([handle])
+        })
+        .unwrap_or_else(|err| {
+            warn!("Verified mark could not be read ({handle}): {err}");
+            false
+        })
+    }
+
     /// Avatar emojis of the `top` most shared accounts: these are not deleted. The counter table is
     /// limited to [`AVATAR_SHARE_ROWS`] accounts (the least shared are dropped).
     pub fn pinned_avatar_emojis(&self, top: i64) -> Vec<String> {
@@ -1021,6 +1062,16 @@ pub fn record_avatar_share(handle: &str, emoji: &str) {
     }
 }
 
+pub fn record_verified(handle: &str, verified: bool) {
+    if let Some(db) = database() {
+        db.record_verified(handle, verified, now_unix());
+    }
+}
+
+pub fn is_verified(handle: &str) -> bool {
+    database().is_some_and(|db| db.is_verified(handle))
+}
+
 pub fn pinned_avatar_emojis(top: i64) -> Vec<String> {
     database().map_or_else(Vec::new, |db| db.pinned_avatar_emojis(top))
 }
@@ -1231,6 +1282,22 @@ mod tests {
         assert_eq!(db.pinned_avatar_emojis(1), ["xav_9"]);
     }
 
+    #[test]
+    fn verified_mark_is_kept_next_to_the_share_counter() {
+        let db = open_test(":memory:");
+        // The mark may arrive before or after the share is counted.
+        db.record_verified("early", true, 10);
+        db.record_avatar_share("early", "xav_1", 20);
+        db.record_avatar_share("late", "xav_2", 30);
+        assert!(!db.is_verified("late"), "unknown");
+        db.record_verified("late", true, 40);
+        assert!(db.is_verified("early") && db.is_verified("late"));
+        assert_eq!(db.pinned_avatar_emojis(2), ["xav_2", "xav_1"]);
+        db.record_verified("late", false, 50);
+        assert!(!db.is_verified("late"), "the account lost its mark");
+        assert!(!db.is_verified("stranger"));
+    }
+
     /// An endless query is interrupted and the connection stays usable.
     #[test]
     fn runaway_diagnostic_query_is_interrupted() {
@@ -1413,7 +1480,7 @@ mod tests {
     }
 
     #[test]
-    fn old_schema_gains_source_columns() {
+    fn old_schema_gains_new_columns() {
         let path = test_db_path("migrate_source");
         cleanup(&path);
         {
@@ -1426,7 +1493,14 @@ mod tests {
                          author_id  INTEGER NOT NULL,
                          created_at INTEGER NOT NULL
                      );
-                     INSERT INTO cards VALUES (5, 1, 2, 0);",
+                     INSERT INTO cards VALUES (5, 1, 2, 0);
+                     CREATE TABLE avatar_shares (
+                         handle    TEXT    PRIMARY KEY,
+                         emoji     TEXT    NOT NULL,
+                         shares    INTEGER NOT NULL,
+                         shared_at INTEGER NOT NULL
+                     );
+                     INSERT INTO avatar_shares VALUES ('old', 'xav_1', 7, 0);",
                 )
                 .expect("old schema");
         }
@@ -1443,6 +1517,9 @@ mod tests {
             Some("u"),
         );
         assert!(db.card_for_source(MessageId::new(7)).is_some());
+        db.record_verified("old", true, 1);
+        assert!(db.is_verified("old"));
+        assert_eq!(db.pinned_avatar_emojis(1), ["xav_1"]);
         cleanup(&path);
     }
 

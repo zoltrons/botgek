@@ -25,7 +25,7 @@ translated with X's own translation.
 | Source | Endpoint | Role |
 | --- | --- | --- |
 | FxTwitter | `api.fxtwitter.com` | Main source. Full text, media, quote, metrics with views, community note, translation. |
-| vxTwitter | `api.vxtwitter.com` | The only fallback, data only. No views, long text cut off. `/convert source:vxTwitter` makes it the main source (FxTwitter is then the fallback). |
+| vxTwitter | `api.vxtwitter.com` | The only fallback, data only. No views and no verified mark, long text cut off. `/convert source:vxTwitter` makes it the main source (FxTwitter is then the fallback). |
 
 Flow (`fetch`, `first_data`, `fx_once`):
 
@@ -58,6 +58,12 @@ media links.
 
 Undetermined languages (`und`, `zxx`, `mul`, ...) count as unknown. The card gets a note in its language:
 `Translated from Japanese`, or in Turkish with vowel harmony (`Japonca'dan çevrildi`). Names come from a table.
+
+### Verified mark
+
+Vx does not send it. Every Fx response stores the mark of the post's and quotes' accounts in SQLite
+(`avatar_shares.verified`), and a card made from Vx data reads it from there (`apply_known_badges`, at most
+100 ms). An account seen for the first time gets the mark on its next card; the card is not edited for it.
 
 ### Avatar emojis (`avatar_emoji.rs`)
 

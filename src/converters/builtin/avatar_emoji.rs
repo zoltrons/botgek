@@ -86,7 +86,7 @@ fn failed(url: &str) -> bool {
 }
 
 /// Posts in the card's chain: the post, its quote and the nested quote.
-fn chain(post: &BuiltinPost) -> impl Iterator<Item = &BuiltinPost> {
+pub(super) fn chain(post: &BuiltinPost) -> impl Iterator<Item = &BuiltinPost> {
     std::iter::successors(Some(post), |post| post.quote.as_deref()).take(3)
 }
 

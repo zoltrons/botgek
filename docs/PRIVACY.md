@@ -19,7 +19,7 @@ are checked when a server limits a feature to some roles.
 | User language | Your user id and the language of your Discord app, saved when you use a command, button or menu. Used for the language of your cards. |
 | Opt-out list | Your user id, if you used `/ignore-me`. Using it again removes the id. |
 | Letterboxd follows | Server id, channel id, Letterboxd username and the last diary entry sent. |
-| X avatar counters | X usernames, the emoji made from their avatar and how often their posts were shared. This is about X accounts, not Discord users. The avatars are stored as emojis of the bot. |
+| X avatar counters | X usernames, the emoji made from their avatar, whether the account is verified and how often their posts were shared. This is about X accounts, not Discord users. The avatars are stored as emojis of the bot. |
 
 The bot operator can read these records.
 

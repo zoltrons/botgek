@@ -16,7 +16,7 @@ cards (message_id INTEGER PRIMARY KEY, channel_id INTEGER, author_id INTEGER, cr
        source_id INTEGER, source_url TEXT)   -- the source columns are added to old files on opening
 letterboxd_follows (channel_id INTEGER, username TEXT, guild_id INTEGER, last_entry INTEGER,
                     PRIMARY KEY (channel_id, username))
-avatar_shares (handle TEXT PRIMARY KEY, emoji TEXT, shares INTEGER, shared_at INTEGER)
+avatar_shares (handle TEXT PRIMARY KEY, emoji TEXT, shares INTEGER, shared_at INTEGER, verified INTEGER)
 guild_settings (guild_id INTEGER PRIMARY KEY, settings TEXT)   -- JSON, see settings.md
 user_locales (user_id INTEGER PRIMARY KEY, locale TEXT)
 ignored_users (user_id INTEGER PRIMARY KEY)
@@ -34,7 +34,8 @@ counters (name TEXT PRIMARY KEY, value INTEGER)
 - `letterboxd_follows`: an account followed by a channel and the id of the last diary entry sent there.
   `set_letterboxd_last_entry` only moves forward; if it cannot write it returns `false` and the feed keeps the
   entry in memory so the post does not repeat. Not pruned.
-- `avatar_shares`: card shares per X account and the name of its current avatar emoji. The emojis of the 100
+- `avatar_shares`: card shares per X account, the name of its current avatar emoji and whether the account is
+  verified (`NULL` = unknown; a row with 0 shares holds only this mark). The emojis of the 100
   most shared accounts are never deleted (`pinned_avatar_emojis`); each read prunes the table to 10,000
   accounts.
 - File path `BOTGEK_DB_PATH`, otherwise `botgek.db`; in Docker `/app/data/botgek.db`. SQLite runs in WAL mode.

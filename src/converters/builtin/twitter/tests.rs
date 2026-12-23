@@ -649,3 +649,24 @@ fn gif_sources_over_ten_seconds_are_rejected() {
         ]
     );
 }
+
+#[test]
+fn stored_verified_marks_reach_the_post_and_its_quote() {
+    let mut card = post("en", "text");
+    let mut quote = post("en", "quote");
+    quote.author.handle = "Other".into();
+    card.quote = Some(Box::new(quote));
+    assert_eq!(
+        badges(&card),
+        [("user".to_string(), false), ("other".to_string(), false)]
+    );
+    mark_verified(&mut card, &["other".to_string()]);
+    assert!(!card.author.verified);
+    assert!(card.quote.as_deref().unwrap().author.verified);
+
+    // The late Fx response fills the mark in, so an edit for another reason shows it.
+    let mut full = post("en", "text");
+    full.author.verified = true;
+    fill_gaps(&mut card, &full);
+    assert!(card.author.verified);
+}

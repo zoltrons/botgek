@@ -59,6 +59,8 @@ static FX_REPLIES: LazyLock<moka::sync::Cache<String, tokio::sync::watch::Receiv
             .time_to_live(FX_SHARE_TTL)
             .build()
     });
+/// Longest wait for the stored verified marks; a busy database must not hold up the card.
+const BADGE_WAIT: Duration = Duration::from_millis(100);
 /// The external link card is fetched in `enrich` and never delays the card.
 const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// Requests after the card is sent (thread, parent post, late translation) are not on the critical
@@ -167,7 +169,46 @@ pub async fn fetch(
         post,
     };
     fetched.post.thread_lookup = looks_like_thread(&fetched.post);
+    // The fallback of the alternative source is Fx, so its data have the marks.
+    if from_fallback != engine.x_alternative_source {
+        apply_known_badges(&mut fetched.post).await;
+    }
     Ok(fetched)
+}
+
+/// Account name and verified mark of the post and its quotes, in chain order.
+fn badges(post: &BuiltinPost) -> Vec<(String, bool)> {
+    super::avatar_emoji::chain(post)
+        .map(|post| (post.author.handle.to_lowercase(), post.author.verified))
+        .filter(|(handle, _)| !handle.is_empty())
+        .collect()
+}
+
+/// Vx does not tell whether an account is verified: the mark stored from an earlier Fx response is
+/// used. An account seen for the first time gets it on its next card (no edit for it, like the
+/// avatar).
+async fn apply_known_badges(post: &mut BuiltinPost) {
+    let accounts = badges(post);
+    let lookup = crate::store::blocking(move || {
+        accounts
+            .into_iter()
+            .map(|(handle, _)| handle)
+            .filter(|handle| crate::store::is_verified(handle))
+            .collect::<Vec<_>>()
+    });
+    let Ok(verified) = tokio::time::timeout(BADGE_WAIT, lookup).await else {
+        debug!("Verified marks were not read in time: {}", post.url);
+        return;
+    };
+    mark_verified(post, &verified);
+}
+
+fn mark_verified(post: &mut BuiltinPost, verified: &[String]) {
+    let mut next = Some(post);
+    while let Some(post) = next {
+        post.author.verified |= verified.contains(&post.author.handle.to_lowercase());
+        next = post.quote.as_deref_mut();
+    }
 }
 
 /// Fx language suffix: with auto translation on, the language endpoint (a superset of the plain
@@ -207,11 +248,18 @@ async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
                     .await
                     .unwrap_or_else(|_| Err(format!("fxtwitter did not respond in time: {id}")));
             let failed = result.is_err();
+            let badges = result.as_ref().map(badges).unwrap_or_default();
             let _ = sender.send(Some(result));
             // The waiters got the error; the next share (after a brief outage) should try again.
             if failed {
                 FX_REPLIES.invalidate(&key);
             }
+            crate::store::blocking(move || {
+                for (handle, verified) in badges {
+                    crate::store::record_verified(&handle, verified);
+                }
+            })
+            .await;
         });
         receiver
     });
@@ -374,10 +422,11 @@ fn has_gaps(post: &BuiltinPost) -> bool {
     post.stats.views.is_none()
 }
 
-/// Fills Vx's gaps from Fx: views, community note and cut-off long text. The text changes only if
+/// Fills Vx's gaps from Fx: views, verified mark, community note and cut-off long text. The text changes only if
 /// Fx's text continues Vx's: a mere formatting difference must not trigger an edit.
 fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     post.stats.views = post.stats.views.or(full.stats.views);
+    post.author.verified |= full.author.verified;
     if post.community_note.is_none() {
         post.community_note.clone_from(&full.community_note);
     }
@@ -408,6 +457,7 @@ fn apply_translation_from(
         {
             target.text.clone_from(&candidate.text);
             target.translation.clone_from(&candidate.translation);
+            target.author.verified |= candidate.author.verified;
         }
     };
     copy(target, candidate);
