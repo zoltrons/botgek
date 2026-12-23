@@ -8,8 +8,9 @@
 
 use serde_json::{Value, json};
 
-use super::components::{ACTION_ROW, action_button};
-use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown, steam_news, twitter, v2};
+use super::components::{self, ACTION_ROW, MEDIA_GALLERY, action_button};
+use super::render::{escape_markdown, remote_gif_url};
+use super::{BuiltinPost, MediaKind, reddit, steam_news, twitter, v2};
 use crate::config::Config;
 use crate::converters::parser::{Platform, parse_message};
 use crate::locale::Lang;
@@ -242,7 +243,43 @@ fn text_payload(
             &format!("{TEXT_CUSTOM_ID_PREFIX}i"),
         ));
     }
+    if post.platform == Platform::Twitter && !post.media.is_empty() {
+        let body = if spoiler {
+            embed["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            let title = escape_markdown(title);
+            format!("**[{title}]({})**\n{}", post.url, pages[page])
+        };
+        let mut children = vec![components::text(body), full_gallery(post, spoiler)];
+        children.append(&mut components);
+        return json!({
+            "flags": v2::COMPONENTS_V2_FLAG,
+            "components": [components::container(None, children)],
+            "allowed_mentions": { "parse": [] },
+        });
+    }
     json!({ "embeds": [embed], "components": components, "allowed_mentions": { "parse": [] } })
+}
+
+/// All media of the post in their own order; an embed could not play the videos. Hidden media have
+/// no alt text, because it would reveal the content.
+fn full_gallery(post: &BuiltinPost, spoiler: bool) -> Value {
+    let item = |media: &super::Media| {
+        let url = match media.kind {
+            MediaKind::Gif => remote_gif_url(&media.url),
+            _ => media.url.clone(),
+        };
+        let mut item = v2::media_item(&url, spoiler);
+        if let Some(alt) = v2::alt_text(post, &media.url).filter(|_| !spoiler) {
+            item["description"] = json!(alt);
+        }
+        item
+    };
+    let items: Vec<Value> = post.media.iter().take(GALLERY_LIMIT).map(item).collect();
+    json!({ "type": MEDIA_GALLERY, "items": items })
 }
 
 /// Replaces the gallery items (keeping their spoiler state) and the page row in the component tree.
@@ -343,6 +380,42 @@ mod tests {
         assert!(hidden["embeds"][0].get("title").is_none());
         assert_eq!(hidden["embeds"][0]["description"], "||**Title**\ntwo||");
         assert_eq!(hidden["components"][0]["components"][2]["disabled"], true);
+    }
+
+    #[test]
+    fn full_tweet_shows_all_its_media() {
+        let mut post = post(3);
+        post.platform = Platform::Twitter;
+        post.media[0].alt = Some("a cat".into());
+        post.media[1].kind = MediaKind::Video;
+        post.media[2].kind = MediaKind::Gif;
+        post.media[2].url = "https://video.twimg.com/tweet_video/x.mp4".into();
+        let pages = vec!["one".to_string(), "two".to_string()];
+
+        let open = text_payload(&post, &pages, 0, false, "i/status/5");
+        assert!(open.get("embeds").is_none());
+        assert_eq!(open["flags"], v2::COMPONENTS_V2_FLAG);
+        let children = &open["components"][0]["components"];
+        assert!(children[0]["content"].as_str().unwrap().ends_with("\none"));
+        let items = children[1]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["description"], "a cat");
+        assert_eq!(items[1]["media"]["url"], post.media[1].url.as_str());
+        assert_eq!(
+            items[2]["media"]["url"],
+            remote_gif_url(&post.media[2].url).as_str()
+        );
+        assert_eq!(
+            children[2]["components"][2]["custom_id"],
+            "rtext:1:a:i/status/5"
+        );
+
+        let hidden = text_payload(&post, &pages, 0, true, "i/status/5");
+        let children = &hidden["components"][0]["components"];
+        assert!(children[0]["content"].as_str().unwrap().starts_with("||"));
+        let items = children[1]["items"].as_array().unwrap();
+        assert!(items.iter().all(|item| item["spoiler"] == true));
+        assert!(items[0].get("description").is_none());
     }
 
     #[test]

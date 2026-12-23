@@ -1239,7 +1239,7 @@ fn media_gallery(card: &V2Card<'_>, skip_images: bool) -> Option<Value> {
 
 /// Alt text supplied by the platform (media with the same address in the post or quote chain).
 /// Discord limits `description` to 1024 characters.
-fn alt_text(post: &BuiltinPost, url: &str) -> Option<String> {
+pub(super) fn alt_text(post: &BuiltinPost, url: &str) -> Option<String> {
     let mut current = Some(post);
     while let Some(post) = current {
         if let Some(alt) = post
@@ -1298,7 +1298,7 @@ fn thumbnail(url: &str, spoiler: bool) -> Value {
     })
 }
 
-fn media_item(url: &str, spoiler: bool) -> Value {
+pub(super) fn media_item(url: &str, spoiler: bool) -> Value {
     json!({"media": {"url": url}, "spoiler": spoiler})
 }
 

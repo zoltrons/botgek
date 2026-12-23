@@ -70,7 +70,7 @@ the card, in order:
 4. The post's own media gallery, **above** the quote.
 5. Divider and quote block: `> **Name** ✓ [@user](quote link) · <t:…:R>` and at most `QUOTE_LINES` (6) lines
    without blanks. A shortened quoted tweet is followed by a small line with a "See full post" button on the
-   right (`quote_more`), which opens the whole text privately (`rtext:`). If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
+   right (`quote_more`), which opens the whole text and all media privately (`rtext:`). If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
    and several images go into the gallery below. If the post has media, the quote's first media is a thumbnail
    (cover for a video) with a dimmed label (`Video · 1:34`, `GIF`, `4 medya`). The quote's community note
    comes after it, then a small gap without a line.
