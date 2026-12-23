@@ -6,8 +6,10 @@
 //!   by Vx all wait for the same response. With translation on, the request has the language suffix
 //!   (a superset of the plain response).
 //! - **VxTwitter** (`api.vxtwitter.com`): the only fallback, data only. Its translation is not
-//!   used. `/dönüştür kaynak:vx` makes it the main source. It cuts long posts and has no view
-//!   count; enrichment fills the gaps from the Fx response.
+//!   used. `/dönüştür kaynak:vx` makes it the main source. It cuts long posts at their first late
+//!   link and has no view count or verified mark.
+//! - **X itself** ([`official`]): requested together with Vx, fills its gaps and translates before
+//!   the card is sent. What it misses, enrichment fills from the Fx response.
 
 use std::future::Future;
 use std::sync::LazyLock;
@@ -26,6 +28,8 @@ use super::{
 };
 use crate::converters::parser::{ParsedPost, Platform};
 use crate::settings::EngineSettings;
+
+mod official;
 
 const FXTWITTER_URL: &str = "https://api.fxtwitter.com";
 const VXTWITTER_URL: &str = "https://api.vxtwitter.com";
@@ -93,6 +97,8 @@ struct Request<'a> {
     url: &'a str,
     id: &'a str,
     engine: &'a EngineSettings,
+    /// Login for Grok translations; only [`official`] uses it.
+    x_auth_token: Option<&'a str>,
 }
 
 impl Source {
@@ -103,6 +109,7 @@ impl Source {
             url,
             id,
             engine,
+            ..
         } = *req;
         let suffix = language.map(|lang| format!("/{lang}")).unwrap_or_default();
         match self {
@@ -128,15 +135,20 @@ impl Source {
                 let handle = TWEET_URL_REGEX
                     .captures(url)
                     .map_or("i".to_string(), |caps| caps[1].to_string());
-                let tweet: VxTweet = super::get_json(
-                    client,
-                    &format!("{VXTWITTER_URL}/{handle}/status/{id}{suffix}"),
-                )
-                .await?;
+                let vx_url = format!("{VXTWITTER_URL}/{handle}/status/{id}{suffix}");
+                // A failed Vx request ends the wait for X: its data cannot carry a card alone.
+                let (tweet, official) =
+                    tokio::try_join!(super::get_json::<VxTweet>(client, &vx_url), async {
+                        Ok(official::fetch(req).await)
+                    })?;
                 if tweet.tweet_id.is_none() {
                     return Err(format!("no post id in the vxtwitter response: {id}"));
                 }
-                Ok(vx_to_post(&tweet, url))
+                let mut post = vx_to_post(&tweet, url);
+                if let Some(official) = official {
+                    complete_from_x(&mut post, &official, engine);
+                }
+                Ok(post)
             }
         }
     }
@@ -147,6 +159,7 @@ pub async fn fetch(
     client: &reqwest::Client,
     parsed: &ParsedPost,
     engine: &EngineSettings,
+    x_auth_token: Option<&str>,
 ) -> Result<Fetched, String> {
     let url = parsed.original_url.as_str();
     let id =
@@ -156,6 +169,7 @@ pub async fn fetch(
         url,
         id: &id,
         engine,
+        x_auth_token,
     };
     let first = async {
         if engine.x_alternative_source {
@@ -172,8 +186,8 @@ pub async fn fetch(
         post,
     };
     fetched.post.thread_lookup = looks_like_thread(&fetched.post);
-    // The fallback of the alternative source is Fx, so its data have the marks.
-    if from_fallback != engine.x_alternative_source {
+    // Fx data (the fallback of the alternative source) and Vx data completed by X have the marks.
+    if from_fallback != engine.x_alternative_source && has_gaps(&fetched.post) {
         apply_known_badges(&mut fetched.post).await;
     }
     Ok(fetched)
@@ -187,8 +201,8 @@ fn badges(post: &BuiltinPost) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Vx does not tell whether an account is verified: the mark stored from an earlier Fx response is
-/// used. An account seen for the first time gets it on its next card (no edit for it, like the
+/// Vx does not tell whether an account is verified: without X's own data the mark stored from an
+/// earlier Fx response is used. An account seen for the first time gets it on its next card (no edit for it, like the
 /// avatar).
 async fn apply_known_badges(post: &mut BuiltinPost) {
     let accounts = badges(post);
@@ -245,6 +259,7 @@ async fn fx_once(req: &Request<'_>) -> Result<BuiltinPost, String> {
                 url: &url,
                 id: &id,
                 engine: &engine,
+                x_auth_token: None,
             };
             let result =
                 tokio::time::timeout(FX_TIMEOUT, Source::Fx.get(&req, language.as_deref()))
@@ -365,6 +380,7 @@ pub async fn enrich(
         url: &post.url,
         id: &id,
         engine,
+        x_auth_token: None,
     };
     let (parent, position, preview, full) = tokio::join!(
         async { parent_post(client, parent_id.as_deref()?, engine).await },
@@ -386,7 +402,7 @@ pub async fn enrich(
                 .await
                 .inspect_err(|err| debug!("Background Fx request failed: {err}"))
                 .ok()
-        }
+        },
     );
     let mut enriched = post.clone();
     if let Some(full) = full {
@@ -419,7 +435,7 @@ pub fn needs_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
         || needs_link_preview(post)
 }
 
-/// Did the card go out with Vx data? Vx has no view count; an old tweet without views on Fx also
+/// Did the card go out with plain Vx data? Vx has no view count; an old tweet without views on Fx also
 /// matches, but that costs only one background request (the card is not edited).
 fn has_gaps(post: &BuiltinPost) -> bool {
     post.stats.views.is_none()
@@ -437,6 +453,15 @@ fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     if full.text.chars().count() > post.text.chars().count() && full.text.starts_with(cut) {
         post.text.clone_from(&full.text);
     }
+}
+
+/// Completes Vx data with X's own before the card is sent. The quote is filled only here: a late
+/// change in it would edit the card.
+fn complete_from_x(post: &mut BuiltinPost, full: &BuiltinPost, engine: &EngineSettings) {
+    if let (Some(quote), Some(full)) = (post.quote.as_deref_mut(), full.quote.as_deref()) {
+        fill_gaps(quote, full);
+    }
+    complete_from_fx(post, full, engine);
 }
 
 /// Completes the card with a single Fx response: Vx's gaps and a missing translation (root and
@@ -498,6 +523,7 @@ async fn parent_post(
         url: &url,
         id,
         engine,
+        x_auth_token: None,
     };
     let mut parent = tokio::time::timeout(ENRICH_TIMEOUT, Source::Fx.get(&req, None))
         .await

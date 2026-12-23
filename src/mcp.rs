@@ -543,6 +543,7 @@ async fn tool_bot_status(state: &WebState) -> Value {
             "delete_original": state.config.delete_original,
             "ai_configured": state.config.groq_api_key.is_some() || state.config.gemini_api_key.is_some(),
             "instagram_sessionid_set": state.config.instagram_sessionid.is_some(),
+            "x_auth_token_set": state.config.x_auth_token.is_some(),
             "reddit_client_id": state.config.reddit_client_id
         },
         "mcp": {

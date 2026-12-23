@@ -28,7 +28,7 @@ The bot operator can read these records.
 - **Discord**, where cards and replies are posted.
 - **The site of the link**, and helper services used to read it. The bot sends the link or post id, not your
   Discord identity. Main hosts:
-  - X: `api.fxtwitter.com`, `api.vxtwitter.com` (also used for translation and GIFs)
+  - X: `api.fxtwitter.com`, `api.vxtwitter.com`, `api.x.com` (also used for translation and GIFs)
   - Instagram, TikTok (also `tnktok.com`), Reddit, Bluesky, Spotify, Twitch, Kick (also `clkick.com`), Xbox,
     Pixiv, ArtStation, Tumblr (also `tpmblr.com` or the operator's chosen renderer), Facebook, YouTube,
     Letterboxd, Steam, SteamDB

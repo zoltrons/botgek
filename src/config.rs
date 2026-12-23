@@ -23,6 +23,8 @@ pub struct Config {
     /// (`/api/v1/media/{pk}/info/`) and puts the video on the card. It is a secret and never
     /// written to `settings.json`.
     pub instagram_sessionid: Option<String>,
+    /// `auth_token` cookie of an X account, only for Grok translations.
+    pub x_auth_token: Option<String>,
     pub web_port: u16,
     /// Development server (`DEV_GUILD_ID`). If set, slash commands are registered only there
     /// instead of globally and appear at once. Server commands have no user install or DM contexts,
@@ -50,6 +52,10 @@ impl std::fmt::Debug for Config {
             .field(
                 "instagram_sessionid",
                 &self.instagram_sessionid.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "x_auth_token",
+                &self.x_auth_token.as_ref().map(|_| "[REDACTED]"),
             )
             .field("web_port", &self.web_port)
             .field("dev_guild_id", &self.dev_guild_id)
@@ -110,6 +116,13 @@ impl Config {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
 
+        // X login cookie: a secret too. The value goes into a header, so only its real form (hex) is
+        // accepted.
+        let x_auth_token = env::var("X_AUTH_TOKEN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_hexdigit()));
+
         let web_port = match env::var("WEB_PORT") {
             Ok(raw) => raw.trim().parse::<u16>().unwrap_or_else(|_| {
                 tracing::warn!("WEB_PORT={raw:?} is invalid; using 3000");
@@ -149,6 +162,7 @@ impl Config {
             gemini_api_key,
             reddit_client_id,
             instagram_sessionid,
+            x_auth_token,
             web_port,
             dev_guild_id,
             owner_id,

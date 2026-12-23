@@ -163,6 +163,7 @@ mod tests {
             gemini_api_key: None,
             reddit_client_id: "test-id".to_string(),
             instagram_sessionid: None,
+            x_auth_token: None,
             web_port: 8123,
             dev_guild_id: None,
             owner_id: None,

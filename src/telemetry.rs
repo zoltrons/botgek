@@ -85,6 +85,7 @@ pub enum Rest {
 pub enum HttpHost {
     VxTwitter,
     FxTwitter,
+    XApi,
     Discord,
     TwitterCdn,
     Instagram,
@@ -169,6 +170,8 @@ impl HttpHost {
             Self::VxTwitter
         } else if any(&["fxtwitter"]) {
             Self::FxTwitter
+        } else if host == "api.x.com" {
+            Self::XApi
         } else if any(&["discord.com", "discordapp.com"]) {
             Self::Discord
         } else if any(&["twimg.com"]) {
@@ -666,6 +669,7 @@ mod tests {
         }
         for (url, host) in [
             ("https://api.vxtwitter.com/x", HttpHost::VxTwitter),
+            ("https://api.x.com/graphql/x", HttpHost::XApi),
             ("https://user@PBS.TWIMG.com:443/a", HttpHost::TwitterCdn),
             ("https://v.redd.it/x", HttpHost::Reddit),
             ("broken", HttpHost::Other),

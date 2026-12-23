@@ -50,6 +50,8 @@ services:
       # Instagram session cookie: needed for reels to play on the card. Interpolated from .env or the
       # shell environment. If empty the card shows the cover frame + a "Reel" label.
       - INSTAGRAM_SESSIONID=${INSTAGRAM_SESSIONID:-}
+      # X login cookie for Grok translations. If empty, FxTwitter's is added later.
+      - X_AUTH_TOKEN=${X_AUTH_TOKEN:-}
     volumes:
       # Imported on first start; later saves go to the volume.
       - ./settings.json:/app/settings.legacy.json:ro

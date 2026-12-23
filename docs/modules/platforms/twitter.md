@@ -25,7 +25,8 @@ translated with X's own translation.
 | Source | Endpoint | Role |
 | --- | --- | --- |
 | FxTwitter | `api.fxtwitter.com` | Main source. Full text, media, quote, metrics with views, community note, translation. |
-| vxTwitter | `api.vxtwitter.com` | The only fallback, data only. No views and no verified mark, long text cut off. `/convert source:vxTwitter` makes it the main source (FxTwitter is then the fallback). |
+| vxTwitter | `api.vxtwitter.com` | The only fallback, data only. No views and no verified mark; a post over 280 characters is cut at its first late link. `/convert source:vxTwitter` makes it the main source (FxTwitter is then the fallback). |
+| X itself | `api.x.com` | Completes the Vx data before the card is sent (`official.rs`). A guest token; a login only for Grok. |
 
 Flow (`fetch`, `first_data`, `fx_once`):
 
@@ -39,8 +40,8 @@ Flow (`fetch`, `first_data`, `fx_once`):
 3. After the card is sent `enrich` fills in the missing translation and the gaps of Vx (views, community note,
    cut-off text; `complete_from_fx`) from the same Fx response (`FX_TIMEOUT` 8 s). The card is edited only if
    something visible changes.
-4. The translation is only X's own (Grok). Posts in the target language or in a `translation_skip` language
-   (default `en`) are not translated.
+4. The translation is only X's own (Grok). Posts in the target language or
+   in a `translation_skip` language (default `en`) are not translated.
 5. Without any data after 3 s (`FETCH_FIRST_DATA_BUDGET`) the conversion is abandoned and the original message
    stays.
 6. If the post has no media but an external link, `enrich` adds a link preview (`LINK_PREVIEW_TIMEOUT` 2 s;
@@ -59,11 +60,33 @@ media links.
 Undetermined languages (`und`, `zxx`, `mul`, ...) count as unknown. The card gets a note in its language:
 `Translated from Japanese`, or in Turkish with vowel harmony (`Japonca'dan çevrildi`). Names come from a table.
 
+### X's own data (`official.rs`)
+
+Requested next to Vx, at most 800 ms: links of long posts, verified mark, views, community note and the same
+fields of the quote (`complete_from_x`).
+
+With `X_AUTH_TOKEN` a post or quote that needs a translation is read once more with the login, at most 700 ms:
+only then does X add the Grok translation it has ready (~300 ms; limit 500 per window). In tests it was ready
+for Spanish, Portuguese and Japanese posts and never for English and Turkish ones. Without it, the Grok
+translation of the shared Fx request is added with an edit. No other translation service is used.
+
+Do not request a new translation from X (`/2/grok/translation.json`): X writes one only once, answers every other
+request for it, also Fx's, with "Unknown translation error" meanwhile, and keeps the error for minutes if the
+request is cut off.
+
+The account is used only for Grok. After 401, 403 or 429 it is left alone for 30 minutes (`LOGIN_BACKOFF`); for
+401 and 403 the owner gets a DM. A text with one endlessly repeated letter is not a translation, from X or Fx
+(`LONGEST_RUN`): the card keeps the original.
+
+These are private endpoints of the x.com web client and can change without notice. On any failure the card
+goes out with the plain Vx data and enrichment fills the gaps from Fx. The guest token is kept for 2 hours
+and dropped after a failed request. Telemetry: `http.x_api`.
+
 ### Verified mark
 
-Vx does not send it. Every Fx response stores the mark of the post's and quotes' accounts in SQLite
-(`avatar_shares.verified`), and a card made from Vx data reads it from there (`apply_known_badges`, at most
-100 ms). An account seen for the first time gets the mark on its next card; the card is not edited for it.
+Vx does not send it, and X's own data can be missing. Every Fx response stores the mark of the post's and
+quotes' accounts in SQLite (`avatar_shares.verified`), and a card made from plain Vx data reads it from
+there (`apply_known_badges`, at most 100 ms). An account seen for the first time gets the mark on its next card; the card is not edited for it.
 
 ### Avatar emojis (`avatar_emoji.rs`)
 

@@ -23,6 +23,7 @@ Never add a real `.env` file or secrets to Git. `.env.example` in the repository
 | `FXTUMBLR_DOMAIN` | `tpmblr.com` | fxtumblr-compatible Tumblr render service. If empty the public OG fallback is used. |
 | `MINIFLUX_UTC_OFFSET` | `+03:00` | Timezone of the Miniflux account (`+03:00`, `-05:30`, `3`). The share page's timestamp has no timezone, so the card date is converted to UTC with this offset. An invalid value falls back to the default with a warning. |
 | `INSTAGRAM_SESSIONID` | empty | Instagram session cookie. Needed for Reels videos to play on the card. A secret: never written to the settings. |
+| `X_AUTH_TOKEN` | empty | `auth_token` cookie of an X account (use a spare one), only for Grok translations. Empty or refused: the translation comes from FxTwitter with an edit. A secret: never written to the settings. |
 | `DEV_GUILD_ID` | unset | If set, slash commands are registered only in this server instead of globally and appear at once. The global registration is untouched; server commands have no user install/DM contexts. Use it only for a development bot. |
 | `OWNER_ID` | unset | Discord user id of the bot owner. This user can refresh any card with Apps → Refresh; others only the cards they shared. Gets a DM when the Instagram cookie is rejected or the AI key/model is invalid (the same notice once per 6 hours). |
 | `REDDIT_CLIENT_ID` | embedded public id | Reddit `installed_client` OAuth id. Not a secret; normally no need to change it. |

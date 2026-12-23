@@ -402,6 +402,30 @@ fn endlessly_repeated_letter_is_not_a_translation() {
 }
 
 #[test]
+fn x_completes_the_vx_card_so_that_no_edit_follows() {
+    let mut card = post("en", "Text\n\n(Source:");
+    card.stats.views = None;
+    card.quote = Some(Box::new(post("ja", "Cut")));
+    let mut full = post("en", "Text\n\n(Source: https://example.com/a)");
+    full.author.verified = true;
+    let mut quote = translated("ja", "Çeviri");
+    quote.author.verified = true;
+    full.quote = Some(Box::new(quote));
+
+    complete_from_x(&mut card, &full, &engine());
+    assert_eq!(card.text, full.text);
+    assert!(card.author.verified);
+    let quote = card.quote.as_deref().unwrap();
+    assert_eq!(
+        (quote.text.as_str(), quote.author.verified),
+        ("Çeviri", true)
+    );
+    // Neither a gap nor a missing translation is left; a link preview is only for posts without
+    // media or quote.
+    assert!(!needs_enrichment(&card, &engine()));
+}
+
+#[test]
 fn enrichment_and_thread_rules() {
     let mut post = post("en", "1/ demo");
     assert!(!looks_like_thread(&post));
@@ -568,7 +592,7 @@ async fn live_fetch_main_and_alternative_sources() {
             x_alternative_source: alternative,
             ..EngineSettings::default()
         };
-        let fetched = fetch(&client, &parsed, &engine).await.unwrap();
+        let fetched = fetch(&client, &parsed, &engine, None).await.unwrap();
         assert_eq!(fetched.post.quote.unwrap().author.handle, "Mark_Hobin");
     }
     // Whichever source carried the card, the single shared Fx response has the view count.
@@ -578,6 +602,7 @@ async fn live_fetch_main_and_alternative_sources() {
         url: &parsed.original_url,
         id: "2106814102412968268",
         engine: &engine,
+        x_auth_token: None,
     };
     assert!(fx_once(&req).await.unwrap().stats.views.is_some());
 }

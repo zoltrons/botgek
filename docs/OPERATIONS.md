@@ -182,4 +182,5 @@ gateway is updated, and do not assume the dependency audit passes without its CI
 | No card is sent | Message Content Intent off, missing permission, or capacity full | Check the portal and permissions, and the logs. |
 | Original message is not deleted | No **Manage Messages**, `DELETE_ORIGINAL=false`, or deletion is off in `/settings` | Grant the permission or change the setting. |
 | Reels do not play on the card | `INSTAGRAM_SESSIONID` empty or expired | Set a new `sessionid` cookie; the log shows a session error when it expires. |
+| "X refused the login" in the log | `X_AUTH_TOKEN` expired, or the account is locked | Log in on x.com, clear any lock and set the new `auth_token`; until then FxTwitter translates. |
 | Commands are missing | No `applications.commands` in the invite link | Invite the bot again with the right scope. |

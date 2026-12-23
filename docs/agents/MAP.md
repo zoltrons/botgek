@@ -134,6 +134,8 @@ file under `mod tests`.
 | --- | --- |
 | `src/converters/builtin/twitter.rs` | X: FxTwitter + vxTwitter fallback, translation, quote. |
 | `src/converters/builtin/twitter/tests.rs` | Table-driven X tests (virtual time). |
+| `src/converters/builtin/twitter/official.rs` | X's own web API: completes and translates vxTwitter data. |
+| `src/converters/builtin/twitter/official/tests.rs` | Tests of X's own data. |
 | `src/converters/builtin/reddit.rs` | Reddit JSON. |
 | `src/converters/builtin/reddit_gql.rs` | Reddit GraphQL comment context. |
 | `src/converters/builtin/reddit_video.rs` | v.redd.it video+audio ─► single MP4. |

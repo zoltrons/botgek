@@ -291,10 +291,15 @@ pub async fn fetch(
     let label = format!("{} {}", platform_key(parsed.platform), parsed.original_url);
     let post = crate::telemetry::trace(&label, async {
         match parsed.platform {
-            Platform::Twitter => twitter::fetch(client, parsed, engine).await.map(|fetched| {
-                cacheable = fetched.cacheable;
-                fetched.post
-            }),
+            Platform::Twitter => {
+                let login = config.x_auth_token.as_deref();
+                twitter::fetch(client, parsed, engine, login)
+                    .await
+                    .map(|fetched| {
+                        cacheable = fetched.cacheable;
+                        fetched.post
+                    })
+            }
             Platform::Bluesky => bluesky::fetch(client, parsed, engine.lang).await,
             Platform::Reddit => {
                 reddit::fetch(client, parsed, &config.reddit_client_id, engine.lang).await
@@ -2178,6 +2183,7 @@ mod message_tests {
             gemini_api_key: None,
             reddit_client_id: String::new(),
             instagram_sessionid: None,
+            x_auth_token: None,
             web_port: 0,
             dev_guild_id: None,
             owner_id: None,

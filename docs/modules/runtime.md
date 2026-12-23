@@ -41,7 +41,7 @@ log ring.
 
 Fields and variables: [CONFIGURATION.md](../CONFIGURATION.md).
 
-- `INSTAGRAM_SESSIONID` is read only from `.env` and never written to the settings. The
+- `INSTAGRAM_SESSIONID` and `X_AUTH_TOKEN` are read only from `.env` and never written to the settings. The
   `Debug` output hides secrets.
 - `DEV_GUILD_ID` registers commands in a single server (`commands::register`). An invalid value is ignored
   with a warning.
@@ -66,7 +66,7 @@ removed). `CaptureLayer` logs nothing itself, so there is no feedback loop.
 - When the Discord client stops, automatic conversions are no longer accepted. Queued and running jobs get 20
   seconds in total.
 - `KEEPALIVE_INTERVAL` is always shorter than `POOL_IDLE_TIMEOUT` (tested).
-- Secrets (`MCP_TOKEN`, `INSTAGRAM_SESSIONID`, `DISCORD_TOKEN`) are never logged or echoed.
+- Secrets (`MCP_TOKEN`, `INSTAGRAM_SESSIONID`, `X_AUTH_TOKEN`, `DISCORD_TOKEN`) are never logged or echoed.
   Comparison is constant-time (`utils::secret_matches`).
 - `truncate_chars` cuts at a character boundary, not a byte, and appends `…`. Card components use it on every
   send, so keep its fast path.
