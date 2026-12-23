@@ -387,6 +387,21 @@ fn vx_gaps_are_filled_from_fx_without_rewriting_equal_text() {
 }
 
 #[test]
+fn endlessly_repeated_letter_is_not_a_translation() {
+    let mut card = post("pt", "isso me faz lembrar");
+    let broken = format!("sikti{}", "r".repeat(300));
+    apply_translation(&mut card, Some(&broken), None, &engine());
+    assert_eq!(card.text, "isso me faz lembrar");
+    assert!(card.translation.is_none());
+
+    // The post itself has the long run.
+    let mut card = post("pt", &"k".repeat(60));
+    let laugh = format!("{} haha", "k".repeat(60));
+    apply_translation(&mut card, Some(&laugh), None, &engine());
+    assert_eq!(card.text, laugh);
+}
+
+#[test]
 fn enrichment_and_thread_rules() {
     let mut post = post("en", "1/ demo");
     assert!(!looks_like_thread(&post));

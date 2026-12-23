@@ -66,6 +66,9 @@ const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// Requests after the card is sent (thread, parent post, late translation) are not on the critical
 /// path.
 const ENRICH_TIMEOUT: Duration = Duration::from_millis(4_000);
+/// Grok sometimes returns one endlessly repeated letter. A longer run than this is such a failure,
+/// unless the post has one too.
+const LONGEST_RUN: usize = 20;
 const TITLE_LIMIT: usize = 180;
 const DESCRIPTION_LIMIT: usize = 400;
 const OWN_HOSTS: [&str; 4] = ["x.com", "twitter.com", "t.co", "twimg.com"];
@@ -760,9 +763,11 @@ fn apply_translation(
 ) {
     // Grok sometimes returns the text untranslated; counting that as a translation would edit the
     // card for nothing.
-    let text = text
-        .map(str::trim)
-        .filter(|text| !text.is_empty() && *text != post.text.trim());
+    let text = text.map(str::trim).filter(|text| {
+        !text.is_empty()
+            && *text != post.text.trim()
+            && longest_run(text) <= longest_run(&post.text).max(LONGEST_RUN)
+    });
     if let Some(text) = text
         && needs_translation(
             post.language.as_deref(),
@@ -775,6 +780,17 @@ fn apply_translation(
             source: source.map(str::to_string).or_else(|| post.language.clone()),
         });
     }
+}
+
+/// Length of the longest repetition of one character.
+fn longest_run(text: &str) -> usize {
+    let (mut longest, mut run, mut last) = (0, 0, None);
+    for letter in text.chars() {
+        run = if last == Some(letter) { run + 1 } else { 1 };
+        longest = longest.max(run);
+        last = Some(letter);
+    }
+    longest
 }
 
 fn non_empty(text: Option<&str>) -> Option<String> {
