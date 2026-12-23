@@ -118,7 +118,7 @@ file under `mod tests`.
 | `src/converters/builtin/render.rs` | Media plan, downloads, visibility decision, number formatting. |
 | `src/converters/builtin/components.rs` | Components V2 type codes and shared parts (`text`, `section`, `thumbnail`, `separator`, `row`, `link_button`). |
 | `src/converters/builtin/v2.rs` | Components V2 card body (`build_payload`). |
-| `src/converters/builtin/pager.rs` | ◀ ▶ gallery pages for posts with more than 10 images; "Read more" text pages of Reddit and Steam news (ephemeral). |
+| `src/converters/builtin/pager.rs` | ◀ ▶ gallery pages for posts with more than 10 images; "Read more" text pages of Reddit, Steam news and quoted tweets (ephemeral). |
 | `src/converters/builtin/avatar_emoji.rs` | Uploads X author avatars as application emojis and caches them. |
 | `src/converters/builtin/media.rs` | Media downloads, file name/MIME, Discord file limit, `is_twimg_mp4`. |
 | `src/converters/builtin/animated_webp.rs` | `/make-gif`: X MP4 ─► animated WebP (OpenH264 + libwebp). |

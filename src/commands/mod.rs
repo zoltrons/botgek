@@ -630,8 +630,9 @@ async fn toggle_ignored(ctx: &Context, command: &CommandInteraction) {
 /// replaced and `@original` is edited. The page changes for everyone; the clicking user needs no
 /// permission.
 ///
-/// "Devamını oku" of Reddit and Steam news does not change the card: it opens a new message visible
-/// only to the clicking user (type 5, ephemeral), whose ◀ ▶ buttons edit only that message.
+/// "Devamını oku" of Reddit and Steam news and "Tam gönderiyi gör" of a quoted tweet do not change
+/// the card: they open a new message visible only to the clicking user (type 5, ephemeral), whose
+/// ◀ ▶ buttons edit only that message.
 async fn edit_card_component(
     ctx: &Context,
     component: &ComponentInteraction,

@@ -2,16 +2,16 @@
 //! replace the gallery content in place. No state is kept in the message: the `custom_id` carries
 //! the page and post link, and a click fetches the post again (from the cache).
 //!
-//! Text paging for Reddit and Steam news: "Devamını oku" opens the full body of a shortened card in
-//! a message visible only to the clicking user, with ◀ ▶ pages (see [`text_page`]); the card does
-//! not change.
+//! Text paging for Reddit, Steam news and quoted X posts: "Devamını oku" / "Tam gönderiyi gör" opens
+//! the full text in a message visible only to the clicking user, with ◀ ▶ pages (see
+//! [`text_page`]); the card does not change.
 
 use serde_json::{Value, json};
 
 use super::components::{ACTION_ROW, action_button};
-use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown, steam_news};
+use super::{BuiltinPost, MediaKind, reddit, render::escape_markdown, steam_news, twitter, v2};
 use crate::config::Config;
-use crate::converters::parser::parse_message;
+use crate::converters::parser::{Platform, parse_message};
 use crate::locale::Lang;
 use crate::settings::EngineSettings;
 use crate::utils::truncate_chars;
@@ -136,7 +136,9 @@ fn close_spoilers(pages: &mut [String]) {
 
 /// Short path, without the domain, of a post whose text can be paged.
 fn text_path(url: &str) -> Option<String> {
-    reddit::compact_path(url).or_else(|| steam_news::compact_path(url))
+    reddit::compact_path(url)
+        .or_else(|| steam_news::compact_path(url))
+        .or_else(|| twitter::compact_path(url))
 }
 
 /// Inverse of [`text_path`]; `None` unless the path has exactly the short form the card produces.
@@ -145,6 +147,7 @@ fn text_url(path: &str) -> Option<String> {
         "comments" => "www.reddit.com",
         "news" => "store.steampowered.com",
         "games" => "steamcommunity.com",
+        "i" => "x.com",
         _ => return None,
     };
     let url = format!("https://{host}/{path}");
@@ -153,19 +156,19 @@ fn text_url(path: &str) -> Option<String> {
 
 /// "Devamını oku" row below a shortened body; `None` if no post path can be derived.
 pub fn read_more_row(post: &BuiltinPost, hidden: bool, lang: Lang) -> Option<Value> {
-    let path = text_path(&post.url)?;
-    let flag = if hidden { 's' } else { 'a' };
-    Some(json!({
-        "type": ACTION_ROW,
-        "components": [action_button(
-            lang.pick("Devamını oku", "Read more"),
-            format!("{TEXT_CUSTOM_ID_PREFIX}0:{flag}:{path}"),
-            false,
-        )],
-    }))
+    let button = text_button(&post.url, hidden, lang.pick("Devamını oku", "Read more"))?;
+    Some(json!({ "type": ACTION_ROW, "components": [button] }))
 }
 
-/// Click on "Devamını oku" or a page: fetches the post again and returns the message body of that
+/// Button that opens the full text of the post at `url`; `None` if no post path can be derived.
+pub fn text_button(url: &str, hidden: bool, label: &str) -> Option<Value> {
+    let path = text_path(url)?;
+    let flag = if hidden { 's' } else { 'a' };
+    let id = format!("{TEXT_CUSTOM_ID_PREFIX}0:{flag}:{path}");
+    Some(action_button(label, id, false))
+}
+
+/// Click on a [`text_button`] or a page: fetches the post again and returns the message body of that
 /// page.
 pub async fn text_page(
     client: &reqwest::Client,
@@ -183,8 +186,21 @@ pub async fn text_page(
     let page: usize = page.parse().map_err(|_| "invalid page")?;
     let url = text_url(path).ok_or("invalid post path")?;
     let parsed = parse_message(&url).ok_or("link could not be parsed")?;
-    let post = super::fetch(client, &parsed, engine, config).await?;
-    let mut pages = paginate(&post.text, TEXT_PAGE_CHARS);
+    let mut post = super::fetch(client, &parsed, engine, config).await?;
+    // The fast X fallback has no translation, but the card may show one: wait for it here.
+    if post.platform == Platform::Twitter
+        && twitter::translation_missing(&post, engine)
+        && let Some(full) = super::enrich(client, &post, engine).await
+    {
+        post = std::sync::Arc::new(full);
+    }
+    // X text is plain; Reddit and Steam bodies are markdown on purpose.
+    let text = if post.platform == Platform::Twitter {
+        v2::escape_block_markers(&post.text)
+    } else {
+        post.text.clone()
+    };
+    let mut pages = paginate(&text, TEXT_PAGE_CHARS);
     close_spoilers(&mut pages);
     Ok(text_payload(&post, &pages, page, flag == "s", path))
 }
@@ -335,11 +351,18 @@ mod tests {
             "comments/abc",
             "news/app/730/view/5",
             "games/730/announcements/detail/5",
+            "i/status/5",
         ] {
             let url = text_url(path).unwrap();
             assert!(parse_message(&url).is_some(), "{url}");
         }
-        for path in ["news/app/730/view/5/x", "news/app/x/view/5", "../a", ""] {
+        for path in [
+            "news/app/730/view/5/x",
+            "news/app/x/view/5",
+            "i/status/x",
+            "../a",
+            "",
+        ] {
             assert_eq!(text_url(path), None, "{path}");
         }
     }
@@ -363,5 +386,24 @@ mod tests {
         ));
         assert_eq!(tree[0]["items"][1]["media"]["url"], "y");
         assert_eq!(tree[0]["items"][1]["spoiler"], true);
+    }
+
+    /// The fast fallback source carries the first response, without a translation.
+    #[tokio::test]
+    #[ignore = "requires live FxTwitter/vxTwitter access; run with DISCORD_TOKEN=x"]
+    async fn live_full_post_is_translated() {
+        let config = Config::from_env().expect("config");
+        let engine = EngineSettings {
+            x_alternative_source: true,
+            translation_target: "tr".into(),
+            ..EngineSettings::default()
+        };
+        let id = "rtext:0:a:i/status/2135329766949675294";
+        let page = text_page(&reqwest::Client::new(), &config, &engine, id)
+            .await
+            .unwrap();
+        let text = page["embeds"][0]["description"].as_str().unwrap();
+        println!("{text}");
+        assert!(!text.contains("よろしく"), "{text}");
     }
 }

@@ -258,7 +258,7 @@ async fn first_data(
 }
 
 /// Does the post or its visible quote have text that needs a translation but has none?
-fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
+pub(super) fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     let missing = |post: &BuiltinPost| {
         post.translation.is_none()
             && !post.text.trim().is_empty()
@@ -619,6 +619,11 @@ fn extract_tweet_id(url: &str) -> Option<String> {
     TWEET_URL_REGEX
         .captures(url)
         .map(|caps| caps[2].to_string())
+}
+
+/// Short path for the text pager; the username is not needed to fetch the post.
+pub fn compact_path(url: &str) -> Option<String> {
+    extract_tweet_id(url).map(|id| format!("i/status/{id}"))
 }
 
 /// Tweet link in the text; on a bot card the `[Link](...)` line is searched first (the quote header

@@ -653,6 +653,7 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
                 quote_preview,
                 quote,
             ));
+            children.extend(quote_more(card, quote, hidden || quote_hidden));
         }
         // The quote's community note belongs to the quote (and its media in the gallery): it goes
         // in after the gallery.
@@ -697,6 +698,8 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
             } else {
                 children.push(component);
             }
+            let nested_hidden = hidden || quote_hidden || nested.sensitive;
+            children.extend(quote_more(card, nested, nested_hidden));
         }
     }
     QuoteLayout {
@@ -704,6 +707,30 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
         quote_shown,
         quote_note,
     }
+}
+
+/// Line below a shortened quoted tweet with a button on its right edge that opens the full text (see
+/// [`pager::text_page`]). `None` if the quote is shown whole or its text cannot be paged.
+fn quote_more(card: &V2Card<'_>, quote: &BuiltinPost, hidden: bool) -> Option<Value> {
+    let chars = |post: &BuiltinPost| post.text.chars().count();
+    let lines = quote.text.lines().filter(|line| !line.trim().is_empty());
+    // Past the message's text limit the longest text is cut (see `enforce_cumulative_text_limit`).
+    // With media in the post, `append_quote` leaves the nested quote out.
+    let shown = if card.post.media.is_empty() { 3 } else { 2 };
+    let posts = || std::iter::successors(Some(card.post), |post| post.quote.as_deref()).take(shown);
+    let total = card.user_comment.map_or(0, |note| note.chars().count())
+        + posts().map(chars).sum::<usize>()
+        + REDDIT_FOOTER_RESERVE;
+    let cut_by_limit =
+        total > CUMULATIVE_TEXT_LIMIT && posts().all(|post| chars(post) <= chars(quote));
+    if lines.count() <= QUOTE_LINES && !cut_by_limit {
+        return None;
+    }
+    let lang = card.options.lang;
+    let label = lang.pick("Tam gönderiyi gör", "See full post");
+    let button = pager::text_button(&quote.url, hidden, label)?;
+    let note = lang.pick("-# Alıntı kısaltıldı", "-# Quote shortened");
+    Some(section(vec![text(note)], button))
 }
 
 /// Longest body shown for a Reddit text post; the rest is read with the "Devamını oku" button.
@@ -794,7 +821,7 @@ fn reply_context(post: &BuiltinPost, hidden: bool, lang: Lang) -> Vec<Value> {
 /// In plain-text sources (X, Bluesky, Instagram, TikTok) a line-start `>`, `#` or `-#` would become
 /// a quote/heading/subtext in Discord, so it is escaped. Reddit's own markdown is intentional; the
 /// caller skips this for it.
-fn escape_block_markers(text: &str) -> String {
+pub(super) fn escape_block_markers(text: &str) -> String {
     text.lines()
         .map(|line| {
             let trimmed = line.trim_start();
@@ -2854,6 +2881,40 @@ mod tests {
         assert_eq!(lines.len(), 1 + QUOTE_LINES + 1, "{quote_text}");
         assert_eq!(lines[1], "> line 1");
         assert_eq!(*lines.last().unwrap(), "> …");
+        assert_eq!(quote_button(&payload), "rtext:0:a:i/status/2");
+    }
+
+    /// `custom_id` of the "Tam gönderiyi gör" button; `Null` if the card has none.
+    fn quote_button(payload: &Value) -> Value {
+        components(payload)
+            .iter()
+            .find(|c| c["accessory"]["label"] == "Tam gönderiyi gör")
+            .map_or(Value::Null, |c| c["accessory"]["custom_id"].clone())
+    }
+
+    #[test]
+    fn full_post_button_only_on_a_shortened_quote() {
+        let button = |text: String, sensitive: bool| {
+            let mut post = sample_post();
+            let mut quote = BuiltinPost::new(
+                Platform::Twitter,
+                "https://x.com/another/status/2",
+                Author::new("Other", "another"),
+            );
+            quote.text = text;
+            quote.sensitive = sensitive;
+            post.quote = Some(Box::new(quote));
+            let (options, emojis) = (options(), emojis());
+            quote_button(&build_payload(&card(
+                &post,
+                &options,
+                &ResolvedMedia::default(),
+                &emojis,
+            )))
+        };
+        assert_eq!(button("line\n\n".repeat(QUOTE_LINES), false), Value::Null);
+        assert_eq!(button("a".repeat(4500), false), "rtext:0:a:i/status/2");
+        assert_eq!(button("line\n".repeat(9), true), "rtext:0:s:i/status/2");
     }
 
     #[test]

@@ -13,7 +13,7 @@ shop product card: if `CustomCard.embed` is set the body is a classic embed + bu
 | `builtin/render.rs` | `RenderOptions`, `plan_media`, `resolve_media`, visibility (`apply_visibility`), number formatting, markdown escaping. |
 | `builtin/v2.rs` | `V2Card` and the component tree of the card. |
 | `builtin/components.rs` | Components V2 type codes and shared parts. |
-| `builtin/pager.rs` | ◀ ▶ gallery pages and "Read more" text pages. |
+| `builtin/pager.rs` | ◀ ▶ gallery pages and "Read more" / "See full post" text pages. |
 | `builtin/media.rs` | Media downloads, file name and MIME, Discord file limit, `is_twimg_mp4`. |
 
 ## Input and output
@@ -69,7 +69,8 @@ the card, in order:
    plain-text sources a line-start `>`, `#`, `-#` is escaped (`escape_block_markers`).
 4. The post's own media gallery, **above** the quote.
 5. Divider and quote block: `> **Name** ✓ [@user](quote link) · <t:…:R>` and at most `QUOTE_LINES` (6) lines
-   without blanks. If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
+   without blanks. A shortened quoted tweet is followed by a small line with a "See full post" button on the
+   right (`quote_more`), which opens the whole text privately (`rtext:`). If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
    and several images go into the gallery below. If the post has media, the quote's first media is a thumbnail
    (cover for a video) with a dimmed label (`Video · 1:34`, `GIF`, `4 medya`). The quote's community note
    comes after it, then a small gap without a line.
