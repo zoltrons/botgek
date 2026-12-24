@@ -80,7 +80,7 @@ The account is used only for Grok. After 401, 403 or 429 it is left alone for 30
 
 These are private endpoints of the x.com web client and can change without notice. On any failure the card
 goes out with the plain Vx data and enrichment fills the gaps from Fx. The guest token is kept for 2 hours
-and dropped after a failed request. Telemetry: `http.x_api`.
+and dropped after a failed request. Telemetry: `http.xapi`.
 
 ### Verified mark
 
