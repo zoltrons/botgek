@@ -173,11 +173,9 @@ impl EventHandler for Handler {
             return;
         }
 
-        // Side by side: the notice must not hold up the card of a link in the reply.
-        tokio::join!(
-            self.notify_sharer(&ctx, &msg, current_user_id),
-            self.answer(&ctx, &msg, current_user_id)
-        );
+        // In this order: the notice waits for the card of a link in the reply.
+        self.answer(&ctx, &msg, current_user_id).await;
+        self.notify_sharer(&ctx, &msg, current_user_id).await;
     }
 
     /// Greets a new server with the setup message. The event also fires for every known server at
@@ -318,7 +316,8 @@ impl Handler {
     }
 
     /// A reply to a card notifies nobody, because the card belongs to a webhook or the bot. Mentions
-    /// the person who shared it instead.
+    /// the person who shared it instead. A reply whose link became a card is deleted, so the mention
+    /// then answers that card.
     async fn notify_sharer(&self, ctx: &Context, msg: &Message, bot_id: UserId) {
         let Some(card) = msg.referenced_message.as_deref() else {
             return;
@@ -343,9 +342,11 @@ impl Handler {
         if !settings.engine.notify_sharer {
             return;
         }
+        let target = converters::replacement(msg.id).await.unwrap_or(msg.id);
         let notice = CreateMessage::new()
             .content(format!("{}<@{sharer}>", converters::builtin::REPLY_NOTICE))
-            .reference_message(soft_reply(msg))
+            // Not `soft_reply`: a mention that points at a deleted message is useless.
+            .reference_message((msg.channel_id, target))
             .allowed_mentions(
                 CreateAllowedMentions::new()
                     .users([sharer])

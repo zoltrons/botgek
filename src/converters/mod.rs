@@ -57,8 +57,9 @@ enum Change {
 struct Active {
     guild: Option<GuildId>,
     change: Change,
-    // Dropping the job drops the sender and wakes the waiting events.
-    done: tokio::sync::watch::Sender<()>,
+    // Dropping the job drops the sender and wakes the waiting events. The value is the card that
+    // took the place of the deleted original.
+    done: tokio::sync::watch::Sender<Option<MessageId>>,
 }
 
 #[derive(Default)]
@@ -96,7 +97,7 @@ impl Jobs {
         true
     }
 
-    fn close(&mut self) -> Vec<tokio::sync::watch::Receiver<()>> {
+    fn close(&mut self) -> Vec<tokio::sync::watch::Receiver<Option<MessageId>>> {
         self.closing = true;
         self.active
             .values()
@@ -145,13 +146,28 @@ fn change(id: MessageId) -> Change {
         .map_or(Change::None, |job| job.change)
 }
 
-fn mark(id: MessageId, change: Change) -> Option<tokio::sync::watch::Receiver<()>> {
+fn mark(id: MessageId, change: Change) -> Option<tokio::sync::watch::Receiver<Option<MessageId>>> {
     let mut jobs = in_flight();
     let job = jobs.active.get_mut(&id)?;
     if job.change != Change::Deleted {
         job.change = change;
     }
     Some(job.done.subscribe())
+}
+
+/// Records the card that took the place of a deleted original.
+fn set_replacement(id: MessageId, card: MessageId) {
+    if let Some(job) = in_flight().active.get(&id) {
+        job.done.send_replace(Some(card));
+    }
+}
+
+/// Waits for the conversion of a message, if one is running. Returns the card that took its place
+/// if the original was deleted.
+pub async fn replacement(id: MessageId) -> Option<MessageId> {
+    let mut done = in_flight().active.get(&id)?.done.subscribe();
+    let _ = done.changed().await;
+    *done.borrow()
 }
 
 static CONVERSION_SLOTS: LazyLock<std::sync::Arc<Semaphore>> =
@@ -195,11 +211,11 @@ async fn convert_links(job: &ConversionJob) {
         .await;
         cards.extend(sent.map(|(message_id, _)| (message_id, parsed)));
     }
-    if cards.is_empty() {
+    let Some(&(first_card, _)) = cards.first() else {
         return;
-    }
+    };
     let complete = cards.len() == job.posts.len();
-    builtin::settle_original(
+    let deleted = builtin::settle_original(
         &job.ctx,
         &job.msg,
         &job.config,
@@ -208,6 +224,9 @@ async fn convert_links(job: &ConversionJob) {
         complete,
     )
     .await;
+    if deleted {
+        set_replacement(job.msg.id, first_card);
+    }
 }
 
 fn conversion_sender() -> &'static Sender<ConversionJob> {
@@ -596,6 +615,23 @@ mod tests {
         drop(guard);
         assert!(waiter.changed().await.is_err());
         assert!(InFlight::new(id, None).is_some());
+    }
+
+    #[tokio::test]
+    async fn replacement_waits_for_the_card_of_a_deleted_original() {
+        let (deleted, kept) = (MessageId::new(424_243), MessageId::new(424_244));
+        assert_eq!(replacement(deleted).await, None, "no conversion");
+
+        let guard = InFlight::new(deleted, None).unwrap();
+        let (card, ()) = tokio::join!(biased; replacement(deleted), async {
+            set_replacement(deleted, MessageId::new(7));
+            drop(guard);
+        });
+        assert_eq!(card, Some(MessageId::new(7)));
+
+        let guard = InFlight::new(kept, None).unwrap();
+        let (card, ()) = tokio::join!(biased; replacement(kept), async { drop(guard) });
+        assert_eq!(card, None, "original kept");
     }
 
     #[tokio::test]

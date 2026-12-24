@@ -65,7 +65,8 @@ channel. Threads inherit permissions from their parent; `can_manage_messages` al
   mentions them, a reply with its ping turned off, or with `engine.notify_sharer` off. The ping choice is known only
   for cards sent as the bot: Discord never lists a webhook in `mentions`, so a reply to a webhook card is always
   answered (`@silent` prevents it). Replies to this notice do not start the AI chat
-  (`REPLY_NOTICE`).
+  (`REPLY_NOTICE`). If the reply has a link, the notice waits for its conversion (`converters::replacement`) and
+  answers the new card when the original was deleted. If the target is gone, no notice is sent.
 - `reaction_add`: the sharer deletes their card with a ❌ reaction (intent `GUILD_MESSAGE_REACTIONS`).
 
 ### `message_update` and `message_delete`
@@ -101,7 +102,8 @@ Slash, message command, component and modal interactions go to `commands::handle
   components that is not a command response must be written to the card record, or it would count as an AI
   reply.
 - Reply references are built with `soft_reply`: if the target message was deleted Discord sends a normal
-  message instead of rejecting the request.
+  message instead of rejecting the request. The `notify_sharer` notice is the exception: without its target it is
+  not sent.
 - A conversion from a bot source has no impersonation.
 - The gateway client uses autosharding (`start_autosharded`).
 - `discord_thread_parent` lets threads inherit their parent channel's settings. There is no category scope.

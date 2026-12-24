@@ -2108,7 +2108,7 @@ fn unchanged_source(original: &Message, current: &Message) -> bool {
 /// got its card; otherwise the message stays untouched for the missing one.
 ///
 /// The cards are mapped only after a deletion failed: with a mapping the delete event would take
-/// them along. The job record is held until this is done.
+/// them along. The job record is held until this is done. Returns whether the original was deleted.
 pub(super) async fn settle_original(
     ctx: &Context,
     msg: &Message,
@@ -2116,14 +2116,14 @@ pub(super) async fn settle_original(
     engine: &EngineSettings,
     cards: &[(MessageId, &ParsedPost)],
     complete: bool,
-) {
+) -> bool {
     let notes_fit = cards.iter().all(|(_, parsed)| note_fits(parsed));
     if notes_fit && should_delete_original(config, engine, msg, complete) {
         let delete_started = std::time::Instant::now();
         let deleted = delete_user_message(ctx, msg).await;
         crate::telemetry::record_phase(crate::telemetry::Phase::Delete, delete_started.elapsed());
         if deleted {
-            return;
+            return true;
         }
     }
     for (message_id, parsed) in cards {
@@ -2139,6 +2139,7 @@ pub(super) async fn settle_original(
     if complete {
         hide_link_preview(ctx, msg.guild_id, msg.channel_id, msg.id, msg.flags).await;
     }
+    false
 }
 
 /// Hides Discord's own link preview on a message that stays next to its card. Needs Manage
