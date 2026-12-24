@@ -329,7 +329,7 @@ impl Handler {
         let Some(sharer) = converters::builtin::original_author(card.id).await else {
             return;
         };
-        if !wants_notice(msg, sharer) {
+        if !wants_notice(msg, card, sharer) {
             return;
         }
         let settings = crate::locale::resolve(
@@ -482,9 +482,13 @@ impl Handler {
 
 const DELETE_REACTION: &str = "❌";
 
-/// Should a reply to a card mention its sharer? Not for their own reply, a silent message, or when
-/// the reply mentions them already.
-fn wants_notice(reply: &Message, sharer: UserId) -> bool {
+/// Should a reply to a card mention its sharer? Not for their own reply, a silent message, a reply
+/// with its ping turned off, or when the reply mentions them already.
+fn wants_notice(reply: &Message, card: &Message, sharer: UserId) -> bool {
+    // A reply ping puts the card's author in `mentions`. Discord never lists a webhook there, so
+    // the ping choice is unknown for a webhook card.
+    let ping_off =
+        card.webhook_id.is_none() && !reply.mentions.iter().any(|user| user.id == card.author.id);
     let silent = reply
         .flags
         .is_some_and(|flags| flags.contains(serenity::all::MessageFlags::SUPPRESS_NOTIFICATIONS));
@@ -492,6 +496,7 @@ fn wants_notice(reply: &Message, sharer: UserId) -> bool {
         && !reply.author.bot
         && reply.author.id != sharer
         && !silent
+        && !ping_off
         && !reply.mentions.iter().any(|user| user.id == sharer)
 }
 
@@ -715,21 +720,28 @@ mod tests {
     #[test]
     fn sharer_is_mentioned_only_for_somebody_elses_loud_reply() {
         let sharer = UserId::new(1);
+        let mut card = Message::default();
+        card.author.id = UserId::new(4);
+        card.webhook_id = Some(serenity::all::WebhookId::new(4));
         let mut reply = Message::default();
         reply.guild_id = Some(GuildId::new(3));
         reply.author.id = UserId::new(2);
-        assert!(wants_notice(&reply, sharer));
-        assert!(!wants_notice(&reply, UserId::new(2)), "own card");
+        assert!(wants_notice(&reply, &card, sharer));
+        assert!(!wants_notice(&reply, &card, UserId::new(2)), "own card");
         reply.flags = Some(serenity::all::MessageFlags::SUPPRESS_NOTIFICATIONS);
-        assert!(!wants_notice(&reply, sharer), "@silent");
+        assert!(!wants_notice(&reply, &card, sharer), "@silent");
         reply.flags = None;
         let mut mentioned = reply.author.clone();
         mentioned.id = sharer;
         reply.mentions.push(mentioned);
-        assert!(!wants_notice(&reply, sharer), "already mentioned");
+        assert!(!wants_notice(&reply, &card, sharer), "already mentioned");
         reply.mentions.clear();
+        card.webhook_id = None;
+        assert!(!wants_notice(&reply, &card, sharer), "reply ping off");
+        reply.mentions.push(card.author.clone());
+        assert!(wants_notice(&reply, &card, sharer), "reply ping on");
         reply.guild_id = None;
-        assert!(!wants_notice(&reply, sharer), "DM");
+        assert!(!wants_notice(&reply, &card, sharer), "DM");
     }
 
     #[test]

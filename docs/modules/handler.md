@@ -62,7 +62,9 @@ channel. Threads inherit permissions from their parent; `can_manage_messages` al
 
 - `notify_sharer`: a reply to a card notifies nobody, because the card belongs to a webhook or the bot. The bot
   answers the reply with `-# ↪ <@sharer>`. Not for the sharer's own reply, a silent message, a reply that already
-  mentions them, or with `engine.notify_sharer` off. Replies to this notice do not start the AI chat
+  mentions them, a reply with its ping turned off, or with `engine.notify_sharer` off. The ping choice is known only
+  for cards sent as the bot: Discord never lists a webhook in `mentions`, so a reply to a webhook card is always
+  answered (`@silent` prevents it). Replies to this notice do not start the AI chat
   (`REPLY_NOTICE`).
 - `reaction_add`: the sharer deletes their card with a ❌ reaction (intent `GUILD_MESSAGE_REACTIONS`).
 
