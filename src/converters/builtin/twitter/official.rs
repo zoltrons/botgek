@@ -27,7 +27,7 @@ const TWEET_QUERY: &str = "U8lc5aomF5krJzZ9vJ9wxg";
 const BEARER: &str = "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 /// Longest wait for the post; it runs next to the Vx request (~300 ms) and usually ends with it.
 /// Only the first request with a new guest token takes ~600 ms.
-const POST_WAIT: Duration = Duration::from_millis(800);
+pub(super) const POST_WAIT: Duration = Duration::from_millis(800);
 /// Longest extra wait for a ready translation (~300 ms), only for a post that needs one.
 const TRANSLATION_WAIT: Duration = Duration::from_millis(700);
 /// After X refuses the login, it is left alone for this long.
@@ -42,7 +42,7 @@ static GUEST: tokio::sync::Mutex<Option<(String, Instant)>> = tokio::sync::Mutex
 
 /// The post and its quote with the fields Vx lacks; date and other counts are left empty.
 pub(super) async fn fetch(req: &Request<'_>) -> Option<BuiltinPost> {
-    let mut post = fetch_plain(req.client, req.id).await?;
+    let mut post = fetch_plain(req.client, req.id, POST_WAIT).await?;
     if translation_missing(&post, req.engine) {
         post = translate(req, &post).await;
     }
@@ -50,8 +50,12 @@ pub(super) async fn fetch(req: &Request<'_>) -> Option<BuiltinPost> {
 }
 
 /// Fetches a single post from X without translation (also used for the replied-to parent post).
-pub(super) async fn fetch_plain(client: &reqwest::Client, id: &str) -> Option<BuiltinPost> {
-    tokio::time::timeout(POST_WAIT, fetch_post(client, id))
+pub(super) async fn fetch_plain(
+    client: &reqwest::Client,
+    id: &str,
+    wait: Duration,
+) -> Option<BuiltinPost> {
+    tokio::time::timeout(wait, fetch_post(client, id))
         .await
         .unwrap_or_else(|_| Err("no response in time".into()))
         .inspect_err(|err| debug!("X did not return the post ({id}): {err}"))

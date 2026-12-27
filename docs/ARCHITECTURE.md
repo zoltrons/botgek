@@ -35,7 +35,8 @@ internals are in [modules/](modules/README.md).
 | X: patience with the main source before the fallback carries the card | **150 ms** |
 | X: shared FxTwitter request | 8 s |
 | X's own data next to vxTwitter | 800 ms, plus 700 ms if it needs a translation |
-| Extra X data after the card is sent (thread position, replied-to post) | 4 s |
+| X: inline replied-to post before sending | 500 ms |
+| Extra X data after the card is sent (thread position, fallback replied-to post) | 4 s |
 | X link preview (after the card is sent) | 2 s |
 | Reddit link preview (after the card is sent) | 3 s |
 | Reddit video merge | **5 s** (with a cancel signal from the caller) |

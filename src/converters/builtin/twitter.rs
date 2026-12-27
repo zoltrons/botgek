@@ -65,6 +65,11 @@ static FX_REPLIES: LazyLock<moka::sync::Cache<String, tokio::sync::watch::Receiv
     });
 /// Longest wait for the stored verified marks; a busy database must not hold up the card.
 const BADGE_WAIT: Duration = Duration::from_millis(100);
+/// Longest wait for a replied-to parent post before the card is sent. X's own endpoint responds in
+/// ~240 ms (measured live, 2026-12), so waiting up to this budget avoids an "(edited)" mark on
+/// almost every reply card while staying near the 1 s target. Past this budget `enrich` fills the
+/// parent in the background.
+const PARENT_INLINE_WAIT: Duration = Duration::from_millis(500);
 /// The external link card is fetched in `enrich` and never delays the card.
 const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// Requests after the card is sent (thread, parent post, late translation) are not on the critical
@@ -188,8 +193,18 @@ pub async fn fetch(
     };
     fetched.post.thread_lookup = looks_like_thread(&fetched.post);
     // Fx data (the fallback of the alternative source) and Vx data completed by X have the marks.
-    if from_fallback != engine.x_alternative_source && has_gaps(&fetched.post) {
-        apply_known_badges(&mut fetched.post).await;
+    let need_badges = from_fallback != engine.x_alternative_source && has_gaps(&fetched.post);
+    let parent_id = missing_parent_id(&fetched.post);
+    let (parent, ()) = tokio::join!(
+        async { inline_parent_post(client, parent_id.as_deref()?).await },
+        async {
+            if need_badges {
+                apply_known_badges(&mut fetched.post).await;
+            }
+        }
+    );
+    if let Some(parent) = parent {
+        fetched.post.reply_to = Some(Box::new(parent));
     }
     Ok(fetched)
 }
@@ -368,11 +383,7 @@ pub async fn enrich(
         return None;
     }
     let id = extract_tweet_id(&post.url)?;
-    let parent_id = post
-        .reply_to
-        .as_deref()
-        .filter(|parent| parent_missing(parent))
-        .and_then(|parent| extract_tweet_id(&parent.url));
+    let parent_id = missing_parent_id(post);
     let preview_url = needs_link_preview(post)
         .then(|| external_link(&post.text))
         .flatten();
@@ -384,7 +395,8 @@ pub async fn enrich(
         x_auth_token: None,
     };
     let (parent, position, preview, full) = tokio::join!(
-        async { parent_post(client, parent_id.as_deref()?, engine).await },
+        // `fetch` already tried X inline for a known `parent_id`; go straight to Fx here.
+        async { parent_post(client, parent_id.as_deref()?, engine, false).await },
         async {
             if !post.thread_lookup {
                 return None;
@@ -412,13 +424,8 @@ pub async fn enrich(
     let parent = match parent {
         Some(parent) => Some(parent),
         // Only fetch here when `full` just discovered a parent that was not tried above.
-        None if parent_id.is_none() => match enriched
-            .reply_to
-            .as_deref()
-            .filter(|parent| parent_missing(parent))
-            .and_then(|parent| extract_tweet_id(&parent.url))
-        {
-            Some(id) => parent_post(client, &id, engine).await,
+        None if parent_id.is_none() => match missing_parent_id(&enriched) {
+            Some(id) => parent_post(client, &id, engine, true).await,
             None => None,
         },
         None => None,
@@ -544,10 +551,31 @@ fn parent_missing(parent: &BuiltinPost) -> bool {
     parent.text.trim().is_empty() && parent.media.is_empty()
 }
 
+fn missing_parent_id(post: &BuiltinPost) -> Option<String> {
+    post.reply_to
+        .as_deref()
+        .filter(|parent| parent_missing(parent))
+        .and_then(|parent| extract_tweet_id(&parent.url))
+}
+
+async fn inline_parent_post(client: &reqwest::Client, id: &str) -> Option<BuiltinPost> {
+    let mut parent = official::fetch_plain(client, id, PARENT_INLINE_WAIT).await?;
+    finish_parent(&mut parent);
+    Some(parent)
+}
+
+fn finish_parent(parent: &mut BuiltinPost) {
+    hide_reply_mentions(parent);
+    // Only one level of context.
+    parent.reply_to = None;
+    parent.quote = None;
+}
+
 async fn parent_post(
     client: &reqwest::Client,
     id: &str,
     engine: &EngineSettings,
+    try_x: bool,
 ) -> Option<BuiltinPost> {
     let url = format!("https://x.com/i/status/{id}");
     let req = Request {
@@ -558,7 +586,7 @@ async fn parent_post(
         x_auth_token: None,
     };
     let mut parent = tokio::time::timeout(ENRICH_TIMEOUT, async {
-        if let Some(post) = official::fetch_plain(client, id).await {
+        if try_x && let Some(post) = official::fetch_plain(client, id, official::POST_WAIT).await {
             return Some(post);
         }
         Source::Fx
@@ -569,10 +597,7 @@ async fn parent_post(
     })
     .await
     .ok()??;
-    hide_reply_mentions(&mut parent);
-    // Only one level of context.
-    parent.reply_to = None;
-    parent.quote = None;
+    finish_parent(&mut parent);
     Some(parent)
 }
 
