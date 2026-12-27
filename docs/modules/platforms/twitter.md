@@ -46,11 +46,12 @@ Flow (`fetch`, `first_data`, `fx_once`):
    stays.
 6. If the post has no media but an external link, `enrich` adds a link preview (`LINK_PREVIEW_TIMEOUT` 2 s;
    title 180, description 400 characters) through `safe_http` ([preview.md](../preview.md)).
-7. For a reply `reply_to` gets the username and link of the parent. The leading `@user` list of the main
-   post's text is dropped as on X (`hide_reply_mentions`, also for a late translation), but kept in quotes, in
-   texts made only of mentions and in uses like `@name's`. Only a reply to the author's own tweet is marked
-   `thread_lookup`. `enrich` fetches the replied-to tweet and the thread position (`/2/thread`) in parallel
-   (`ENRICH_TIMEOUT` 4 s); if a request fails the mark stays on and the next share tries again.
+7. For a reply `reply_to` gets the username and link of the parent (from Fx, Vx, or X's own data). The
+   leading `@user` list of the main post's text is dropped as on X (`hide_reply_mentions`, also for a late
+   translation), but kept in quotes, in texts made only of mentions and in uses like `@name's`. Only a reply
+   to the author's own tweet is marked `thread_lookup`. `enrich` fetches the replied-to tweet (directly from
+   X via `official::fetch_plain` first, falling back to FxTwitter) and the thread position (`/2/thread`) in
+   parallel (`ENRICH_TIMEOUT` 4 s); if a request fails the mark stays on and the next share tries again.
 
 Only the first quote level is fetched. `strip_trailing_media_links` removes trailing `t.co` / `pic.x.com`
 media links.
@@ -62,8 +63,9 @@ Undetermined languages (`und`, `zxx`, `mul`, ...) count as unknown. The card get
 
 ### X's own data (`official.rs`)
 
-Requested next to Vx, at most 800 ms: links of long posts, verified mark, views, community note and the same
-fields of the quote (`complete_from_x`).
+Requested next to Vx, at most 800 ms: links of long posts, verified mark, views, community note, reply target
+and the same fields of the quote (`complete_from_x`). Also used directly (without translation) to fetch the
+replied-to parent post during `enrich` before falling back to FxTwitter.
 
 With `X_AUTH_TOKEN` a post or quote that needs a translation is read once more with the login, at most 700 ms:
 only then does X add the Grok translation it has ready (~300 ms; limit 500 per window). In tests it was ready

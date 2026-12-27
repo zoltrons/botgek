@@ -74,6 +74,44 @@ fn retweet_is_the_original_and_a_hidden_post_is_nothing() {
 }
 
 #[test]
+fn reply_target_author_name_and_media_are_parsed_from_x() {
+    let tweet = json!({
+        "rest_id": "42",
+        "core": { "user_results": { "result": {
+            "core": { "name": "Parent Display", "screen_name": "parent_user" },
+            "is_blue_verified": false,
+            "verification": { "verified": false }
+        } } },
+        "legacy": {
+            "full_text": "@other reply text https://t.co/pic",
+            "lang": "en",
+            "possibly_sensitive": true,
+            "in_reply_to_screen_name": "other",
+            "in_reply_to_status_id_str": "10",
+            "extended_entities": { "media": [
+                { "media_url_https": "https://pbs.twimg.com/media/a.jpg", "type": "photo" },
+                { "media_url_https": "https://pbs.twimg.com/amplify_video_thumb/v.jpg", "type": "video" }
+            ] }
+        }
+    });
+    let post = parse(&tweet).unwrap();
+    assert_eq!(post.author.name, "Parent Display");
+    assert_eq!(post.author.handle, "parent_user");
+    assert!(post.sensitive);
+    let reply = post.reply_to.expect("reply target");
+    assert_eq!(reply.author.handle, "other");
+    assert_eq!(reply.url, "https://x.com/other/status/10");
+    assert_eq!(post.media.len(), 2);
+    assert_eq!(post.media[0].kind, MediaKind::Image);
+    assert_eq!(post.media[0].poster, None);
+    assert_eq!(post.media[1].kind, MediaKind::Video);
+    assert_eq!(
+        post.media[1].poster.as_deref(),
+        Some("https://pbs.twimg.com/amplify_video_thumb/v.jpg")
+    );
+}
+
+#[test]
 fn ready_translation_is_read_and_a_missing_one_is_not_an_error() {
     let body = |grok: serde_json::Value| {
         json!({ "data": { "tweetResult": { "result": {

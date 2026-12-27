@@ -15,8 +15,8 @@ use serde::Deserialize;
 use tracing::{debug, warn};
 
 use super::{
-    Author, BuiltinPost, Platform, Request, apply_translation, non_empty, status_url,
-    strip_trailing_media_links, translation_missing,
+    BuiltinPost, Media, MediaKind, Platform, Request, apply_translation, non_empty, reply_parent,
+    status_url, strip_trailing_media_links, translation_missing, x_author,
 };
 use crate::converters::builtin::{get_text_with_timeout, read_limited_text, unescape_html};
 
@@ -40,20 +40,22 @@ static LOGIN_REFUSED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(
 static CSRF: LazyLock<Option<String>> = LazyLock::new(|| crate::utils::random_hex(16).ok());
 static GUEST: tokio::sync::Mutex<Option<(String, Instant)>> = tokio::sync::Mutex::const_new(None);
 
-/// The post and its quote with the fields Vx lacks; media, date and other counts are left empty.
+/// The post and its quote with the fields Vx lacks; date and other counts are left empty.
 pub(super) async fn fetch(req: &Request<'_>) -> Option<BuiltinPost> {
-    let Request {
-        client, id, engine, ..
-    } = *req;
-    let mut post = tokio::time::timeout(POST_WAIT, fetch_post(client, id))
-        .await
-        .unwrap_or_else(|_| Err("no response in time".into()))
-        .inspect_err(|err| debug!("X did not return the post ({id}): {err}"))
-        .ok()?;
-    if translation_missing(&post, engine) {
+    let mut post = fetch_plain(req.client, req.id).await?;
+    if translation_missing(&post, req.engine) {
         post = translate(req, &post).await;
     }
     Some(post)
+}
+
+/// Fetches a single post from X without translation (also used for the replied-to parent post).
+pub(super) async fn fetch_plain(client: &reqwest::Client, id: &str) -> Option<BuiltinPost> {
+    tokio::time::timeout(POST_WAIT, fetch_post(client, id))
+        .await
+        .unwrap_or_else(|_| Err("no response in time".into()))
+        .inspect_err(|err| debug!("X did not return the post ({id}): {err}"))
+        .ok()
 }
 
 async fn fetch_post(client: &reqwest::Client, id: &str) -> Result<BuiltinPost, String> {
@@ -257,8 +259,12 @@ fn to_post(tweet: Tweet) -> Option<BuiltinPost> {
     }
     let user = core.user_results.result;
     let url = status_url(Some(&user.core.screen_name), &rest_id)?;
-    let mut author = Author::new("", &user.core.screen_name);
-    author.verified = user.is_blue_verified || user.verification.verified;
+    let author = x_author(
+        non_empty(Some(user.core.name.as_str())).as_deref(),
+        &user.core.screen_name,
+        None,
+        user.is_blue_verified || user.verification.verified,
+    );
     let mut post = BuiltinPost::new(Platform::Twitter, url, author);
     // The links of a long post are listed next to its full text, not in `legacy`.
     let (text, entities) = match long_text.note_tweet_results.result {
@@ -268,9 +274,20 @@ fn to_post(tweet: Tweet) -> Option<BuiltinPost> {
     let quote_link = legacy.quoted_status_permalink.url;
     post.text = expand_links(&text, &entities.urls, &quote_link);
     post.language = non_empty(legacy.lang.as_deref());
+    post.sensitive = legacy.possibly_sensitive;
     post.stats.views = views.count.and_then(|count| count.parse().ok());
     post.community_note =
         birdwatch_pivot.and_then(|note| non_empty(Some(note.subtitle.text.as_str())));
+    post.media = legacy
+        .extended_entities
+        .media
+        .iter()
+        .filter_map(official_media)
+        .collect();
+    post.reply_to = reply_parent(
+        legacy.in_reply_to_screen_name.as_deref(),
+        legacy.in_reply_to_status_id_str.as_deref(),
+    );
     post.quote = quoted_status_result
         .result
         .and_then(|quote| to_post(quote.unwrap()))
@@ -279,6 +296,25 @@ fn to_post(tweet: Tweet) -> Option<BuiltinPost> {
             Box::new(quote)
         });
     Some(post)
+}
+
+fn official_media(item: &MediaItem) -> Option<Media> {
+    let url = non_empty(item.media_url_https.as_deref())?;
+    let kind = match item.kind.as_str() {
+        "video" => MediaKind::Video,
+        "animated_gif" => MediaKind::Gif,
+        _ => MediaKind::Image,
+    };
+    let poster = (kind != MediaKind::Image).then(|| url.clone());
+    Some(Media {
+        kind,
+        url,
+        poster,
+        width: None,
+        height: None,
+        duration: None,
+        alt: None,
+    })
 }
 
 /// Replaces the `t.co` links with their targets and drops the quoted post's link and the trailing
@@ -387,6 +423,7 @@ struct User {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct UserCore {
+    name: String,
     screen_name: String,
 }
 
@@ -401,9 +438,27 @@ struct Verification {
 struct Legacy {
     full_text: String,
     lang: Option<String>,
+    possibly_sensitive: bool,
     entities: Entities,
+    extended_entities: MediaEntities,
+    in_reply_to_screen_name: Option<String>,
+    in_reply_to_status_id_str: Option<String>,
     quoted_status_permalink: Permalink,
     retweeted_status_result: Box<Results<Visible>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MediaEntities {
+    media: Vec<MediaItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MediaItem {
+    media_url_https: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -148,6 +148,7 @@ impl Source {
                 if let Some(official) = official {
                     complete_from_x(&mut post, &official, engine);
                 }
+                hide_reply_mentions(&mut post);
                 Ok(post)
             }
         }
@@ -408,6 +409,20 @@ pub async fn enrich(
     if let Some(full) = full {
         complete_from_fx(&mut enriched, &full, engine);
     }
+    let parent = match parent {
+        Some(parent) => Some(parent),
+        // Only fetch here when `full` just discovered a parent that was not tried above.
+        None if parent_id.is_none() => match enriched
+            .reply_to
+            .as_deref()
+            .filter(|parent| parent_missing(parent))
+            .and_then(|parent| extract_tweet_id(&parent.url))
+        {
+            Some(id) => parent_post(client, &id, engine).await,
+            None => None,
+        },
+        None => None,
+    };
     if let Some(parent) = parent {
         enriched.reply_to = Some(Box::new(parent));
     }
@@ -449,8 +464,25 @@ fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     if post.community_note.is_none() {
         post.community_note.clone_from(&full.community_note);
     }
+    if post.reply_to.is_none() {
+        post.reply_to.clone_from(&full.reply_to);
+    }
     let cut = post.text.trim_end().trim_end_matches(['…', '.']).trim_end();
-    if full.text.chars().count() > post.text.chars().count() && full.text.starts_with(cut) {
+    // Fx already stripped leading `@user` reply mentions while a plain Vx post without `reply_to`
+    // kept them; compare against the mention-stripped prefix too so cut-off long replies recover.
+    let stripped = post.reply_to.is_some().then(|| strip_reply_mentions(cut));
+    let exact = full.text.starts_with(cut);
+    let (continues, base_len) = if exact {
+        (true, post.text.chars().count())
+    } else if let Some(clean) = stripped.as_deref()
+        && !clean.is_empty()
+        && full.text.starts_with(clean)
+    {
+        (true, clean.chars().count())
+    } else {
+        (false, 0)
+    };
+    if continues && full.text.chars().count() > base_len {
         post.text.clone_from(&full.text);
     }
 }
@@ -525,11 +557,19 @@ async fn parent_post(
         engine,
         x_auth_token: None,
     };
-    let mut parent = tokio::time::timeout(ENRICH_TIMEOUT, Source::Fx.get(&req, None))
-        .await
-        .ok()?
-        .inspect_err(|err| debug!("Replied-to X post could not be fetched ({id}): {err}"))
-        .ok()?;
+    let mut parent = tokio::time::timeout(ENRICH_TIMEOUT, async {
+        if let Some(post) = official::fetch_plain(client, id).await {
+            return Some(post);
+        }
+        Source::Fx
+            .get(&req, None)
+            .await
+            .inspect_err(|err| debug!("Replied-to X post could not be fetched ({id}): {err}"))
+            .ok()
+    })
+    .await
+    .ok()??;
+    hide_reply_mentions(&mut parent);
     // Only one level of context.
     parent.reply_to = None;
     parent.quote = None;
@@ -1136,6 +1176,10 @@ struct VxTweet {
     qrt: Option<Box<VxTweet>>,
     #[serde(rename = "communityNote")]
     community_note: Option<String>,
+    #[serde(rename = "replyingTo")]
+    replying_to: Option<String>,
+    #[serde(rename = "replyingToID")]
+    replying_to_id: Option<String>,
     /// Filled only with X's Grok translation; no provider check needed. Pure retweet: vx puts the
     /// real content here and leaves the outer text empty.
     retweet: Option<Box<VxTweet>>,
@@ -1196,6 +1240,10 @@ fn vx_to_post(tweet: &VxTweet, fallback_url: &str) -> BuiltinPost {
         .as_deref()
         .map(|quote| Box::new(vx_to_post(quote, "")));
     post.community_note = non_empty(tweet.community_note.as_deref());
+    post.reply_to = reply_parent(
+        tweet.replying_to.as_deref(),
+        tweet.replying_to_id.as_deref(),
+    );
     post
 }
 

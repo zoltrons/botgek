@@ -426,6 +426,52 @@ fn x_completes_the_vx_card_so_that_no_edit_follows() {
 }
 
 #[test]
+fn vx_and_x_preserve_reply_target_and_hide_leading_mentions() {
+    let vx: VxTweet = serde_json::from_value(json!({
+        "tweetID": "50",
+        "text": "@parent Hello",
+        "user_screen_name": "child",
+        "replyingTo": "parent",
+        "replyingToID": "10"
+    }))
+    .unwrap();
+    let mut from_vx = vx_to_post(&vx, "https://x.com/child/status/50");
+    hide_reply_mentions(&mut from_vx);
+    assert_eq!(from_vx.text, "Hello");
+    assert_eq!(
+        from_vx.reply_to.as_deref().map(|p| p.url.as_str()),
+        Some("https://x.com/parent/status/10")
+    );
+
+    // When Vx lacks reply fields, X's own data fills `reply_to` before sending, hides the leading
+    // mention and leaves parent text enrichment enabled.
+    let mut card = post("en", "@parent Hello");
+    card.stats.views = None;
+    let mut full = post("en", "@parent Hello");
+    full.reply_to = reply_parent(Some("parent"), Some("10"));
+    complete_from_x(&mut card, &full, &engine());
+    assert_eq!(card.text, "Hello");
+    assert_eq!(
+        card.reply_to.as_deref().map(|p| p.url.as_str()),
+        Some("https://x.com/parent/status/10")
+    );
+    assert!(needs_enrichment(&card, &engine()));
+
+    // Late Fx completion restores cut-off long reply text even when Fx already stripped the
+    // leading `@user` mention that plain Vx kept.
+    let mut cut_vx = post("en", "@parent The start of a long reply…");
+    cut_vx.stats.views = None;
+    let mut late_fx = post("en", "The start of a long reply and the rest of it");
+    late_fx.reply_to = reply_parent(Some("parent"), Some("10"));
+    complete_from_fx(&mut cut_vx, &late_fx, &engine());
+    assert_eq!(cut_vx.text, "The start of a long reply and the rest of it");
+    assert_eq!(
+        cut_vx.reply_to.as_deref().map(|p| p.url.as_str()),
+        Some("https://x.com/parent/status/10")
+    );
+}
+
+#[test]
 fn enrichment_and_thread_rules() {
     let mut post = post("en", "1/ demo");
     assert!(!looks_like_thread(&post));
