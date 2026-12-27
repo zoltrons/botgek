@@ -69,6 +69,10 @@ pub fn apply_visibility(
         .quote
         .as_deref()
         .map(|quote| Box::new(apply_visibility(quote, false, mode, channel_nsfw)));
+    visible.reply_to = post
+        .reply_to
+        .as_deref()
+        .map(|parent| Box::new(apply_visibility(parent, false, mode, channel_nsfw)));
     visible
 }
 
@@ -798,6 +802,26 @@ mod tests {
             Some(false),
         );
         assert!(plan_is_empty(&plan_media(&filtered, &options())));
+
+        // Replied-to parents follow the same sensitive visibility rule as quotes.
+        let mut reply = sample_post();
+        let mut parent = sample_post();
+        parent.sensitive = true;
+        reply.reply_to = Some(Box::new(parent));
+        assert!(
+            apply_visibility(&reply, false, SensitiveMode::AllowInNsfw, Some(false))
+                .reply_to
+                .as_deref()
+                .unwrap()
+                .sensitive
+        );
+        assert!(
+            !apply_visibility(&reply, false, SensitiveMode::AllowInNsfw, Some(true))
+                .reply_to
+                .as_deref()
+                .unwrap()
+                .sensitive
+        );
     }
 
     #[test]

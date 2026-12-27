@@ -33,7 +33,7 @@ use serenity::all::UserId;
 use super::components::{self, MEDIA_GALLERY, SECTION, TEXT_DISPLAY, THUMBNAIL, section};
 use super::pager;
 use super::render::{RenderOptions, ResolvedMedia, escape_markdown, format_count};
-use super::{BuiltinPost, Impersonation};
+use super::{BuiltinPost, Impersonation, MediaKind};
 use crate::converters::parser::Platform;
 use crate::locale::Lang;
 use crate::settings::EmojiSettings;
@@ -93,7 +93,9 @@ fn sum_text_displays(top: &[Value], children: &[Value], measure: fn(&str) -> usi
     fn sum(comp: &Value, measure: fn(&str) -> usize) -> usize {
         match comp["type"].as_u64() {
             Some(TEXT_DISPLAY) => comp["content"].as_str().map_or(0, measure),
-            Some(SECTION) => nested(comp, "components", |c| sum(c, measure)),
+            Some(SECTION | components::CONTAINER) => {
+                nested(comp, "components", |c| sum(c, measure))
+            }
             Some(components::COLLAPSIBLE) => nested(comp, "items", |item| {
                 nested(item, "components", |c| sum(c, measure))
             }),
@@ -117,7 +119,7 @@ fn text_displays_mut<'a>(top: &'a mut [Value], children: &'a mut [Value]) -> Vec
     fn collect<'a>(comp: &'a mut Value, out: &mut Vec<&'a mut Value>) {
         match comp["type"].as_u64() {
             Some(TEXT_DISPLAY) => out.push(comp),
-            Some(SECTION) => {
+            Some(SECTION | components::CONTAINER) => {
                 for child in comp["components"].as_array_mut().into_iter().flatten() {
                     collect(child, out);
                 }
@@ -315,6 +317,13 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         .as_ref()
         .and_then(|custom| custom.accent_color);
 
+    let parent_card = card
+        .post
+        .custom_card
+        .is_none()
+        .then(|| reply_parent_card(card.post, hidden(card), card.options.lang))
+        .flatten();
+
     let mut children: Vec<Value> = match &card.post.custom_card {
         // Platform-specific card (e.g. Spotify): the platform module supplies ready-made child
         // components.
@@ -327,10 +336,22 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         apply_spoiler_to_components(&mut children);
     }
 
-    enforce_cumulative_text_limit(&mut top, &mut children);
+    // Both containers belong to the card, so both shrink before the user's note.
+    let mut card_parts = Vec::with_capacity(children.len() + usize::from(parent_card.is_some()));
+    if let Some(parent) = parent_card {
+        card_parts.push(parent);
+    }
+    card_parts.append(&mut children);
+    enforce_cumulative_text_limit(&mut top, &mut card_parts);
 
-    // The card is always the last component; the user's text (if any) sits above it.
-    top.push(components::container(accent, children));
+    if card_parts
+        .first()
+        .is_some_and(|c| c["type"] == components::CONTAINER)
+    {
+        top.push(card_parts.remove(0));
+    }
+    // The main card is the last container; the user's text and any parent context sit above it.
+    top.push(components::container(accent, card_parts));
     // The platform's link buttons sit right below the card.
     if let Some(custom) = &card.post.custom_card {
         top.extend(custom.buttons.iter().cloned());
@@ -455,10 +476,15 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
 fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     let mut children: Vec<Value> = Vec::new();
     let hidden = hidden(card);
-    children.extend(reply_context(card.post, hidden, card.options.lang));
     let mut header = header_line(card.post, card.emojis);
     if let Some(created_at) = time_beside_author(card) {
         header.push_str(&format!(" · <t:{created_at}:R>"));
+    }
+    if let Some(sig) = reply_signature(card.post, card.options.lang) {
+        if !header.is_empty() {
+            header.push('\n');
+        }
+        header.push_str(&sig);
     }
     if !header.is_empty() {
         children.push(text(header));
@@ -745,25 +771,26 @@ const REPLY_CONTEXT_CHARS: usize = 220;
 /// Maximum non-empty lines shown in a quote block.
 const QUOTE_LINES: usize = 6;
 
-/// Context of the replied-to post: small gray (`-#`) lines and a thin divider at the top of the
-/// card.
+fn is_own_reply(post: &BuiltinPost, parent: &BuiltinPost) -> bool {
+    let handle = parent.author.handle.trim();
+    !handle.is_empty() && handle.eq_ignore_ascii_case(post.author.handle.trim())
+}
+
+/// Compact top `Container` showing the replied-to post above the main reply card.
 ///
-/// For a reply to someone else it reads `╭ Yanıtlanan: Name @user` (`╭` points at the reply below,
-/// like Discord's own reply line) and links to the parent post. If the platform supplied the
-/// parent's text (Bluesky), its first few lines follow in small print; a hidden card omits them.
-/// For the author's own thread it reads `╭ Thread'in devamı`; the position also appears in the
-/// footer as `🧵 2/4` (see [`meta_line`]).
-fn reply_context(post: &BuiltinPost, hidden: bool, lang: Lang) -> Vec<Value> {
-    let Some(parent) = post.reply_to.as_deref() else {
-        return Vec::new();
-    };
+/// Separating the parent into its own muted container keeps the reading order chronological
+/// (parent on top, reply below) without blurring which post was shared. If the platform supplied
+/// the parent's text/media (and the card is not hidden), up to 3 lines / 220 characters and a
+/// small thumbnail (`size: 4`) appear inside it.
+fn reply_parent_card(post: &BuiltinPost, hidden: bool, lang: Lang) -> Option<Value> {
+    let parent = post.reply_to.as_deref()?;
     let url = parent.url.trim();
     let handle = parent.author.handle.trim();
-    let same = !handle.is_empty() && handle.eq_ignore_ascii_case(post.author.handle.trim());
+    let same = is_own_reply(post, parent);
     let mut lines = vec![if same {
         lang.pick(
-            format!("-# ╭ Thread'in devamı · [önceki gönderi]({url})"),
-            format!("-# ╭ Continues a thread · [previous post]({url})"),
+            format!("-# Thread'in devamı · [önceki gönderi ↗]({url})"),
+            format!("-# Continues a thread · [previous post ↗]({url})"),
         )
     } else {
         let name = parent.author.name.trim();
@@ -775,13 +802,11 @@ fn reply_context(post: &BuiltinPost, hidden: bool, lang: Lang) -> Vec<Value> {
             (_, true) => format!("**{}**", escape_markdown(name)),
             (false, false) => format!("**{}** @{}", escape_markdown(name), escape_markdown(handle)),
         };
-        format!(
-            "-# ╭ [{}]({url}): {who}",
-            lang.pick("Yanıtlanan", "In reply to")
-        )
+        format!("-# {who} · [{} ↗]({url})", lang.pick("gönderi", "post"))
     }];
 
-    if !hidden {
+    let mut thumb: Option<&str> = None;
+    if !hidden && !parent.sensitive {
         let source: Vec<&str> = parent
             .text
             .lines()
@@ -806,7 +831,8 @@ fn reply_context(post: &BuiltinPost, hidden: bool, lang: Lang) -> Vec<Value> {
         {
             last.push_str(" …");
         }
-        if !parent.media.is_empty() {
+        thumb = reply_thumb_url(parent);
+        if thumb.is_none() && !parent.media.is_empty() {
             match shown.last_mut() {
                 Some(last) => last.push_str(" 🖼️"),
                 None => shown.push("🖼️".to_string()),
@@ -815,7 +841,54 @@ fn reply_context(post: &BuiltinPost, hidden: bool, lang: Lang) -> Vec<Value> {
         lines.extend(shown.into_iter().map(|line| format!("-# {line}")));
     }
 
-    vec![text(lines.join("\n")), components::separator(true, 1)]
+    let block = match thumb {
+        Some(url) => components::section(
+            vec![text(lines.join("\n"))],
+            components::small_thumbnail(
+                url,
+                lang.pick("Yanıtlanan gönderi görseli", "Replied-to post image"),
+            ),
+        ),
+        None => text(lines.join("\n")),
+    };
+    Some(components::container(None, vec![block]))
+}
+
+/// X-style `Replying to @user` subtext placed right below the reply author's line inside the main
+/// card. Omitted for a self-reply thread because the top container already labels it as a thread.
+fn reply_signature(post: &BuiltinPost, lang: Lang) -> Option<String> {
+    let parent = post.reply_to.as_deref()?;
+    if is_own_reply(post, parent) {
+        return None;
+    }
+    let url = parent.url.trim();
+    let handle = parent.author.handle.trim();
+    let name = parent.author.name.trim();
+    let target = if !handle.is_empty() {
+        format!("[@{}]({url})", escape_markdown(handle))
+    } else if !name.is_empty() {
+        format!("[{}]({url})", escape_markdown(name))
+    } else {
+        return None;
+    };
+    Some(lang.pick(
+        format!("-# {target} kullanıcısına yanıt olarak"),
+        format!("-# Replying to {target}"),
+    ))
+}
+
+/// Thumbnail URL for a replied-to post's first visual item: images use `url`, videos/GIFs use
+/// their `poster` image (Discord Thumbnails do not accept videos).
+fn reply_thumb_url(parent: &BuiltinPost) -> Option<&str> {
+    parent.media.iter().find_map(|item| {
+        let candidate = match item.kind {
+            MediaKind::Image => Some(item.url.as_str()),
+            MediaKind::Video | MediaKind::Gif => item.poster.as_deref(),
+        };
+        candidate
+            .map(str::trim)
+            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+    })
 }
 
 /// In plain-text sources (X, Bluesky, Instagram, TikTok) a line-start `>`, `#` or `-#` would become
@@ -1710,15 +1783,24 @@ mod tests {
         }
     }
 
-    /// The card is the `Container` in the component list. No fixed index: the user note, if any,
-    /// comes first.
+    /// The main card is the last `Container` in the component list (a reply card places its
+    /// parent context in a compact `Container` right above it).
     fn container(payload: &Value) -> &Value {
         payload["components"]
             .as_array()
             .expect("component list")
             .iter()
-            .find(|component| component["type"] == CONTAINER)
+            .rfind(|component| component["type"] == CONTAINER)
             .expect("card (container) component")
+    }
+
+    fn containers(payload: &Value) -> Vec<&Value> {
+        payload["components"]
+            .as_array()
+            .expect("component list")
+            .iter()
+            .filter(|component| component["type"] == CONTAINER)
+            .collect()
     }
 
     /// Top-level components **outside** the card (container).
@@ -2730,7 +2812,8 @@ mod tests {
         let emojis = emojis();
         let resolved = ResolvedMedia::default();
 
-        // Continuation of the author's own thread: context line on top, `🧵 2/4` in the footer.
+        // Continuation of the author's own thread: compact parent container on top, main card
+        // below, `🧵 2/4` in the footer.
         let mut post = sample_post();
         post.reply_to = Some(Box::new(BuiltinPost::new(
             Platform::Twitter,
@@ -2739,13 +2822,16 @@ mod tests {
         )));
         post.thread_position = Some((2, 4));
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
-        let all = texts(&payload);
+        let cards = containers(&payload);
+        assert_eq!(cards.len(), 2, "parent container + main reply container");
         assert_eq!(
-            all[0],
-            "-# ╭ Thread'in devamı · [önceki gönderi](https://x.com/Culture3ase/status/0)"
+            cards[0]["components"][0]["content"],
+            "-# Thread'in devamı · [önceki gönderi ↗](https://x.com/Culture3ase/status/0)"
         );
-        assert!(all[1].starts_with("**Culture Base**"), "{all:?}");
-        let meta = all.last().unwrap();
+        let main = texts(&payload);
+        assert!(main[0].starts_with("**Culture Base**"), "{main:?}");
+        assert!(!main[0].contains("yanıt olarak"), "{main:?}");
+        let meta = main.last().unwrap();
         assert!(
             meta.starts_with("-# <:twitterx:1476614201207292035> • 🧵 2/4 • "),
             "{meta}"
@@ -2754,7 +2840,9 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         assert!(!texts(&payload).last().unwrap().contains('🧵'));
 
-        // Reply to someone else: the parent's text in small print, shortened.
+        // Reply to someone else: compact parent container on top with small thumbnail (`size: 4`),
+        // and the main card's header carries the X-style "Replying to @user" signature right below
+        // the author line.
         let mut parent = BuiltinPost::new(
             Platform::Bluesky,
             "https://bsky.app/profile/parent.bsky.social/post/1",
@@ -2764,18 +2852,46 @@ mod tests {
         parent.media = vec![image("https://cdn/p.jpg")];
         post.reply_to = Some(Box::new(parent));
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
+        let cards = containers(&payload);
+        assert_eq!(cards.len(), 2);
+        let top_block = &cards[0]["components"][0];
+        assert_eq!(top_block["type"], components::SECTION);
         assert_eq!(
-            components(&payload)[0]["content"],
-            "-# ╭ [Yanıtlanan](https://bsky.app/profile/parent.bsky.social/post/1): **Parent** @parent.bsky.social\n\
+            top_block["components"][0]["content"],
+            "-# **Parent** @parent.bsky.social · [gönderi ↗](https://bsky.app/profile/parent.bsky.social/post/1)\n\
              -# one\n\
              -# \\> two\n\
-             -# three … 🖼️"
+             -# three …"
+        );
+        assert_eq!(top_block["accessory"]["type"], components::THUMBNAIL);
+        assert_eq!(top_block["accessory"]["size"], 4);
+        assert_eq!(top_block["accessory"]["media"]["url"], "https://cdn/p.jpg");
+        let main_header = cards[1]["components"][0]["content"].as_str().unwrap();
+        assert!(
+            main_header.ends_with(
+                "\n-# [@parent.bsky.social](https://bsky.app/profile/parent.bsky.social/post/1) kullanıcısına yanıt olarak"
+            ),
+            "{main_header}"
         );
 
-        // On a hidden card the parent's text is not shown.
+        // A sensitive parent omits its text and thumbnail even when the main reply is safe.
+        post.reply_to.as_mut().unwrap().sensitive = true;
+        let payload = build_payload(&card(&post, &options, &resolved, &emojis));
+        let cards = containers(&payload);
+        assert_eq!(cards[0]["components"][0]["type"], components::TEXT_DISPLAY);
+        let context = cards[0]["components"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(context.lines().count(), 1, "{context}");
+
+        // On a hidden card neither the parent's text nor its thumbnail is shown.
+        post.reply_to.as_mut().unwrap().sensitive = false;
         post.sensitive = true;
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
-        let context = components(&payload)[0]["content"]
+        let cards = containers(&payload);
+        assert_eq!(cards[0]["components"][0]["type"], components::TEXT_DISPLAY);
+        let context = cards[0]["components"][0]["content"]
             .as_str()
             .unwrap()
             .to_string();
@@ -3805,14 +3921,24 @@ mod tests {
             c.user_comment = Some(&note);
             let payload = build_payload(&c);
             assert_eq!(top_level(&payload), vec![note], "the note must not be cut");
-            let total = sum_text_displays(payload["components"].as_array().unwrap(), &[], |s| {
-                s.chars().count()
-            }) + texts(&payload)
-                .iter()
-                .map(|s| s.chars().count())
-                .sum::<usize>();
+            let total = total_text_chars(payload["components"].as_array().unwrap(), &[]);
             assert!(total <= CUMULATIVE_TEXT_LIMIT, "{total}");
         }
+
+        // Two-container reply cards count both containers toward the 4000-char limit too.
+        let mut parent = sample_post();
+        parent.author = Author::new("Parent", "parent");
+        parent.url = "https://x.com/parent/status/1".into();
+        parent.text = "r".repeat(220);
+        post.reply_to = Some(Box::new(parent));
+        let note = "n".repeat(NOTE_SAFE_LIMIT);
+        let mut c = card(&post, &options, &resolved, &emojis);
+        c.user_comment = Some(&note);
+        let payload = build_payload(&c);
+        assert_eq!(containers(&payload).len(), 2);
+        assert_eq!(top_level(&payload), vec![note], "the note must not be cut");
+        let total = total_text_chars(payload["components"].as_array().unwrap(), &[]);
+        assert!(total <= CUMULATIVE_TEXT_LIMIT, "{total}");
     }
 
     #[test]
@@ -3837,8 +3963,7 @@ mod tests {
         let top = payload["components"].as_array().unwrap();
         let children = top.last().unwrap()["components"].as_array().unwrap();
         assert_eq!(children[1]["type"], components::COLLAPSIBLE);
-        let total = sum_text_displays(top, &[], |s| s.chars().count())
-            + sum_text_displays(children, &[], |s| s.chars().count());
+        let total = total_text_chars(top, &[]);
         assert!(total <= CUMULATIVE_TEXT_LIMIT, "{total}");
     }
 

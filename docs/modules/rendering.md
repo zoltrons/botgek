@@ -53,29 +53,29 @@ at level 3 (`guild_file_limit`). For an interaction response Discord's `attachme
 
 ### Card layout (`v2.rs`)
 
-The user's note goes **outside** the card, on top, as a `Text Display` (the V2 flag forbids `content`). Inside
-the card, in order:
+The user's note goes **outside** the card, on top, as a `Text Display` (the V2 flag forbids `content`). For a
+reply, a compact top `Container` (`reply_parent_card`) sits right above the main card: small gray `-#` lines
+(`Continues a thread · [previous post ↗]` for the author's own thread, otherwise `**Name** @user · [post ↗]`),
+followed by at most 3 lines / 220 characters of the parent's text and a `size: 4` thumbnail if the parent has
+media (omitted on a hidden card). Inside the main card, in order:
 
-1. For a reply, the context (`reply_context`): small gray `-#` lines and a thin divider. `╭ Continues a thread ·
-   [previous post]` for the author's own thread, otherwise `╭ [In reply to]: **Name** @user`, followed by at
-   most 3 lines / 220 characters of the parent's text if the platform supplied it. A hidden card omits the
-   text.
-2. Author line: bold name, regular username (`**Name** ✓ [@user](profile)`). A name equal to the username is
-   written once. An OG-only post has no author line. Reddit's top line is small and gray: `-#
+1. Author line: bold name, regular username (`**Name** ✓ [@user](profile)`). For a reply to someone else,
+   `-# Replying to [@user](parent)` (`reply_signature`) sits right below the author line. A name equal to the
+   username is written once. An OG-only post has no author line. Reddit's top line is small and gray: `-#
    **[r/sub](subreddit)** • flair • Posted by u/user`.
-3. Post text. A Reddit title is `### Title` (bold when hidden). The first `REDDIT_PREVIEW_CHARS` (600)
+2. Post text. A Reddit title is `### Title` (bold when hidden). The first `REDDIT_PREVIEW_CHARS` (600)
    characters of a Reddit body are visible and the rest sits in the collapsible "Show more"; beyond
    `REDDIT_BODY_LIMIT` (2500), or the remaining text budget, a "Read more" button opens the pages. In
    plain-text sources a line-start `>`, `#`, `-#` is escaped (`escape_block_markers`).
-4. The post's own media gallery, **above** the quote.
-5. Divider and quote block: `> **Name** ✓ [@user](quote link) · <t:…:R>` and at most `QUOTE_LINES` (6) lines
+3. The post's own media gallery, **above** the quote.
+4. Divider and quote block: `> **Name** ✓ [@user](quote link) · <t:…:R>` and at most `QUOTE_LINES` (6) lines
    without blanks. A shortened quoted tweet is followed by a small line with a "See full post" button on the
    right (`quote_more`), which opens the whole text and all media privately (`rtext:`). If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
    and several images go into the gallery below. If the post has media, the quote's first media is a thumbnail
    (cover for a video) with a dimmed label (`Video · 1:34`, `GIF`, `4 medya`). The quote's community note
    comes after it, then a small gap without a line.
-6. Metrics line (`-#`): replies, reposts, likes, views. On Reddit `N upvotes`.
-7. Footer: platform emoji, label, relative time, `[Link]`. On a card with a quote the post's time moves to the
+5. Metrics line (`-#`): replies, reposts, likes, views. On Reddit `N upvotes`.
+6. Footer: platform emoji, label, relative time, `[Link]`. On a card with a quote the post's time moves to the
    author line (`time_beside_author`).
 
 The platform's alt text (`Media::alt`) becomes the gallery item's `description` (at most 1024 characters),
