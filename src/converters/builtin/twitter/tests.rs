@@ -219,6 +219,32 @@ fn vx_payload_maps_every_field() {
     );
 }
 
+#[test]
+fn vx_payload_rewrites_twitter_com_urls_to_x_com() {
+    let post = vx(&json!({
+        "tweetID": "1",
+        "tweetURL": "https://twitter.com/ad/status/1",
+        "text": "hello",
+        "user_screen_name": "ad",
+        "qrt": {
+            "tweetID": "2",
+            "tweetURL": "https://mobile.twitter.com/q/status/2",
+            "text": "quote",
+            "user_screen_name": "q"
+        }
+    }));
+    assert_eq!(post.url, "https://x.com/ad/status/1");
+    assert_eq!(post.quote.unwrap().url, "https://x.com/q/status/2");
+    assert_eq!(
+        canonical_x_url("https://www.twitter.com/u/status/3"),
+        "https://x.com/u/status/3"
+    );
+    assert_eq!(
+        canonical_x_url("https://x.com/u/status/4"),
+        "https://x.com/u/status/4"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn first_data_prefers_fx_briefly_then_takes_the_fastest() {
     let ok = |text: &str| Ok(post("en", text));

@@ -751,7 +751,14 @@ fn status_url(handle: Option<&str>, id: &str) -> Option<String> {
 }
 
 fn canonical_x_url(url: &str) -> String {
-    url.replace("://twitter.com/", "://x.com/")
+    if let Ok(mut parsed) = url::Url::parse(url)
+        && let Some(host) = parsed.host_str()
+        && (host == "twitter.com" || host.ends_with(".twitter.com"))
+    {
+        let _ = parsed.set_host(Some("x.com"));
+        return parsed.into();
+    }
+    url.to_string()
 }
 
 /// Same rounding for every source: a 13.65 s video is "0:14" everywhere.
@@ -1240,7 +1247,7 @@ fn vx_to_post(tweet: &VxTweet, fallback_url: &str) -> BuiltinPost {
         .unwrap_or_else(|| fallback_url.to_string());
     let mut post = BuiltinPost::new(
         Platform::Twitter,
-        url,
+        canonical_x_url(&url),
         x_author(
             tweet.user_name.as_deref(),
             handle,
