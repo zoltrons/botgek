@@ -67,16 +67,20 @@ media (omitted on a hidden card). Inside the main card, in order:
    characters of a Reddit body are visible and the rest sits in the collapsible "Show more"; beyond
    `REDDIT_BODY_LIMIT` (2500), or the remaining text budget, a "Read more" button opens the pages. In
    plain-text sources a line-start `>`, `#`, `-#` is escaped (`escape_block_markers`).
-3. The post's own media gallery, **above** the quote.
+   X reserves space for the user's note and other components before shortening the body. Shortened
+   posts and reply context open privately via `rtext:`. Polls display the source's results.
+3. The post's own media gallery, **above** the quote. Mixed X galleries preserve the source order.
 4. Divider and quote block: `> **Name** ✓ [@user](quote link) · <t:…:R>` and at most `QUOTE_LINES` (6) lines
    without blanks. A shortened quoted tweet is followed by a small line with a "See full post" button on the
    right (`quote_more`), which opens the whole text and all media privately (`rtext:`). If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
    and several images go into the gallery below. If the post has media, the quote's first media is a thumbnail
    (cover for a video) with a dimmed label (`Video · 1:34`, `GIF`, `4 medya`). The quote's community note
    comes after it, then a small gap without a line. X community notes start collapsed. Quotes stay visible.
-5. Metrics line (`-#`): replies, reposts, likes, views. On Reddit `N upvotes`.
+   A short quote with media relegated to a thumbnail also gets a private media button.
+5. Metrics line (`-#`): replies, reposts, likes, views and available X bookmarks. On Reddit `N upvotes`.
 6. Footer: platform emoji, label, relative time, `[Link]`. On a card with a quote the post's time moves to the
    author line (`time_beside_author`).
+   A visible X card can include a contextual link menu below the container when the message has room.
 
 The platform's alt text (`Media::alt`) becomes the gallery item's `description` (at most 1024 characters),
 except on hidden cards.

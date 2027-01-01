@@ -37,7 +37,7 @@ Flow (`fetch`, `first_data`, `fx_once`):
    response.
 2. If Fx does not answer within `PRIMARY_PATIENCE` (150 ms) or fails, the Vx data carry the card and the
    result is not cached.
-3. After the card is sent `enrich` fills in the missing translation and the gaps of Vx (views, community note,
+3. After the card is sent `enrich` fills in the missing translation and the gaps of Vx (views, bookmarks, poll, community note,
    cut-off text; `complete_from_fx`) from the same Fx response (`FX_TIMEOUT` 8 s). The card is edited only if
    something visible changes.
 4. The translation is only X's own (Grok). Posts in the target language or
@@ -55,6 +55,11 @@ Flow (`fetch`, `first_data`, `fx_once`):
    back to FxTwitter (or tries X first only when `reply_to` was just discovered from Fx) alongside the
    thread position (`/2/thread`, `ENRICH_TIMEOUT` 4 s); if a request fails the mark stays on and the next
    share tries again.
+
+The private thread reader caches up to 256 ID lists for five minutes. It checks that the selected
+post belongs to the list before fetching it. The select menu shows up to 25 nearby posts.
+Poll results use the sum of the option counts. Refresh reads Fx directly for the clicking user.
+Voting takes place on X. Malformed poll options do not invalidate the rest of the post.
 
 Only the first quote level is fetched. `strip_trailing_media_links` removes trailing `t.co` / `pic.x.com`
 media links.
