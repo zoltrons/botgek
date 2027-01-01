@@ -45,7 +45,7 @@ searches the store.
     current price is appended.
 - Closed, the card shows only what helps to decide: title, dimmed details (developer · release · Early
   access), rating line, description (240 characters, otherwise up to a sentence end near 160), `#` price and
-  the discount line. The collapsible "Details" has the history lines, review count, genres (at most 3),
+  the discount line. Price history opens separately from game details, which show review count, genres (at most 3),
   platform and Steam Deck. Below: "Open on Steam" + "SteamDB". A free game shows `# Free`; an unreleased one
   has no price section but "Release: …".
 

@@ -604,10 +604,16 @@ fn build_card(game: &Game, history: Option<&History>, now: i64, lang: Lang) -> C
         components.push(text(price));
     }
 
-    let details = details(game, history, lang);
+    if let Some(h) = history {
+        components.push(collapsible(
+            lang.pick("Fiyat geçmişi", "Price history"),
+            vec![text(history_lines(h, lang))],
+        ));
+    }
+    let details = details(game, lang);
     if !details.is_empty() {
         components.push(collapsible(
-            lang.pick("Ayrıntılar", "Details"),
+            lang.pick("Oyun detayları", "Game details"),
             vec![text(details)],
         ));
     }
@@ -702,11 +708,8 @@ fn short_description(description: &str) -> String {
 }
 
 /// Labelled lines of the collapsible section.
-fn details(game: &Game, history: Option<&History>, lang: Lang) -> String {
-    let mut lines: Vec<String> = history
-        .map(|h| history_lines(h, lang))
-        .into_iter()
-        .collect();
+fn details(game: &Game, lang: Lang) -> String {
+    let mut lines = Vec::new();
     if let Some(reviews) = &game.reviews {
         lines.push(format!(
             "**{}:** {}",
@@ -1124,7 +1127,12 @@ mod tests {
         let game = read_item(&item, &tags(), Lang::Tr).unwrap();
         let h = read_history(HISTORY, NOW, None).unwrap();
         let card = build_card(&game, Some(&h), NOW, Lang::Tr);
-        let details = &card.components[card.components.len() - 2];
+        let details = &card.components[card.components.len() - 3];
+        assert_eq!(details["items"][0]["label"], "Fiyat geçmişi");
+        assert_eq!(
+            card.components[card.components.len() - 2]["items"][0]["label"],
+            "Oyun detayları"
+        );
         assert_eq!(details["type"], super::super::components::COLLAPSIBLE);
         let inside = details["items"][0]["components"][0]["content"].as_str();
         assert!(inside.unwrap().starts_with("**Son indirim:**"));
