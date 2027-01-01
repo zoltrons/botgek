@@ -6,7 +6,7 @@
 //!   Spotify API key needed).
 //! - **Modern embed (fixspotify):** the data are sent as a single Components V2 card: Spotify green
 //!   `accent_color`, `Section` + `Thumbnail`, `Separator` and an `Action Row` with Spotify / Apple
-//!   Music / YouTube Music buttons.
+//!   Music / YouTube Music links.
 //!
 //! `track`, `album`, `playlist`, `artist`, `episode` and `show` links are supported; `spotify.link`
 //! short links are resolved in the native engine.
@@ -410,22 +410,23 @@ fn build_card(view: &EntityView, open_url: &str, lang: Lang) -> CustomCard {
         .map(str::trim)
         .filter(|sub| !sub.is_empty())
     {
-        Some(sub) => format!("\nby {}", escape_markdown(sub)),
+        Some(sub) => format!("\n{}", escape_markdown(sub)),
         None => String::new(),
     };
     let header = format!("### [{title}]({open_url}){subtitle_line}");
 
-    let mut section_children = vec![text(header)];
+    let mut lines = vec![header];
     if !view.details.is_empty() {
-        section_children.push(text(format!("-# {}", view.details.join(" · "))));
+        lines.push(format!("-# {}", view.details.join(" · ")));
     }
-
-    let accessory = match view.image.as_deref().filter(|url| url.starts_with("http")) {
-        Some(image) => thumbnail(image, lang.pick("Spotify kapak görseli", "Spotify cover")),
-        None => link_button("Spotify", open_url, SPOTIFY_EMOJI),
+    let head = match view.image.as_deref().filter(|url| url.starts_with("http")) {
+        Some(image) => section(
+            lines.into_iter().map(text).collect(),
+            thumbnail(image, lang.pick("Spotify kapak görseli", "Spotify cover")),
+        ),
+        None => text(lines.join("\n")),
     };
-
-    let mut components = vec![section(section_children, accessory)];
+    let mut components = vec![head];
     if let Some((list, pager)) =
         target_from_url(open_url).and_then(|target| track_page(view, &target.kind, &target.id, 0))
     {
@@ -434,21 +435,17 @@ fn build_card(view: &EntityView, open_url: &str, lang: Lang) -> CustomCard {
         components.extend(pager);
     }
 
-    let buttons = vec![
-        link_button("Spotify", open_url, SPOTIFY_EMOJI),
-        link_button(
-            "Apple Music",
-            &apple_music_search_url(view),
-            APPLE_MUSIC_EMOJI,
-        ),
-        link_button(
-            "YouTube Music",
-            &youtube_music_search_url(view),
-            YOUTUBE_MUSIC_EMOJI,
-        ),
-    ];
-
-    let button_row = row(buttons);
+    let mut menu = components::overflow_links(vec![
+        ("Apple Music", &apple_music_search_url(view)),
+        ("YouTube Music", &youtube_music_search_url(view)),
+    ]);
+    for (index, (name, id)) in [APPLE_MUSIC_EMOJI, YOUTUBE_MUSIC_EMOJI]
+        .into_iter()
+        .enumerate()
+    {
+        menu["groups"][0]["components"][index]["emoji"] = json!({"name":name,"id":id});
+    }
+    let button_row = row(vec![link_button("Spotify", open_url, SPOTIFY_EMOJI), menu]);
     let video_components =
         preview_media(view).map(|_| compact_video_components(view, open_url, button_row.clone()));
     components.push(separator(true, 1));
@@ -860,31 +857,34 @@ mod tests {
 
         // Button row: Spotify + Apple Music + YouTube Music (no preview button).
         let buttons = card.components[2]["components"].as_array().unwrap();
-        assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons[1]["type"], components::OVERFLOW_MENU);
+        let links = &buttons[1]["groups"][0]["components"];
+        assert_eq!(links.as_array().unwrap().len(), 2);
         assert_eq!(
             buttons[0]["url"],
             "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
         );
-        let apple = buttons[1]["url"].as_str().unwrap();
+        let apple = links[0]["url"].as_str().unwrap();
         assert!(
             apple.starts_with("https://music.apple.com/search?term="),
             "apple: {apple}"
         );
         assert!(apple.contains("Never"));
-        let youtube = buttons[2]["url"].as_str().unwrap();
+        let youtube = links[1]["url"].as_str().unwrap();
         assert!(
             youtube.starts_with("https://music.youtube.com/search?q="),
             "youtube: {youtube}"
         );
         assert!(youtube.contains("Rick"));
-        for button in buttons {
-            assert_eq!(button["style"], 5);
-        }
+        assert_eq!(buttons[0]["style"], 5);
+        assert_eq!(links[0]["style"], 3);
+        assert_eq!(links[1]["style"], 3);
         // Every button has the platform logo (the bot's application emoji) beside its label.
         assert_eq!(buttons[0]["emoji"]["id"], SPOTIFY_EMOJI.1);
-        assert_eq!(buttons[1]["emoji"]["id"], APPLE_MUSIC_EMOJI.1);
-        assert_eq!(buttons[2]["emoji"]["name"], "youtubemusic");
-        assert_eq!(buttons[2]["label"], "YouTube Music");
+        assert_eq!(links[0]["emoji"]["id"], APPLE_MUSIC_EMOJI.1);
+        assert_eq!(links[1]["emoji"]["name"], "youtubemusic");
+        assert_eq!(links[1]["label"], "YouTube Music");
     }
 
     #[test]
@@ -916,13 +916,12 @@ mod tests {
         );
 
         let card = build_card(&view, "https://open.spotify.com/playlist/x", Lang::Tr);
-        // Without an image the section accessory is a link button.
-        assert_eq!(card.components[0]["accessory"]["type"], 2);
-        // The music buttons are always there (Spotify + Apple Music + YouTube Music).
+        assert_eq!(card.components[0]["type"], components::TEXT_DISPLAY);
         assert_eq!(
             card.components[2]["components"].as_array().unwrap().len(),
-            3
+            2
         );
+        assert_eq!(card.components[2]["components"][0]["label"], "Spotify");
     }
 
     #[test]
@@ -931,7 +930,7 @@ mod tests {
         let view = EntityView::from(&entity, "track", Lang::Tr);
         let card = build_card(&view, "https://open.spotify.com/track/x", Lang::Tr);
         assert!(
-            !card.components[0]["components"][0]["content"]
+            !card.components[0]["content"]
                 .as_str()
                 .unwrap()
                 .contains("||")
