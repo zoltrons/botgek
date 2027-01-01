@@ -648,20 +648,26 @@ fn search_query(view: &EntityView) -> String {
     format!("{title} {artists}").trim().to_string()
 }
 
-/// Apple Music search link.
-fn apple_music_search_url(view: &EntityView) -> String {
-    format!(
-        "https://music.apple.com/search?term={}",
-        urlencoding::encode(&search_query(view))
-    )
+/// Encode whole characters only, including when a non-ASCII title fills the URL.
+fn search_url(prefix: &str, view: &EntityView) -> String {
+    let mut url = prefix.to_owned();
+    for ch in search_query(view).chars() {
+        let mut buf = [0; 4];
+        let encoded = urlencoding::encode(ch.encode_utf8(&mut buf));
+        if url.len() + encoded.len() > 512 {
+            break;
+        }
+        url.push_str(&encoded);
+    }
+    url
 }
 
-/// YouTube Music search link.
+fn apple_music_search_url(view: &EntityView) -> String {
+    search_url("https://music.apple.com/search?term=", view)
+}
+
 fn youtube_music_search_url(view: &EntityView) -> String {
-    format!(
-        "https://music.youtube.com/search?q={}",
-        urlencoding::encode(&search_query(view))
-    )
+    search_url("https://music.youtube.com/search?q=", view)
 }
 
 /// Link button with a platform logo.
@@ -879,6 +885,18 @@ mod tests {
         assert_eq!(buttons[1]["emoji"]["id"], APPLE_MUSIC_EMOJI.1);
         assert_eq!(buttons[2]["emoji"]["name"], "youtubemusic");
         assert_eq!(buttons[2]["label"], "YouTube Music");
+    }
+
+    #[test]
+    fn search_links_fit_even_after_encoding() {
+        let view = EntityView::from(&json!({"name":"ş🎧".repeat(100)}), "track", Lang::Tr);
+        for url in [
+            apple_music_search_url(&view),
+            youtube_music_search_url(&view),
+        ] {
+            assert!((501..=512).contains(&url.len()));
+            assert!(urlencoding::decode(&url).unwrap().contains("ş🎧"));
+        }
     }
 
     #[test]
