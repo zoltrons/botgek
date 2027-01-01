@@ -475,7 +475,7 @@ fn build_card(
     if let Some(image) = &news.image {
         components.push(json!({
             "type": MEDIA_GALLERY,
-            "items": [{ "media": { "url": image }, "description": news.title }],
+            "items": [{ "media": { "url": image }, "description": crate::utils::truncate_chars(&news.title, 1024) }],
         }));
     }
     components.extend(body_components(&news.body, read_more, lang));

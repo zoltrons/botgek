@@ -94,7 +94,7 @@ pub async fn turn_page(
         .filter(|s| !s.is_empty())
         .ok_or("no such page")?;
     let slice = &slice[..slice.len().min(GALLERY_LIMIT)];
-    if swap(components, slice, &row) {
+    if swap(components, slice, &row, &post) {
         Ok(())
     } else {
         Err("gallery not found in the message".into())
@@ -283,11 +283,11 @@ fn full_gallery(post: &BuiltinPost, spoiler: bool) -> Value {
 }
 
 /// Replaces the gallery items (keeping their spoiler state) and the page row in the component tree.
-fn swap(tree: &mut Value, urls: &[&str], row: &Value) -> bool {
+fn swap(tree: &mut Value, urls: &[&str], row: &Value, post: &BuiltinPost) -> bool {
     match tree {
         Value::Array(items) => items
             .iter_mut()
-            .fold(false, |f, item| swap(item, urls, row) | f),
+            .fold(false, |f, item| swap(item, urls, row, post) | f),
         Value::Object(object) => {
             match object.get("id").and_then(Value::as_u64) {
                 Some(GALLERY_COMPONENT_ID) => {
@@ -295,7 +295,13 @@ fn swap(tree: &mut Value, urls: &[&str], row: &Value) -> bool {
                     object.insert(
                         "items".into(),
                         urls.iter()
-                            .map(|url| json!({ "media": { "url": url }, "spoiler": spoiler }))
+                            .map(|url| {
+                                let mut item = v2::media_item(url, spoiler);
+                                if !spoiler && let Some(alt) = v2::alt_text(post, url) {
+                                    item["description"] = json!(alt);
+                                }
+                                item
+                            })
                             .collect(),
                     );
                     return true;
@@ -308,7 +314,7 @@ fn swap(tree: &mut Value, urls: &[&str], row: &Value) -> bool {
             }
             object
                 .values_mut()
-                .fold(false, |f, child| swap(child, urls, row) | f)
+                .fold(false, |f, child| swap(child, urls, row, post) | f)
         }
         _ => false,
     }
@@ -455,10 +461,16 @@ mod tests {
         assert!(swap(
             &mut tree,
             &["x", "y"],
-            &json!({ "type": 1, "id": PAGER_COMPONENT_ID })
+            &json!({ "type": 1, "id": PAGER_COMPONENT_ID }),
+            &post(2)
         ));
         assert_eq!(tree[0]["items"][1]["media"]["url"], "y");
         assert_eq!(tree[0]["items"][1]["spoiler"], true);
+        let mut source = post(1);
+        source.media[0].alt = Some("sunrise".into());
+        tree[0]["items"][0]["spoiler"] = json!(false);
+        assert!(swap(&mut tree, &all_images(&source), &json!({}), &source));
+        assert_eq!(tree[0]["items"][0]["description"], "sunrise");
     }
 
     /// The fast fallback source carries the first response, without a translation.

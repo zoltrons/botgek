@@ -60,7 +60,7 @@ pub fn section(components: Vec<Value>, accessory: Value) -> Value {
 }
 
 pub fn thumbnail(url: &str, description: &str) -> Value {
-    json!({ "type": THUMBNAIL, "media": { "url": url }, "description": description })
+    json!({ "type": THUMBNAIL, "media": { "url": url }, "description": crate::utils::truncate_chars(description, 1024) })
 }
 
 /// Smallest size (`size: 4`, same on desktop and phone), for secondary images such as avatars.

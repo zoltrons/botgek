@@ -1639,7 +1639,12 @@ fn merge_text_displays(components: &mut Vec<Value>) {
     let idx: Vec<usize> = components
         .iter()
         .enumerate()
-        .filter(|(_, c)| c["type"] == TEXT_DISPLAY && c["content"].is_string() && !is_footer(c))
+        .filter(|(_, c)| {
+            c["type"] == TEXT_DISPLAY
+                && c["content"].is_string()
+                && c.get("id").is_none()
+                && !is_footer(c)
+        })
         .map(|(i, _)| i)
         .collect();
     if idx.len() < 2 {
@@ -1680,6 +1685,7 @@ fn apply_spoiler_to_value(value: &mut Value) {
             object.insert("custom_id".to_string(), Value::String(id));
         }
         if object.contains_key("media") {
+            object.remove("description");
             object.insert("spoiler".to_string(), Value::Bool(true));
         }
         for child in object.values_mut() {
@@ -1818,6 +1824,20 @@ mod tests {
         container(payload)["components"]
             .as_array()
             .expect("component list")
+    }
+
+    #[test]
+    fn hidden_dynamic_body_keeps_its_id_and_media_hides_alt() {
+        let mut tree = vec![
+            text("header"),
+            json!({"type":TEXT_DISPLAY,"id":123,"content":"body"}),
+            components::thumbnail("https://example.org/a", "secret"),
+        ];
+        apply_spoiler_to_components(&mut tree);
+        assert_eq!(tree[1]["id"], 123);
+        assert_eq!(tree[1]["content"], "||body||");
+        assert_eq!(tree[2]["spoiler"], true);
+        assert!(tree[2].get("description").is_none());
     }
 
     #[test]
