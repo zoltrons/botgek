@@ -452,14 +452,30 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         "components": top,
         "attachments": attachments_json(card.resolved),
     });
+    // Keep Overflow Menu (type 25) inside the Container: serenity 0.12 deserializes top-level
+    // Action Rows strictly and drops INTERACTION_CREATE events if one contains type 25.
     if let Some(actions) = x_links(card)
-        && let Some(parts) = payload["components"].as_array_mut()
+        && let Some(container) = payload["components"].as_array_mut().and_then(|parts| {
+            parts
+                .iter_mut()
+                .rev()
+                .find(|c| c["type"] == components::CONTAINER)
+        })
+        && let Some(children) = container["components"].as_array_mut()
+        && children.len() < MAX_CONTAINER_CHILDREN
     {
-        parts.push(actions);
+        children.push(actions);
         if !components::fits_message(&payload) {
             payload["components"]
                 .as_array_mut()
-                .expect("component list")
+                .and_then(|parts| {
+                    parts
+                        .iter_mut()
+                        .rev()
+                        .find(|c| c["type"] == components::CONTAINER)
+                })
+                .and_then(|c| c["components"].as_array_mut())
+                .expect("container components")
                 .pop();
         }
     }
@@ -934,14 +950,16 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
             children.push(separator());
             quote_shown = true;
             nested_has_thumbnail = quote_image.is_some();
+            let quote_preview_complete = quote_preview.is_some()
+                && matches!(quote.media.as_slice(), [m] if m.kind == MediaKind::Image);
             children.push(quote_with_media(
                 component,
                 quote_image.map(|url| (url, card.post)),
                 quote_preview,
                 quote,
             ));
-            let quote_media_shown =
-                card.post.media.is_empty() && !quote.sensitive && !quote.source_spoiler;
+            let quote_media_shown = quote_preview_complete
+                || (card.post.media.is_empty() && !quote.sensitive && !quote.source_spoiler);
             children.extend(quote_more(
                 card,
                 quote,
@@ -2736,14 +2754,27 @@ mod tests {
         };
         let payload = render(&post);
         assert!(components::fits_message(&payload));
-        let menu = &payload["components"][1]["components"][1];
+        // Top-level must not hold an Action Row with Overflow Menu (type 25), or serenity 0.12
+        // fails to deserialize INTERACTION_CREATE events for every button on the message.
+        assert!(
+            payload["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["type"] != components::ACTION_ROW)
+        );
+        let menu = &components(&payload).last().unwrap()["components"][1];
         assert_eq!(menu["type"], components::OVERFLOW_MENU);
         assert_eq!(
             menu["groups"][0]["components"][1]["url"],
             "https://x.com/other/status/22"
         );
         post.quote.as_mut().unwrap().sensitive = true;
-        assert_eq!(render(&post)["components"].as_array().unwrap().len(), 1);
+        assert!(
+            components(&render(&post))
+                .iter()
+                .all(|c| c["components"][1]["type"] != components::OVERFLOW_MENU)
+        );
     }
 
     #[test]
@@ -4466,6 +4497,25 @@ mod tests {
             !hidden.to_string().contains("rtext:0:s:i/status/2"),
             "quote media is already in the hidden card gallery"
         );
+
+        // Main post has media and quote has a single plain image already shown as a thumbnail.
+        post.media = vec![image("https://cdn/main.jpg")];
+        let resolved =
+            super::super::render::direct_media(&super::super::render::plan_media(&post, &options));
+        let visible = build_payload(&card(&post, &options, &resolved, &emojis));
+        assert!(
+            !visible.to_string().contains("rtext:0:a:i/status/2"),
+            "single quote image is already visible as a thumbnail"
+        );
+
+        // With 2 quote images only the first is a thumbnail, so the button is needed.
+        post.quote
+            .as_mut()
+            .unwrap()
+            .media
+            .push(image("https://cdn/q2.jpg"));
+        let multi = build_payload(&card(&post, &options, &resolved, &emojis));
+        assert!(multi.to_string().contains("rtext:0:a:i/status/2"));
     }
 
     #[test]

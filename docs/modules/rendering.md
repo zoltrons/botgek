@@ -80,7 +80,7 @@ media (omitted on a hidden card). Inside the main card, in order:
 5. Metrics line (`-#`): replies, reposts, likes, views and available X bookmarks. On Reddit `N upvotes`.
 6. Footer: platform emoji, label, relative time, `[Link]`. On a card with a quote the post's time moves to the
    author line (`time_beside_author`).
-   A visible X card can include a contextual link menu below the container when the message has room.
+   A visible X card can include a contextual link menu at the bottom of the container when the message has room.
 
 The platform's alt text (`Media::alt`) becomes the gallery item's `description` (at most 1024 characters),
 except on hidden cards.
