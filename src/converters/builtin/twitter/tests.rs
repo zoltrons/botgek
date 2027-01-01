@@ -532,6 +532,22 @@ fn enrichment_and_thread_rules() {
     );
     post.reply_to.as_mut().unwrap().text = "parent".into();
     assert!(!needs_enrichment(&post, &engine()));
+    post.reply_to.as_mut().unwrap().language = Some("pt".into());
+    assert!(
+        needs_enrichment(&post, &engine()),
+        "an untranslated parent post is translated during enrichment"
+    );
+    let mut translated_parent = post.reply_to.as_deref().unwrap().clone();
+    translated_parent.text = "çevrilmiş üst gönderi".into();
+    translated_parent.translation = Some(Translation {
+        source: Some("pt".into()),
+    });
+    apply_parent(&mut post, translated_parent, &engine());
+    assert_eq!(
+        post.reply_to.as_deref().unwrap().text,
+        "çevrilmiş üst gönderi"
+    );
+    assert!(!needs_enrichment(&post, &engine()));
     post.language = Some("ja".into());
     assert!(
         needs_enrichment(&post, &engine()),

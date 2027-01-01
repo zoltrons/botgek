@@ -396,19 +396,25 @@ async fn first_data(
     }
 }
 
+fn post_needs_translation(post: &BuiltinPost, engine: &EngineSettings) -> bool {
+    engine.auto_translate
+        && post.translation.is_none()
+        && !post.text.trim().is_empty()
+        && needs_translation(
+            post.language.as_deref(),
+            &engine.translation_target,
+            &engine.translation_skip,
+        )
+}
+
 /// Does the post or its visible quote have text that needs a translation but has none?
 pub(super) fn translation_missing(post: &BuiltinPost, engine: &EngineSettings) -> bool {
-    let missing = |post: &BuiltinPost| {
-        post.translation.is_none()
-            && !post.text.trim().is_empty()
-            && needs_translation(
-                post.language.as_deref(),
-                &engine.translation_target,
-                &engine.translation_skip,
-            )
-    };
-    engine.auto_translate
-        && (missing(post) || (engine.show_quote && post.quote.as_deref().is_some_and(missing)))
+    post_needs_translation(post, engine)
+        || (engine.show_quote
+            && post
+                .quote
+                .as_deref()
+                .is_some_and(|quote| post_needs_translation(quote, engine)))
 }
 
 /// Does a post without media, quote or preview have an external link?
@@ -440,7 +446,7 @@ pub async fn enrich(
         return None;
     }
     let id = extract_tweet_id(&post.url)?;
-    let parent_id = missing_parent_id(post);
+    let parent_id = parent_id_to_enrich(post, engine);
     let preview_url = needs_link_preview(post)
         .then(|| external_link(&post.text))
         .flatten();
@@ -482,14 +488,14 @@ pub async fn enrich(
     let parent = match parent {
         Some(parent) => Some(parent),
         // Only fetch here when `full` just discovered a parent that was not tried above.
-        None if parent_id.is_none() => match missing_parent_id(&enriched) {
-            Some(id) => parent_post(client, &id, engine, true).await,
+        None if parent_id.is_none() => match parent_id_to_enrich(&enriched, engine) {
+            Some(id) => parent_post(client, &id, engine, !engine.auto_translate).await,
             None => None,
         },
         None => None,
     };
     if let Some(parent) = parent {
-        enriched.reply_to = Some(Box::new(parent));
+        apply_parent(&mut enriched, parent, engine);
     }
     // A failed request leaves the marker on: the cached post tries again on the next share.
     if let Some(Some(position)) = position {
@@ -510,7 +516,10 @@ pub async fn enrich(
 pub fn needs_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
     has_gaps(post)
         || post.thread_lookup
-        || post.reply_to.as_deref().is_some_and(parent_missing)
+        || post
+            .reply_to
+            .as_deref()
+            .is_some_and(|parent| parent_needs_enrichment(parent, engine))
         || translation_missing(post, engine)
         || needs_link_preview(post)
 }
@@ -616,11 +625,30 @@ fn parent_missing(parent: &BuiltinPost) -> bool {
     parent.text.trim().is_empty() && parent.media.is_empty()
 }
 
+fn parent_needs_enrichment(parent: &BuiltinPost, engine: &EngineSettings) -> bool {
+    parent_missing(parent) || post_needs_translation(parent, engine)
+}
+
 fn missing_parent_id(post: &BuiltinPost) -> Option<String> {
     post.reply_to
         .as_deref()
         .filter(|parent| parent_missing(parent))
         .and_then(|parent| extract_tweet_id(&parent.url))
+}
+
+fn parent_id_to_enrich(post: &BuiltinPost, engine: &EngineSettings) -> Option<String> {
+    post.reply_to
+        .as_deref()
+        .filter(|parent| parent_needs_enrichment(parent, engine))
+        .and_then(|parent| extract_tweet_id(&parent.url))
+}
+
+fn apply_parent(enriched: &mut BuiltinPost, parent: BuiltinPost, engine: &EngineSettings) {
+    if enriched.reply_to.as_deref().is_none_or(parent_missing) {
+        enriched.reply_to = Some(Box::new(parent));
+    } else if let Some(existing) = enriched.reply_to.as_deref_mut() {
+        apply_translation_from(existing, &parent, engine);
+    }
 }
 
 async fn inline_parent_post(client: &reqwest::Client, id: &str) -> Option<BuiltinPost> {
@@ -650,7 +678,12 @@ async fn parent_post(
         engine,
         x_auth_token: None,
     };
-    let mut parent = tokio::time::timeout(ENRICH_TIMEOUT, async {
+    let budget = if engine.auto_translate {
+        FX_TIMEOUT
+    } else {
+        ENRICH_TIMEOUT
+    };
+    let mut parent = tokio::time::timeout(budget, async {
         if try_x && let Some(post) = official::fetch_plain(client, id, official::POST_WAIT).await {
             return Some(post);
         }
