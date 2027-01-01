@@ -362,7 +362,7 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         // Platform-specific card (e.g. Spotify): the platform module supplies ready-made child
         // components.
         Some(custom) => custom_children(custom, card.resolved, card.post.platform),
-        None => generic_children(card),
+        None => generic_children(card, total_text_chars(&top, parent_card.as_slice())),
     };
     // Custom cards are cached as source data and must receive the same per-send decision as
     // generic cards. This covers Spotify title/body text and thumbnail/media components.
@@ -538,34 +538,65 @@ fn author_header(card: &V2Card<'_>) -> Option<Value> {
     })
 }
 
+fn reddit_title(post: &BuiltinPost, hidden: bool) -> Option<String> {
+    if post.platform != Platform::Reddit {
+        return None;
+    }
+    let title = escape_markdown(post.title.as_deref()?.trim());
+    if title.is_empty() {
+        return None;
+    }
+    Some(if hidden {
+        format!("**{title}**")
+    } else {
+        format!("### {title}")
+    })
+}
+
+/// Budget the main post after the note, reply, quote, media captions and footer are known.
+fn fit_x_body(
+    card: &V2Card<'_>,
+    children: &mut Vec<Value>,
+    index: usize,
+    outside: usize,
+    original_len: usize,
+) {
+    let Some(content) = children
+        .get(index)
+        .and_then(|part| part["content"].as_str())
+    else {
+        return;
+    };
+    let len = content.chars().count();
+    let other = outside + total_text_chars(&[], children) - len;
+    let available = CUMULATIVE_TEXT_LIMIT.saturating_sub(other).max(240);
+    if len <= available && original_len <= len {
+        return;
+    }
+    if len > available {
+        let cut = if hidden(card) {
+            truncate_display(content, available)
+        } else {
+            clamp_body(content, available, None, card.options.lang)
+        };
+        children[index] = text(cut);
+    }
+    let label = card.options.lang.pick("Tam gönderiyi gör", "See full post");
+    if let Some(button) = pager::text_button(&card.post.url, hidden(card), label) {
+        children.insert(index + 1, components::row(vec![button]));
+    }
+}
+
 /// Generic card layout: author line, title (Reddit), body text, community note, quotes, media
 /// gallery, metrics and footer. Used by every post without a platform-specific card.
-fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
+fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
     let mut children: Vec<Value> = Vec::new();
     let hidden = hidden(card);
     children.extend(author_header(card));
 
-    // Title, body and (when hidden) quote text share one text component and one spoiler.
-    let mut body: Vec<String> = Vec::new();
-    let titled = card.post.platform == Platform::Reddit;
-    if titled
-        && let Some(title) = card
-            .post
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-    {
-        // The title is larger than the body and stands out from the small gray top line: Reddit's
-        // own hierarchy. Heading marks do not work inside a spoiler, so a hidden title is bold
-        // instead.
-        let title = escape_markdown(title);
-        body.push(if hidden {
-            format!("**{title}**")
-        } else {
-            format!("### {title}")
-        });
-    }
+    let mut body = reddit_title(card.post, hidden)
+        .into_iter()
+        .collect::<Vec<_>>();
     let post_text = card.post.text.trim();
     // The Reddit body is shortened to the remaining budget once the rest of the card is built
     // (below).
@@ -615,6 +646,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         body.insert(body_index, shown);
         after_body = after;
     }
+    let mut x_len = 0;
     if !body.is_empty() {
         // The Reddit title is a heading line; no blank line is needed before the text below it.
         let joined = match body.split_first() {
@@ -624,6 +656,9 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             _ => body.join("\n\n"),
         };
         let wrapped = spoiler_wrap(&joined, hidden);
+        if card.post.platform == Platform::Twitter {
+            x_len = wrapped.chars().count();
+        }
         if !wrapped.is_empty() {
             let parts =
                 if !hidden && !matches!(card.post.platform, Platform::Twitter | Platform::Reddit) {
@@ -672,6 +707,9 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
     }
     children.push(text(meta_line(card)));
 
+    if x_len > 0 {
+        fit_x_body(card, &mut children, body_pos, outside, x_len);
+    }
     if children.len() > MAX_CONTAINER_CHILDREN {
         let last = children.pop();
         children.truncate(MAX_CONTAINER_CHILDREN - 1);
@@ -4004,6 +4042,10 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let body = components(&payload)[1]["content"].as_str().unwrap();
         assert!(body.chars().count() <= TEXT_DISPLAY_LIMIT);
+        assert_eq!(
+            components(&payload)[2]["components"][0]["custom_id"],
+            "rtext:0:a:i/status/1"
+        );
         let total: usize = top_level(&payload)
             .iter()
             .chain(texts(&payload).iter())
