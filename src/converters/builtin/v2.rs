@@ -1415,6 +1415,31 @@ fn separator() -> Value {
 /// image is a Section thumbnail) images are left out.
 fn media_gallery(card: &V2Card<'_>, skip_images: bool) -> Option<Value> {
     let hidden = hidden(card);
+    // The shared download plan represents one video. X can play mixed remote media directly.
+    if !skip_images
+        && card.post.platform == Platform::Twitter
+        && card.resolved.attached_video.is_none()
+    {
+        let source = std::iter::successors(Some(card.post), |p| {
+            p.quote
+                .as_deref()
+                .filter(|q| card.options.show_quote && !q.sensitive && !q.source_spoiler)
+        })
+        .find(|p| !p.media.is_empty());
+        if let Some(post) = source
+            && post.media.len() > 1
+            && post.media.iter().any(|m| m.kind != MediaKind::Image)
+            && card.options.max_images > 0
+            && card
+                .resolved
+                .images
+                .iter()
+                .all(|s| !s.starts_with("attachment://"))
+        {
+            let count = post.media.len().min(usize::from(card.options.max_images));
+            return Some(pager::gallery(&post.media[..count], hidden));
+        }
+    }
     let mut items: Vec<Value> = Vec::new();
 
     match (&card.resolved.attached_video, &card.resolved.video_link) {
@@ -3180,6 +3205,24 @@ mod tests {
     fn more_button(collapsible: &Value) -> &Value {
         let inside = collapsible["items"][0]["components"].as_array().unwrap();
         &inside.last().unwrap()["components"][0]
+    }
+
+    #[test]
+    fn mixed_x_gallery_preserves_order_and_all_videos() {
+        let mut post = sample_post();
+        post.media = vec![
+            image("https://cdn/a"),
+            video("https://cdn/b", "https://cdn/p"),
+            video("https://cdn/c", "https://cdn/p"),
+        ];
+        let (options, emojis) = (options(), emojis());
+        let resolved =
+            super::super::render::direct_media(&super::super::render::plan_media(&post, &options));
+        let payload = build_payload(&card(&post, &options, &resolved, &emojis));
+        assert_eq!(
+            gallery_urls(&payload),
+            vec!["https://cdn/a", "https://cdn/b", "https://cdn/c"]
+        );
     }
 
     #[test]

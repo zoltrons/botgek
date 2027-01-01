@@ -256,7 +256,13 @@ fn text_payload(
             let title = escape_markdown(title);
             format!("**[{title}]({})**\n{}", post.url, pages[page])
         };
-        let mut children = vec![components::text(body), full_gallery(post, spoiler)];
+        let mut children = vec![components::text(body)];
+        children.extend(
+            post.media
+                .chunks(GALLERY_LIMIT)
+                .take(10)
+                .map(|items| gallery(items, spoiler)),
+        );
         children.append(&mut components);
         return json!({
             "flags": v2::COMPONENTS_V2_FLAG,
@@ -269,19 +275,26 @@ fn text_payload(
 
 /// All media of the post in their own order; an embed could not play the videos. Hidden media have
 /// no alt text, because it would reveal the content.
-fn full_gallery(post: &BuiltinPost, spoiler: bool) -> Value {
+pub(super) fn gallery(media: &[super::Media], spoiler: bool) -> Value {
     let item = |media: &super::Media| {
         let url = match media.kind {
             MediaKind::Gif => remote_gif_url(&media.url),
-            _ => media.url.clone(),
+            MediaKind::Image => super::media::card_image_url(&media.url),
+            MediaKind::Video => media.url.clone(),
         };
         let mut item = v2::media_item(&url, spoiler);
-        if let Some(alt) = v2::alt_text(post, &media.url).filter(|_| !spoiler) {
-            item["description"] = json!(alt);
+        if !spoiler
+            && let Some(alt) = media
+                .alt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            item["description"] = json!(truncate_chars(alt, 1024));
         }
         item
     };
-    let items: Vec<Value> = post.media.iter().take(GALLERY_LIMIT).map(item).collect();
+    let items: Vec<Value> = media.iter().take(GALLERY_LIMIT).map(item).collect();
     json!({ "type": MEDIA_GALLERY, "items": items })
 }
 
