@@ -50,6 +50,15 @@ async fn after(ms: u64, result: Reply) -> Reply {
 }
 
 #[test]
+fn thread_ids_reject_duplicates_and_missing_anchor() {
+    let ok = vec!["1".into(), "2".into(), "3".into()];
+    assert!(valid_thread_ids(&ok, "2"));
+    assert!(!valid_thread_ids(&ok, "9"));
+    let dup = vec!["1".into(), "2".into(), "1".into()];
+    assert!(!valid_thread_ids(&dup, "2"));
+}
+
+#[test]
 fn poll_counts_and_malformed_options_are_isolated() {
     let mut raw = serde_json::json!({"poll":{"choices":[{"label":"A","count":3},{"label":"B","count":1}],"ends_at":"2025-01-01T00:00:00Z"}});
     let poll = fx(&raw).x.poll.unwrap();

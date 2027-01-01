@@ -710,14 +710,20 @@ pub(super) async fn thread_ids(
         .inspect_err(|err| debug!("X thread position could not be fetched ({id}): {err}"))
         .ok()?;
     let ids: Ids = std::sync::Arc::new(thread.thread.into_iter().map(|item| item.id).collect());
-    if ids.len() > 1000
-        || !ids.iter().all(|item| valid_id(item))
-        || !ids.iter().any(|item| item == id)
-    {
+    if !valid_thread_ids(&ids, id) {
         return None;
     }
     THREADS.insert(id.to_owned(), ids.clone());
     Some(ids)
+}
+
+fn valid_thread_ids(ids: &[String], anchor: &str) -> bool {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.len() <= 1000
+        && ids
+            .iter()
+            .all(|item| valid_id(item) && seen.insert(item.as_str()))
+        && seen.contains(anchor)
 }
 
 pub(super) fn valid_id(id: &str) -> bool {

@@ -1535,10 +1535,15 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), r
 /// Did enrichment change anything visible? If not, the card is not edited, which avoids a pointless
 /// "(edited)" mark. Only the fields filled by `enrich` are compared.
 fn card_changed(before: &BuiltinPost, after: &BuiltinPost, show_metrics: bool) -> bool {
+    let visible_stats = |s: &Stats| Stats {
+        views: s.views.filter(|&v| v > 0),
+        ..*s
+    };
     after.author.verified != before.author.verified
         || after.x.poll != before.x.poll
         || (show_metrics
-            && (after.stats != before.stats || after.x.bookmarks != before.x.bookmarks))
+            && (visible_stats(&after.stats) != visible_stats(&before.stats)
+                || after.x.bookmarks != before.x.bookmarks))
         || after.reply_to != before.reply_to
         || after.thread_position != before.thread_position
         || after.link_preview != before.link_preview
@@ -2381,6 +2386,8 @@ mod message_tests {
         after.thread_lookup = true;
         assert!(!card_changed(&post, &after, true));
 
+        after.stats.views = Some(0);
+        assert!(!card_changed(&post, &after, true));
         after.stats.views = Some(123);
         assert!(!card_changed(&post, &after, false));
         assert!(card_changed(&post, &after, true));

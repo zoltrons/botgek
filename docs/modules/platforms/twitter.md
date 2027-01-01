@@ -97,7 +97,8 @@ and dropped after a failed request. Telemetry: `http.xapi`.
 
 Vx does not send it, and X's own data can be missing. Every Fx response stores the mark of the post's and
 quotes' accounts in SQLite (`avatar_shares.verified`), and a card made from plain Vx data reads it from
-there (`apply_known_badges`, at most 100 ms). An account seen for the first time gets the mark on its next card; the card is not edited for it.
+there (`apply_known_badges`, at most 100 ms). If Fx supplies a missing verified mark during enrichment,
+the card is updated with it.
 
 ### Avatar emojis (`avatar_emoji.rs`)
 

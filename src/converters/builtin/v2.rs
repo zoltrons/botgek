@@ -260,6 +260,7 @@ fn embed_payload(card: &V2Card<'_>, custom: &super::CustomCard, embed: &Value) -
     }
     let mut embeds = vec![embed];
     let mut content = None;
+    let mut note_len = 0;
     if let Some(comment) = card.user_comment.map(str::trim).filter(|c| !c.is_empty()) {
         // Message text is limited to 2000 characters. The original message gets deleted, so a
         // longer note is not cut but moved to a description-only embed (4096) above the card.
@@ -267,8 +268,12 @@ fn embed_payload(card: &V2Card<'_>, custom: &super::CustomCard, embed: &Value) -
             content = Some(comment.to_string());
         } else {
             let note = crate::utils::truncate_chars(comment, EMBED_DESCRIPTION_LIMIT);
+            note_len = note.chars().count();
             embeds.insert(0, json!({ "description": note }));
         }
+    }
+    if let Some(card_embed) = embeds.last_mut() {
+        fit_embed_budget(card_embed, 6000usize.saturating_sub(note_len));
     }
     let mut payload = json!({
         "embeds": embeds,
@@ -279,6 +284,55 @@ fn embed_payload(card: &V2Card<'_>, custom: &super::CustomCard, embed: &Value) -
         payload["content"] = json!(content);
     }
     payload
+}
+
+/// Shrinks a classic embed so all embeds in the message stay within Discord's 6000-character total.
+fn fit_embed_budget(embed: &mut Value, max: usize) {
+    let chars = |v: &Value| v.as_str().map_or(0, |s| s.chars().count());
+    let total = |e: &Value| {
+        chars(&e["title"])
+            + chars(&e["description"])
+            + chars(&e["author"]["name"])
+            + chars(&e["footer"]["text"])
+            + e["fields"].as_array().map_or(0, |fs| {
+                fs.iter()
+                    .map(|f| chars(&f["name"]) + chars(&f["value"]))
+                    .sum()
+            })
+    };
+    if total(embed) <= max {
+        return;
+    }
+    let base = chars(&embed["title"])
+        + chars(&embed["description"])
+        + chars(&embed["author"]["name"])
+        + chars(&embed["footer"]["text"]);
+    if let Some(fields) = embed.get_mut("fields").and_then(Value::as_array_mut) {
+        while !fields.is_empty() {
+            let excess: usize = fields
+                .iter()
+                .map(|f| chars(&f["name"]) + chars(&f["value"]))
+                .sum();
+            if base + excess <= max {
+                break;
+            }
+            fields.pop();
+        }
+    }
+    let over = total(embed).saturating_sub(max);
+    if over > 0
+        && let Some(text) = embed["footer"]["text"].as_str().map(str::to_owned)
+    {
+        let keep = text.chars().count().saturating_sub(over);
+        embed["footer"]["text"] = json!(crate::utils::truncate_chars(&text, keep));
+    }
+    let over = total(embed).saturating_sub(max);
+    if over > 0
+        && let Some(desc) = embed["description"].as_str().map(str::to_owned)
+    {
+        let keep = desc.chars().count().saturating_sub(over);
+        embed["description"] = json!(truncate_display(&desc, keep));
+    }
 }
 
 /// Spoiler in an embed: the image, author line (shop · brand) and footer (seller) cannot be hidden,
@@ -604,13 +658,7 @@ fn reddit_title(post: &BuiltinPost, hidden: bool) -> Option<String> {
 }
 
 /// Budget the main post after the note, reply, quote, media captions and footer are known.
-fn fit_x_body(
-    card: &V2Card<'_>,
-    children: &mut Vec<Value>,
-    index: usize,
-    outside: usize,
-    original_len: usize,
-) {
+fn fit_x_body(card: &V2Card<'_>, children: &mut Vec<Value>, index: usize, outside: usize) {
     let Some(content) = children
         .get(index)
         .and_then(|part| part["content"].as_str())
@@ -619,10 +667,11 @@ fn fit_x_body(
     };
     let len = content.chars().count();
     let other = outside + total_text_chars(&[], children) - len;
-    let available = CUMULATIVE_TEXT_LIMIT.saturating_sub(other).max(240);
-    if len <= available && original_len <= len {
+    let remaining = CUMULATIVE_TEXT_LIMIT.saturating_sub(other);
+    if len <= remaining {
         return;
     }
+    let available = remaining.max(240);
     if len > available {
         let cut = if hidden(card) {
             truncate_display(content, available)
@@ -748,7 +797,7 @@ fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
         body.insert(body_index, shown);
         after_body = after;
     }
-    let mut x_len = 0;
+    let mut has_x_body = false;
     if !body.is_empty() {
         // The Reddit title is a heading line; no blank line is needed before the text below it.
         let joined = match body.split_first() {
@@ -758,10 +807,8 @@ fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
             _ => body.join("\n\n"),
         };
         let wrapped = spoiler_wrap(&joined, hidden);
-        if card.post.platform == Platform::Twitter {
-            x_len = wrapped.chars().count();
-        }
         if !wrapped.is_empty() {
+            has_x_body = card.post.platform == Platform::Twitter;
             let parts =
                 if !hidden && !matches!(card.post.platform, Platform::Twitter | Platform::Reddit) {
                     components::expandable(wrapped, 500, card.options.lang)
@@ -787,7 +834,8 @@ fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
         };
         children.insert(at, gallery);
         if let Some(caption) = x_media_caption(card) {
-            children.insert(at + 1, text(format!("-# {caption}")));
+            at += 1;
+            children.insert(at, text(format!("-# {caption}")));
         }
         // Only images with a remote URL are paged (not downloaded `attachment://` files).
         if !nested_has_thumbnail
@@ -817,8 +865,8 @@ fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
     }
     children.push(text(meta_line(card)));
 
-    if x_len > 0 {
-        fit_x_body(card, &mut children, body_pos, outside, x_len);
+    if has_x_body {
+        fit_x_body(card, &mut children, body_pos, outside);
     }
     if children.len() > MAX_CONTAINER_CHILDREN {
         let last = children.pop();
@@ -892,7 +940,14 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
                 quote_preview,
                 quote,
             ));
-            children.extend(quote_more(card, quote, hidden || quote_hidden));
+            let quote_media_shown =
+                card.post.media.is_empty() && !quote.sensitive && !quote.source_spoiler;
+            children.extend(quote_more(
+                card,
+                quote,
+                hidden || quote_hidden,
+                quote_media_shown,
+            ));
         }
         // The quote's community note belongs to the quote (and its media in the gallery): it goes
         // in after the gallery.
@@ -942,7 +997,13 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
                 children.push(component);
             }
             let nested_hidden = hidden || quote_hidden || nested.sensitive;
-            children.extend(quote_more(card, nested, nested_hidden));
+            let nested_media_shown = card.post.media.is_empty()
+                && quote.media.is_empty()
+                && !quote_hidden
+                && !quote.source_spoiler
+                && !nested.sensitive
+                && !nested.source_spoiler;
+            children.extend(quote_more(card, nested, nested_hidden, nested_media_shown));
         }
     }
     QuoteLayout {
@@ -954,7 +1015,12 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
 
 /// Line below a shortened quoted tweet with a button on its right edge that opens the full text (see
 /// [`pager::text_page`]). `None` if the quote is shown whole or its text cannot be paged.
-fn quote_more(card: &V2Card<'_>, quote: &BuiltinPost, hidden: bool) -> Option<Value> {
+fn quote_more(
+    card: &V2Card<'_>,
+    quote: &BuiltinPost,
+    hidden: bool,
+    media_shown: bool,
+) -> Option<Value> {
     let chars = |post: &BuiltinPost| post.text.chars().count();
     let lines = quote.text.lines().filter(|line| !line.trim().is_empty());
     // Past the message's text limit the longest text is cut (see `enforce_cumulative_text_limit`).
@@ -968,10 +1034,7 @@ fn quote_more(card: &V2Card<'_>, quote: &BuiltinPost, hidden: bool) -> Option<Va
         total > CUMULATIVE_TEXT_LIMIT && posts().all(|post| chars(post) <= chars(quote));
     let lang = card.options.lang;
     if lines.count() <= QUOTE_LINES && !cut_by_limit {
-        if quote.platform != Platform::Twitter
-            || quote.media.is_empty()
-            || (card.post.media.is_empty() && !hidden)
-        {
+        if quote.platform != Platform::Twitter || quote.media.is_empty() || media_shown {
             return None;
         }
         let label = match quote.media.as_slice() {
@@ -2208,6 +2271,18 @@ mod tests {
         let note = "n".repeat(3500);
         c.user_comment = Some(&note);
         assert_eq!(build_payload(&c)["embeds"][0]["description"], note);
+
+        post.custom_card.as_mut().unwrap().embed = Some(json!({
+            "title": "item",
+            "description": "d".repeat(3000),
+            "fields": [{"name": "Spec", "value": "v".repeat(500)}],
+        }));
+        let long_note = "n".repeat(4000);
+        c = card(&post, &options, &resolved, &emojis);
+        c.user_comment = Some(&long_note);
+        assert!(components::fits_message(&build_payload(&c)));
+        c.spoiler = true;
+        assert!(components::fits_message(&build_payload(&c)));
     }
 
     #[test]
@@ -4352,6 +4427,45 @@ mod tests {
             .map(|s| s.chars().count())
             .sum();
         assert!(total <= CUMULATIVE_TEXT_LIMIT);
+    }
+
+    #[test]
+    fn x_body_cut_by_long_note_still_offers_full_post_button() {
+        let mut post = sample_post();
+        post.text = "a".repeat(200);
+        let mut quote = sample_post();
+        quote.url = "https://x.com/other/status/2".into();
+        quote.text = "q".repeat(750);
+        post.quote = Some(Box::new(quote));
+        let note = "n".repeat(3000);
+        let (options, emojis, resolved) = (options(), emojis(), ResolvedMedia::default());
+        let mut c = card(&post, &options, &resolved, &emojis);
+        c.user_comment = Some(&note);
+        let payload = build_payload(&c);
+        assert!(
+            components(&payload)
+                .iter()
+                .any(|part| part["components"][0]["custom_id"] == "rtext:0:a:i/status/1")
+        );
+    }
+
+    #[test]
+    fn quoted_media_button_only_appears_when_media_is_not_in_gallery() {
+        let mut post = sample_post();
+        let mut quote = sample_post();
+        quote.url = "https://x.com/other/status/2".into();
+        quote.media = vec![image("https://cdn/q.jpg")];
+        post.quote = Some(Box::new(quote));
+        let (options, emojis) = (options(), emojis());
+        let resolved =
+            super::super::render::direct_media(&super::super::render::plan_media(&post, &options));
+        let mut c = card(&post, &options, &resolved, &emojis);
+        c.spoiler = true;
+        let hidden = build_payload(&c);
+        assert!(
+            !hidden.to_string().contains("rtext:0:s:i/status/2"),
+            "quote media is already in the hidden card gallery"
+        );
     }
 
     #[test]
