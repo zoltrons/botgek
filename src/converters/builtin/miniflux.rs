@@ -640,6 +640,14 @@ fn build_card(article: &Article, host: &str, code: &str, lang: Lang) -> CustomCa
     if let Some(ts) = article.created_at {
         header.push_str(&format!(" · <t:{ts}:R>"));
     }
+    let words = article.text.split_whitespace().count();
+    if words >= 200 {
+        let minutes = words.div_ceil(200);
+        header.push_str(&lang.pick(
+            format!(" · ~{minutes} dk okuma"),
+            format!(" · ~{minutes} min read"),
+        ));
+    }
     let head = match &article.image {
         Some(image) => section(vec![text(header)], thumbnail(image, &article.title)),
         None => text(header),
@@ -806,6 +814,12 @@ mod tests {
         let article = parse_article(&page(&format!("<p>{long}</p>"))).unwrap();
         let host = "miniflux.turta.us";
         let card = build_card(&article, host, CODE, Lang::Tr);
+        assert!(
+            card.components[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("~7 dk okuma")
+        );
         let mut tree = json!(card.components);
 
         let button = &card.components[3]["components"][0];

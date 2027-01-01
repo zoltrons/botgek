@@ -1,5 +1,7 @@
 # Miniflux
 
+Articles of at least 200 words show approximate reading time at 200 words per minute.
+
 ## Purpose
 
 Turns share links `{http|https}://{host}[/sub/folder]/share/{40 hex}` into article cards. The page has no
