@@ -553,8 +553,12 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
             .map(str::trim)
             .filter(|n| !n.is_empty())
     {
-        let content = community_note_content(card.post.platform, note);
-        children.push(text(spoiler_wrap(&content, hidden)));
+        children.push(community_note(
+            card.post.platform,
+            note,
+            hidden,
+            card.options.lang,
+        ));
     }
     if let Some(mut preview) = link_preview_component(card) {
         if hidden {
@@ -715,8 +719,12 @@ fn append_quote(card: &V2Card<'_>, children: &mut Vec<Value>, hidden: bool) -> Q
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
         {
-            let content = community_note_content(quote.platform, note);
-            quote_note = Some(text(spoiler_wrap(&content, hidden || quote_hidden)));
+            quote_note = Some(community_note(
+                quote.platform,
+                note,
+                hidden || quote_hidden,
+                card.options.lang,
+            ));
         }
         let is_nested_image = card.post.media.is_empty()
             && quote.media.is_empty()
@@ -1006,19 +1014,28 @@ fn clamp_body(text: &str, max: usize, url: Option<&str>, lang: Lang) -> String {
 /// quote line is never produced: Discord draws those as a separate empty strip, i.e. a stray `>`
 /// (same reason as in `quote_component`). The note's own blank lines are dropped (see
 /// `link_preview_component`).
-fn community_note_content(platform: Platform, note: &str) -> String {
+fn community_note(platform: Platform, note: &str, hidden: bool, lang: Lang) -> Value {
     if platform != Platform::Twitter {
-        return format!("-# 🔎 Topluluk Notu\n{note}");
+        return text(spoiler_wrap(
+            &format!(
+                "-# 🔎 {}\n{note}",
+                lang.pick("Topluluk Notu", "Community Note")
+            ),
+            hidden,
+        ));
     }
 
-    let mut lines = vec!["> 👥 **Readers added context**".to_string()];
+    let mut lines = Vec::new();
     lines.extend(
         note.lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(|line| format!("> {line}")),
     );
-    lines.join("\n")
+    components::collapsible(
+        lang.pick("👥 Topluluk notu", "👥 Readers added context"),
+        vec![text(spoiler_wrap(&lines.join("\n"), hidden))],
+    )
 }
 
 /// `{"type": 10, "content": ...}`: a text component with markdown support.
@@ -2347,19 +2364,24 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
 
-        let notes: Vec<String> = texts(&payload)
-            .into_iter()
-            .filter(|text| text.contains("Readers added context"))
+        let notes: Vec<_> = components(&payload)
+            .iter()
+            .filter(|c| c["type"] == components::COLLAPSIBLE)
             .collect();
-        assert_eq!(
-            notes.len(),
-            1,
-            "there must be a single community note component: {notes:?}"
-        );
-        let note = &notes[0];
+        assert_eq!(notes.len(), 1);
+        let item = &notes[0]["items"][0];
+        assert_eq!(item["label"], "👥 Topluluk notu");
+        assert_ne!(item["expanded"], true);
+        let note = item["components"][0]["content"].as_str().unwrap();
         assert_eq!(
             note,
-            "> 👥 **Readers added context**\n> First line.\n> Second line: https://example.com/note\n> Third line."
+            "> First line.\n> Second line: https://example.com/note\n> Third line."
+        );
+        let hidden = community_note(Platform::Twitter, "secret", true, Lang::En);
+        assert_eq!(hidden["items"][0]["label"], "👥 Readers added context");
+        assert_eq!(
+            hidden["items"][0]["components"][0]["content"],
+            "||> secret||"
         );
         // No bare `>` or empty quote line: Discord drew those as a stray `>` / separate empty strip
         // (same rule as `quote_component`).
@@ -3339,9 +3361,8 @@ mod tests {
         let note = all
             .iter()
             .position(|c| {
-                c["content"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("> context"))
+                c["type"] == components::COLLAPSIBLE
+                    && c["items"][0]["components"][0]["content"] == "> context"
             })
             .expect("the quote's note must be shown");
         assert!(all.iter().position(|c| c["type"] == SECTION).unwrap() < note);

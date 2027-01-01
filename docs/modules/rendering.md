@@ -73,7 +73,7 @@ media (omitted on a hidden card). Inside the main card, in order:
    right (`quote_more`), which opens the whole text and all media privately (`rtext:`). If the post has no media, a single image of the quote becomes a thumbnail beside it; videos
    and several images go into the gallery below. If the post has media, the quote's first media is a thumbnail
    (cover for a video) with a dimmed label (`Video · 1:34`, `GIF`, `4 medya`). The quote's community note
-   comes after it, then a small gap without a line.
+   comes after it, then a small gap without a line. X community notes start collapsed. Quotes stay visible.
 5. Metrics line (`-#`): replies, reposts, likes, views. On Reddit `N upvotes`.
 6. Footer: platform emoji, label, relative time, `[Link]`. On a card with a quote the post's time moves to the
    author line (`time_beside_author`).
