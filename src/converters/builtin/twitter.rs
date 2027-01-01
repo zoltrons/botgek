@@ -34,8 +34,57 @@ mod official;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct XDetails {
     pub bookmarks: Option<u64>,
+    pub poll: Option<XPoll>,
     /// X can supply views before the shared Fx response supplies other fields.
     awaiting_fx: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct XPoll {
+    pub choices: Vec<(String, u64)>,
+    pub total: u64,
+    pub ends: Option<i64>,
+}
+
+fn parse_poll(raw: &serde_json::Value) -> Option<XPoll> {
+    let options = raw["choices"].as_array()?;
+    if !(2..=4).contains(&options.len()) {
+        return None;
+    }
+    let mut choices = Vec::new();
+    let mut total = 0u64;
+    for option in options {
+        let label = option["label"].as_str()?.trim();
+        if label.is_empty() || label.chars().count() > 100 {
+            return None;
+        }
+        let votes = option["count"].as_u64()?;
+        total = total.checked_add(votes)?;
+        choices.push((
+            label.split_whitespace().collect::<Vec<_>>().join(" "),
+            votes,
+        ));
+    }
+    let ends = raw["ends_at"].as_str().and_then(parse_timestamp);
+    Some(XPoll {
+        choices,
+        total,
+        ends,
+    })
+}
+
+pub(super) async fn fresh_poll(client: &reqwest::Client, id: &str) -> Result<XPoll, String> {
+    if !valid_id(id) {
+        return Err("invalid poll id".into());
+    }
+    let url = format!("{FXTWITTER_URL}/i/status/{id}");
+    let response: FxResponse = tokio::time::timeout(FX_TIMEOUT, super::get_json(client, &url))
+        .await
+        .map_err(|_| "poll timeout")??;
+    response
+        .tweet
+        .and_then(|tweet| parse_poll(&tweet.poll))
+        .ok_or_else(|| "poll unavailable".into())
 }
 
 const FXTWITTER_URL: &str = "https://api.fxtwitter.com";
@@ -477,6 +526,9 @@ fn has_gaps(post: &BuiltinPost) -> bool {
 fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     post.stats.views = post.stats.views.or(full.stats.views);
     post.x.bookmarks = post.x.bookmarks.or(full.x.bookmarks);
+    if post.x.poll.is_none() {
+        post.x.poll.clone_from(&full.x.poll);
+    }
     if post.stats.quotes == 0 {
         post.stats.quotes = full.stats.quotes;
     }
@@ -966,6 +1018,7 @@ struct FxTweet {
     replies: u64,
     quotes: u64,
     bookmarks: Option<u64>,
+    poll: serde_json::Value,
     views: Option<u64>,
     possibly_sensitive: bool,
     community_note: Option<FxText>,
@@ -1076,6 +1129,7 @@ fn fx_to_post(tweet: &FxTweet, fallback_url: &str, engine: &EngineSettings) -> B
         views: tweet.views,
     };
     post.x.bookmarks = tweet.bookmarks.filter(|n| *n > 0);
+    post.x.poll = parse_poll(&tweet.poll);
     post.sensitive = tweet.possibly_sensitive;
     post.community_note = tweet
         .community_note

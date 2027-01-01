@@ -587,6 +587,52 @@ fn fit_x_body(
     }
 }
 
+pub(super) fn poll_components(
+    poll: &super::twitter::XPoll,
+    id: &str,
+    lang: Lang,
+    hidden: bool,
+) -> Vec<Value> {
+    let mut lines = vec![lang.pick("**Anket**", "**Poll**").to_owned()];
+    for (label, votes) in &poll.choices {
+        let pct =
+            (u128::from(*votes) * 100 + u128::from(poll.total) / 2) / u128::from(poll.total.max(1));
+        let bars = ((pct + 5) / 10) as usize;
+        lines.push(format!(
+            "{}{} **{pct}%** · {} ({votes})",
+            "▰".repeat(bars),
+            "▱".repeat(10 - bars),
+            escape_markdown(label)
+        ));
+    }
+    let ended = poll
+        .ends
+        .is_some_and(|end| end <= crate::utils::unix_secs() as i64);
+    let mut summary = format!("{} {}", poll.total, lang.pick("oy", "votes"));
+    if let Some(end) = poll.ends {
+        let status = if ended {
+            lang.pick("Bitti", "Ended")
+        } else {
+            lang.pick("Bitiş", "Ends")
+        };
+        summary.push_str(&format!(" · {status} <t:{end}:R>"));
+    }
+    lines.push(summary);
+    let mut children = vec![text(spoiler_wrap(&lines.join("\n"), hidden))];
+    if !hidden && !ended {
+        let url = format!("https://x.com/i/status/{id}");
+        children.push(components::row(vec![
+            components::link_button(lang.pick("X’te oy ver", "Vote on X"), &url, None),
+            components::action_button(
+                lang.pick("Sonuçları yenile", "Refresh results"),
+                format!("rtext:0:a:poll/{id}"),
+                false,
+            ),
+        ]));
+    }
+    children
+}
+
 /// Generic card layout: author line, title (Reddit), body text, community note, quotes, media
 /// gallery, metrics and footer. Used by every post without a platform-specific card.
 fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
@@ -606,6 +652,12 @@ fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
         body.push(escape_block_markers(post_text));
     }
     let body_pos = children.len();
+    if let Some(poll) = &card.post.x.poll
+        && let Some(path) = super::twitter::compact_path(&card.post.url)
+        && let Some(id) = path.strip_prefix("i/status/")
+    {
+        children.extend(poll_components(poll, id, card.options.lang, hidden));
+    }
     if card.options.show_community_note
         && let Some(note) = card
             .post
@@ -2545,6 +2597,30 @@ mod tests {
             "the card must not have a brand line: {meta}"
         );
         assert!(!meta.contains("<https://"), "no link tricks: {meta}");
+    }
+
+    #[test]
+    fn poll_results_are_read_only_and_spoiler_safe() {
+        let mut post = sample_post();
+        post.x.poll = Some(super::super::twitter::XPoll {
+            choices: vec![("A".into(), 0), ("B".into(), 0)],
+            total: 0,
+            ends: Some(4102444800),
+        });
+        let payload = build_payload(&card(
+            &post,
+            &options(),
+            &ResolvedMedia::default(),
+            &emojis(),
+        ));
+        assert!(payload.to_string().contains("rtext:0:a:poll/1"));
+        assert!(texts(&payload).iter().any(|t| t.contains("0%")));
+        let poll = post.x.poll.as_mut().unwrap();
+        let hidden = poll_components(poll, "1", Lang::Tr, true);
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0]["content"].as_str().unwrap().starts_with("||"));
+        poll.ends = Some(1);
+        assert_eq!(poll_components(poll, "1", Lang::Tr, false).len(), 1);
     }
 
     #[test]

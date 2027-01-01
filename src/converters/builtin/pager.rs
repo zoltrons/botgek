@@ -252,6 +252,13 @@ pub async fn text_page(
     if !matches!(flag, "a" | "s") {
         return Err("invalid visibility".into());
     }
+    if let Some(id) = path.strip_prefix("poll/") {
+        let poll = twitter::fresh_poll(client, id).await?;
+        let children = v2::poll_components(&poll, id, engine.lang, flag == "s");
+        return Ok(
+            json!({"flags":v2::COMPONENTS_V2_FLAG,"components":[components::container(None,children)],"allowed_mentions":{"parse":[]}}),
+        );
+    }
     let mut controls = Vec::new();
     let url = if let Some(thread) = path.strip_prefix("thread/") {
         let (anchor, target) = thread.split_once('/').ok_or("invalid thread path")?;

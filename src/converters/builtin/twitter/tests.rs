@@ -50,6 +50,16 @@ async fn after(ms: u64, result: Reply) -> Reply {
 }
 
 #[test]
+fn poll_counts_and_malformed_options_are_isolated() {
+    let mut raw = serde_json::json!({"poll":{"choices":[{"label":"A","count":3},{"label":"B","count":1}],"ends_at":"2025-01-01T00:00:00Z"}});
+    let poll = fx(&raw).x.poll.unwrap();
+    assert_eq!(poll.total, 4);
+    assert_eq!(poll.ends, Some(1735689600));
+    raw["poll"]["choices"][0]["count"] = serde_json::json!(-1);
+    assert!(fx(&raw).x.poll.is_none());
+}
+
+#[test]
 fn fx_payload_maps_every_field() {
     let post = fx(&json!({
         "url": "https://twitter.com/user/status/1",
