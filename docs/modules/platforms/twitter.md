@@ -50,9 +50,12 @@ Flow (`fetch`, `first_data`, `fx_once`):
    leading `@user` list of the main post's text is dropped as on X (`hide_reply_mentions`, also for a late
    translation), but kept in quotes, in texts made only of mentions and in uses like `@name's`. Before
    sending, `fetch` tries to fill the parent post once directly from X (`official::fetch_plain`, at most
-   `PARENT_INLINE_WAIT` 500 ms) so reply cards go out complete without an "(edited)" mark. Only a reply to
-   the author's own tweet is marked `thread_lookup`. If the parent was not ready in time, `enrich` falls
-   back to FxTwitter (or tries X first only when `reply_to` was just discovered from Fx) alongside the
+   `PARENT_INLINE_WAIT` 500 ms, plus `official::translate_one` when `X_AUTH_TOKEN` is set and the parent
+   needs translation) so reply cards go out complete without an "(edited)" mark. Only a reply to
+   the author's own tweet is marked `thread_lookup`. If the parent was not ready in time or still needs
+   translation, `enrich` falls
+   back to FxTwitter (or tries X first only when `reply_to` was just discovered from Fx and auto-translate
+   is off) alongside the
    thread position (`/2/thread`, `ENRICH_TIMEOUT` 4 s); if a request fails the mark stays on and the next
    share tries again.
 

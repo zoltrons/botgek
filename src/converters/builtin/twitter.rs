@@ -253,7 +253,7 @@ pub async fn fetch(
     let need_badges = fetched.post.x.awaiting_fx && fetched.post.stats.views.is_none();
     let parent_id = missing_parent_id(&fetched.post);
     let (parent, ()) = tokio::join!(
-        async { inline_parent_post(client, parent_id.as_deref()?).await },
+        async { inline_parent_post(client, parent_id.as_deref()?, engine, x_auth_token).await },
         async {
             if need_badges {
                 apply_known_badges(&mut fetched.post).await;
@@ -651,9 +651,25 @@ fn apply_parent(enriched: &mut BuiltinPost, parent: BuiltinPost, engine: &Engine
     }
 }
 
-async fn inline_parent_post(client: &reqwest::Client, id: &str) -> Option<BuiltinPost> {
+async fn inline_parent_post(
+    client: &reqwest::Client,
+    id: &str,
+    engine: &EngineSettings,
+    x_auth_token: Option<&str>,
+) -> Option<BuiltinPost> {
     let mut parent = official::fetch_plain(client, id, PARENT_INLINE_WAIT).await?;
     finish_parent(&mut parent);
+    if post_needs_translation(&parent, engine) && x_auth_token.is_some() {
+        let req = Request {
+            client,
+            url: &parent.url,
+            id,
+            engine,
+            x_auth_token,
+        };
+        parent = official::translate_one(&req, &parent).await;
+        hide_reply_mentions(&mut parent);
+    }
     Some(parent)
 }
 

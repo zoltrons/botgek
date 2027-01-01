@@ -112,7 +112,7 @@ async fn translate(req: &Request<'_>, post: &BuiltinPost) -> BuiltinPost {
     translated
 }
 
-async fn translate_one(req: &Request<'_>, post: &BuiltinPost) -> BuiltinPost {
+pub(super) async fn translate_one(req: &Request<'_>, post: &BuiltinPost) -> BuiltinPost {
     let engine = req.engine;
     let mut post = post.clone();
     let needed = super::needs_translation(
