@@ -1474,7 +1474,7 @@ async fn enrich_and_cache(job: &Enrichment) -> Option<std::sync::Arc<BuiltinPost
         return None;
     }
     let enriched = enrich(&job.client, &job.source, &job.engine).await?;
-    let changed = card_changed(&job.source, &enriched);
+    let changed = card_changed(&job.source, &enriched, job.options.show_metrics);
     let enriched = std::sync::Arc::new(enriched);
     // If the cache still holds the same post, replace it with the completed one, so the next share
     // is complete right away. An incomplete (uncached) result does not enter the cache.
@@ -1534,8 +1534,10 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), r
 
 /// Did enrichment change anything visible? If not, the card is not edited, which avoids a pointless
 /// "(edited)" mark. Only the fields filled by `enrich` are compared.
-fn card_changed(before: &BuiltinPost, after: &BuiltinPost) -> bool {
-    after.reply_to != before.reply_to
+fn card_changed(before: &BuiltinPost, after: &BuiltinPost, show_metrics: bool) -> bool {
+    after.author.verified != before.author.verified
+        || (show_metrics && after.stats != before.stats)
+        || after.reply_to != before.reply_to
         || after.thread_position != before.thread_position
         || after.link_preview != before.link_preview
         || after.translation != before.translation
@@ -2304,10 +2306,10 @@ mod message_tests {
             embed: None,
         });
         let mut after = before.clone();
-        assert!(!card_changed(&before, &after));
+        assert!(!card_changed(&before, &after, true));
         after.custom_card.as_mut().unwrap().components =
             vec![components::text("**En düşük fiyat:** $1")];
-        assert!(card_changed(&before, &after));
+        assert!(card_changed(&before, &after, true));
     }
 
     #[test]
@@ -2375,10 +2377,17 @@ mod message_tests {
         let mut after = post.clone();
         // Only the marker was cleared (e.g. a thread of one post): the card is not edited.
         after.thread_lookup = true;
-        assert!(!card_changed(&post, &after));
+        assert!(!card_changed(&post, &after, true));
 
+        after.stats.views = Some(123);
+        assert!(!card_changed(&post, &after, false));
+        assert!(card_changed(&post, &after, true));
+        after.stats.views = None;
+        after.author.verified = true;
+        assert!(card_changed(&post, &after, false));
+        after.author.verified = false;
         after.thread_position = Some((2, 4));
-        assert!(card_changed(&post, &after));
+        assert!(card_changed(&post, &after, true));
 
         let mut after = post.clone();
         let mut parent = BuiltinPost::new(
@@ -2393,8 +2402,8 @@ mod message_tests {
         };
         parent.text = "text of the parent post".into();
         after.reply_to = Some(Box::new(parent));
-        assert!(card_changed(&before, &after));
-        assert!(!card_changed(&before, &before));
+        assert!(card_changed(&before, &after, true));
+        assert!(!card_changed(&before, &before, true));
 
         // A late translation counts as a reason to update the card.
         let mut translated = post.clone();
@@ -2402,7 +2411,7 @@ mod message_tests {
         translated.translation = Some(Translation {
             source: Some("ja".into()),
         });
-        assert!(card_changed(&post, &translated));
+        assert!(card_changed(&post, &translated, true));
     }
 
     #[test]
