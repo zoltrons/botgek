@@ -7,6 +7,7 @@ use crate::locale::Lang;
 
 pub const ACTION_ROW: u64 = 1;
 pub const BUTTON: u64 = 2;
+pub const STRING_SELECT: u64 = 3;
 pub const SECTION: u64 = 9;
 pub const TEXT_DISPLAY: u64 = 10;
 pub const THUMBNAIL: u64 = 11;

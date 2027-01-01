@@ -622,6 +622,21 @@ async fn toggle_ignored(ctx: &Context, command: &CommandInteraction) {
     reply_ephemeral(ctx, command, content).await;
 }
 
+fn spotify_target(id: &str, kind: &serenity::all::ComponentInteractionDataKind) -> Option<String> {
+    use serenity::all::ComponentInteractionDataKind;
+    match (id.strip_suffix(":jump"), kind) {
+        (None, ComponentInteractionDataKind::Button) => Some(id.to_owned()),
+        (Some(prefix), ComponentInteractionDataKind::StringSelect { values }) => {
+            let [value] = values.as_slice() else {
+                return None;
+            };
+            let page = value.parse::<usize>().ok()?;
+            (page < 25).then(|| format!("{prefix}:{page}"))
+        }
+        _ => None,
+    }
+}
+
 /// Page button of the Spotify track list and the Miniflux "Devamını oku" button: updates the
 /// message in place.
 ///
@@ -705,7 +720,9 @@ async fn edit_card_component(
         } else if custom_id.starts_with(pager::CUSTOM_ID_PREFIX) {
             pager::turn_page(client, config, &engine().await, custom_id, &mut components).await?;
         } else {
-            spotify::turn_page(client, custom_id, &mut components, engine().await.lang).await?;
+            let target = spotify_target(custom_id, &component.data.kind)
+                .ok_or("invalid Spotify selection")?;
+            spotify::turn_page(client, &target, &mut components, engine().await.lang).await?;
         }
         let payload = serde_json::json!({
             "components": components,
@@ -1072,6 +1089,24 @@ mod tests {
         let source = source(&data).expect("the target message must be found");
         assert_eq!(source.content, "bak https://x.com/u/status/1");
         assert_eq!(source.reply_to, Some(MessageId::new(42)));
+    }
+
+    #[test]
+    fn spotify_page_choice_only_replaces_the_page() {
+        use serenity::all::ComponentInteractionDataKind as Kind;
+        let id = "spotify:page:album:abc:jump";
+        let pick = |value: &str| {
+            spotify_target(
+                id,
+                &Kind::StringSelect {
+                    values: vec![value.into()],
+                },
+            )
+        };
+        assert_eq!(pick("2").as_deref(), Some("spotify:page:album:abc:2"));
+        assert!(pick("25").is_none());
+        assert!(pick("other:1").is_none());
+        assert!(spotify_target(id, &Kind::Button).is_none());
     }
 
     #[test]

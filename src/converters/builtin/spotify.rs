@@ -427,12 +427,25 @@ fn build_card(view: &EntityView, open_url: &str, lang: Lang) -> CustomCard {
         None => text(lines.join("\n")),
     };
     let mut components = vec![head];
-    if let Some((list, pager)) =
-        target_from_url(open_url).and_then(|target| track_page(view, &target.kind, &target.id, 0))
+    if let Some(target) = target_from_url(open_url)
+        && let Some((list, pager)) = track_page(view, &target.kind, &target.id, 0)
     {
         components.push(separator(true, 1));
         components.push(list);
         components.extend(pager);
+        let pages = view.tracks.len().div_ceil(TRACKS_PER_PAGE);
+        if (3..=25).contains(&pages) {
+            let options: Vec<_> = (0..pages).map(|n| {
+                let first = n * TRACKS_PER_PAGE + 1;
+                let last = ((n + 1) * TRACKS_PER_PAGE).min(view.tracks.len());
+                json!({"label":format!("{} / {pages}  ·  {first}–{last}",n+1),"value":n.to_string()})
+            }).collect();
+            components.push(row(vec![json!({
+                "type":components::STRING_SELECT,
+                "custom_id":format!("{PAGE_CUSTOM_ID_PREFIX}{}:{}:jump",target.kind,target.id),
+                "placeholder":lang.pick("Sayfaya git","Go to page"),"options":options
+            })]));
+        }
     }
 
     let mut menu = components::overflow_links(vec![
@@ -1003,9 +1016,12 @@ mod tests {
             "spotify:page:playlist:0ej4YNptsYtdPEYN5y4bvc:1"
         );
         assert_eq!(buttons[2]["disabled"], false);
-        // Order: section, divider, list, page, divider, link buttons.
-        assert_eq!(card.components.len(), 6);
-        assert_eq!(card.components[5]["components"][0]["label"], "Spotify");
+        assert_eq!(card.components.len(), 7);
+        let select = &card.components[4]["components"][0];
+        assert_eq!(select["type"], components::STRING_SELECT);
+        assert_eq!(select["options"][2]["label"], "3 / 3  ·  21–23");
+        assert_eq!(select["options"][2]["value"], "2");
+        assert_eq!(card.components[6]["components"][0]["label"], "Spotify");
     }
 
     #[test]

@@ -30,7 +30,7 @@ The 30 second preview becomes an MP4 with the cover and plays on the card.
 
 `CustomCard`: `accent_color` Spotify green (`0x1DB954`), `Section` and `Thumbnail`, `Separator`, and a Spotify button and an overflow menu for
 Apple Music / YouTube Music links in an `Action Row`. Albums and playlists have a track list of 10 per page
-(`TRACKS_PER_PAGE`), names cut at 60 characters. The paging components have fixed ids
+(`TRACKS_PER_PAGE`), names cut at 60 characters. Lists of 3–25 pages also offer a direct page selector. The paging components have fixed ids
 (`TRACK_LIST_COMPONENT_ID` 7301, `PAGER_COMPONENT_ID` 7302); the page indicator uses the id `spotify:noop`.
 With a video `video_components` is used (compact title without thumbnail), because the video shows the cover.
 
