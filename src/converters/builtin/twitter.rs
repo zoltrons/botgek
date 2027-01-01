@@ -31,6 +31,13 @@ use crate::settings::EngineSettings;
 
 mod official;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct XDetails {
+    pub bookmarks: Option<u64>,
+    /// X can supply views before the shared Fx response supplies other fields.
+    awaiting_fx: bool,
+}
+
 const FXTWITTER_URL: &str = "https://api.fxtwitter.com";
 const VXTWITTER_URL: &str = "https://api.vxtwitter.com";
 
@@ -191,9 +198,10 @@ pub async fn fetch(
         cacheable: !from_fallback && !translation_missing(&post, engine),
         post,
     };
+    fetched.post.x.awaiting_fx = from_fallback != engine.x_alternative_source;
     fetched.post.thread_lookup = looks_like_thread(&fetched.post);
     // Fx data (the fallback of the alternative source) and Vx data completed by X have the marks.
-    let need_badges = from_fallback != engine.x_alternative_source && has_gaps(&fetched.post);
+    let need_badges = fetched.post.x.awaiting_fx && fetched.post.stats.views.is_none();
     let parent_id = missing_parent_id(&fetched.post);
     let (parent, ()) = tokio::join!(
         async { inline_parent_post(client, parent_id.as_deref()?).await },
@@ -420,6 +428,7 @@ pub async fn enrich(
     let mut enriched = post.clone();
     if let Some(full) = full {
         complete_from_fx(&mut enriched, &full, engine);
+        enriched.x.awaiting_fx = false;
     }
     let parent = match parent {
         Some(parent) => Some(parent),
@@ -460,13 +469,17 @@ pub fn needs_enrichment(post: &BuiltinPost, engine: &EngineSettings) -> bool {
 /// Did the card go out with plain Vx data? Vx has no view count; an old tweet without views on Fx also
 /// matches, but that costs only one background request (the card is not edited).
 fn has_gaps(post: &BuiltinPost) -> bool {
-    post.stats.views.is_none()
+    post.x.awaiting_fx || post.stats.views.is_none()
 }
 
 /// Fills Vx's gaps from Fx: views, verified mark, community note and cut-off long text. The text changes only if
 /// Fx's text continues Vx's: a mere formatting difference must not trigger an edit.
 fn fill_gaps(post: &mut BuiltinPost, full: &BuiltinPost) {
     post.stats.views = post.stats.views.or(full.stats.views);
+    post.x.bookmarks = post.x.bookmarks.or(full.x.bookmarks);
+    if post.stats.quotes == 0 {
+        post.stats.quotes = full.stats.quotes;
+    }
     post.author.verified |= full.author.verified;
     if post.community_note.is_none() {
         post.community_note.clone_from(&full.community_note);
@@ -921,6 +934,7 @@ struct FxTweet {
     retweets: u64,
     replies: u64,
     quotes: u64,
+    bookmarks: Option<u64>,
     views: Option<u64>,
     possibly_sensitive: bool,
     community_note: Option<FxText>,
@@ -1030,6 +1044,7 @@ fn fx_to_post(tweet: &FxTweet, fallback_url: &str, engine: &EngineSettings) -> B
         quotes: tweet.quotes,
         views: tweet.views,
     };
+    post.x.bookmarks = tweet.bookmarks.filter(|n| *n > 0);
     post.sensitive = tweet.possibly_sensitive;
     post.community_note = tweet
         .community_note

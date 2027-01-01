@@ -1536,7 +1536,8 @@ async fn edit_enriched(job: &Enrichment, enriched: &BuiltinPost) -> Result<(), r
 /// "(edited)" mark. Only the fields filled by `enrich` are compared.
 fn card_changed(before: &BuiltinPost, after: &BuiltinPost, show_metrics: bool) -> bool {
     after.author.verified != before.author.verified
-        || (show_metrics && after.stats != before.stats)
+        || (show_metrics
+            && (after.stats != before.stats || after.x.bookmarks != before.x.bookmarks))
         || after.reply_to != before.reply_to
         || after.thread_position != before.thread_position
         || after.link_preview != before.link_preview

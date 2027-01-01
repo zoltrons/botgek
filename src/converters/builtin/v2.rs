@@ -1548,7 +1548,7 @@ fn metrics_line(
     options: &RenderOptions,
     emojis: &EmojiSettings,
 ) -> Option<String> {
-    if !options.show_metrics || post.stats.is_empty() {
+    if !options.show_metrics || (post.stats.is_empty() && post.x.bookmarks.is_none()) {
         return None;
     }
 
@@ -1599,6 +1599,9 @@ fn metrics_line(
     }
     if stats.likes > 0 {
         parts.push(format!("{} {}", emojis.likes(), format_count(stats.likes)));
+    }
+    if let Some(count) = post.x.bookmarks {
+        parts.push(format!("🔖 {}", format_count(count)));
     }
     if let Some(views) = stats.views.filter(|views| *views > 0) {
         parts.push(format!("{} {}", emojis.views(), format_count(views)));
@@ -2560,6 +2563,20 @@ mod tests {
                 .iter()
                 .any(|text| text == "-# 🔎 Topluluk Notu\nReddit note\nSecond line")
         );
+    }
+
+    #[test]
+    fn bookmarks_can_be_the_only_visible_metric() {
+        let mut post = sample_post();
+        post.stats = Stats::default();
+        post.x.bookmarks = Some(42);
+        assert_eq!(
+            metrics_line(&post, &options(), &emojis()).as_deref(),
+            Some("-# 🔖 42")
+        );
+        let mut quiet = options();
+        quiet.show_metrics = false;
+        assert!(metrics_line(&post, &quiet, &emojis()).is_none());
     }
 
     #[test]

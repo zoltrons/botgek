@@ -57,7 +57,7 @@ fn fx_payload_maps_every_field() {
         "lang": "en",
         "created_timestamp": 1_714_998_896,
         "author": { "name": " ", "screen_name": "user", "verification": { "verified": true } },
-        "likes": 1, "retweets": 2, "replies": 3, "quotes": 4, "views": 5,
+        "bookmarks": 123, "likes": 1, "retweets": 2, "replies": 3, "quotes": 4, "views": 5,
         "community_note": { "text": " Readers added context " },
         "replying_to": "calif_io", "replying_to_status": "21",
         "media": { "all": [
@@ -73,6 +73,7 @@ fn fx_payload_maps_every_field() {
     }));
     assert_eq!(post.url, "https://x.com/user/status/1");
     assert_eq!(post.text, "Hello");
+    assert_eq!(post.x.bookmarks, Some(123));
     assert_eq!(
         post.author.name, "user",
         "an empty name falls back to the username"

@@ -131,6 +131,7 @@ pub struct BuiltinPost {
     /// Unix seconds.
     pub created_at: Option<i64>,
     pub stats: Stats,
+    pub(super) x: super::twitter::XDetails,
     pub media: Vec<Media>,
     /// Quote chain, limited by the adapter.
     pub quote: Option<Box<BuiltinPost>>,
@@ -164,6 +165,7 @@ impl BuiltinPost {
             text: String::new(),
             created_at: None,
             stats: Stats::default(),
+            x: super::twitter::XDetails::default(),
             media: Vec::new(),
             quote: None,
             reply_to: None,
