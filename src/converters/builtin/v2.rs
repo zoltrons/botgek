@@ -1493,7 +1493,6 @@ fn x_media_caption(card: &V2Card<'_>) -> Option<String> {
     }
     let lang = card.options.lang;
     match card.post.media.as_slice() {
-        [] => None,
         [item] if item.kind == MediaKind::Gif => Some("GIF".into()),
         [item] if item.kind == MediaKind::Video => {
             let mut fields = Vec::new();
@@ -1508,7 +1507,7 @@ fn x_media_caption(card: &V2Card<'_>) -> Option<String> {
             }
             (!fields.is_empty()).then(|| fields.join(" · "))
         }
-        [_] => None,
+        [] | [_] => None,
         items => {
             let count = items.len();
             Some(if items.iter().all(|m| m.kind == MediaKind::Image) {
