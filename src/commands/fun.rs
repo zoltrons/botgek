@@ -916,6 +916,37 @@ fn duel_click(id: &str, code: &str, clicker: UserId, lang: Lang) -> (Value, Opti
     }
 }
 
+fn duel_history(duel: &Duel) -> Value {
+    let [a, b] = duel.players;
+    let lang = duel.lang;
+    let first = duel.rounds.len().saturating_sub(5);
+    let lines = duel.rounds[first..]
+        .iter()
+        .enumerate()
+        .map(|(offset, (x, y))| {
+            let outcome = if x.beats(*y) {
+                format!("<@{a}> · {}", x.flavor(lang))
+            } else if y.beats(*x) {
+                format!("<@{b}> · {}", y.flavor(lang))
+            } else {
+                lang.pick("🤝 Berabere", "🤝 Tie").to_string()
+            };
+            format!(
+                "`{}.` {} vs {} → {outcome}",
+                first + offset + 1,
+                x.emoji(),
+                y.emoji()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if duel.result.is_some() {
+        components::collapsible(lang.pick("Tur geçmişi", "Round history"), vec![text(lines)])
+    } else {
+        text(format!("**{}**\n{lines}", lang.pick("Turlar", "Rounds")))
+    }
+}
+
 fn duel_card(id: u64, duel: &Duel) -> Value {
     let [a, b] = duel.players;
     let lang = duel.lang;
@@ -950,31 +981,7 @@ fn duel_card(id: u64, duel: &Duel) -> Value {
     children.push(text(board));
 
     if !duel.rounds.is_empty() {
-        let first = duel.rounds.len().saturating_sub(5);
-        let lines = duel.rounds[first..]
-            .iter()
-            .enumerate()
-            .map(|(offset, (x, y))| {
-                let outcome = if x.beats(*y) {
-                    format!("<@{a}> · {}", x.flavor(lang))
-                } else if y.beats(*x) {
-                    format!("<@{b}> · {}", y.flavor(lang))
-                } else {
-                    lang.pick("🤝 Berabere", "🤝 Tie").to_string()
-                };
-                format!(
-                    "`{}.` {} vs {} → {outcome}",
-                    first + offset + 1,
-                    x.emoji(),
-                    y.emoji()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        children.push(text(format!(
-            "**{}**\n{lines}",
-            lang.pick("Turlar", "Rounds")
-        )));
+        children.push(duel_history(duel));
     }
 
     let mut accent = 0x5865F2;
@@ -2543,6 +2550,15 @@ mod tests {
             })
         );
         assert_eq!(duel.rounds.len(), 3);
+        let card = duel_card(1, &duel);
+        let history = &card["components"][0]["components"][3];
+        assert_eq!(history["items"][0]["label"], "Tur geçmişi");
+        assert!(
+            history["items"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("3.")
+        );
     }
 
     #[test]
