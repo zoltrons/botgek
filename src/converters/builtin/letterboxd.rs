@@ -1714,13 +1714,13 @@ fn profile_card(profile: &Profile, lang: Lang) -> CustomCard {
         )));
     }
     if !profile.recent.is_empty() {
-        let mut lines = vec![format!(
-            "**{}**",
-            lang.pick("Son etkinlik", "Recent activity")
-        )];
+        let mut lines = Vec::new();
         lines.extend(profile.recent.iter().map(activity_line));
         lines.extend(activity_legend(&profile.recent, lang));
-        components.push(text(lines.join("\n")));
+        components.push(components::collapsible(
+            lang.pick("Son etkinlik", "Recent activity"),
+            vec![text(lines.join("\n"))],
+        ));
     }
 
     let buttons = vec![
@@ -2550,6 +2550,12 @@ mod tests {
         let profile = parse_profile(PROFILE_HTML, &profile_target()).unwrap();
         let card = profile_card(&profile, Lang::Tr);
         assert_eq!(card.accent_color, Some(LETTERBOXD_BLUE));
+        assert!(
+            card.components
+                .iter()
+                .any(|c| c["type"] == components::COLLAPSIBLE
+                    && c["items"][0]["label"] == "Son etkinlik")
+        );
         assert_eq!(card.components[0]["type"], components::SECTION);
         assert_eq!(
             card.components[0]["accessory"]["type"],
