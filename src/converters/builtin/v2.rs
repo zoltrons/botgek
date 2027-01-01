@@ -708,6 +708,11 @@ fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
     if let Some(metrics) = metrics_line(card.post, card.options, card.emojis) {
         children.push(text(metrics));
     }
+    if card.post.platform == Platform::Twitter
+        && let Some(button) = pager::thread_button(card.post, hidden, card.options.lang)
+    {
+        children.push(components::row(vec![button]));
+    }
     children.push(text(meta_line(card)));
 
     if x_len > 0 {
@@ -3143,6 +3148,7 @@ mod tests {
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         let cards = containers(&payload);
         assert_eq!(cards.len(), 2, "parent container + main reply container");
+        assert!(payload.to_string().contains("rtext:0:a:thread/1/1"));
         assert_eq!(
             cards[0]["components"][0]["content"],
             "-# Thread'in devamı · [önceki gönderi ↗](https://x.com/Culture3ase/status/0)"

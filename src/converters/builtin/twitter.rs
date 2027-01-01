@@ -629,16 +629,47 @@ struct FxThreadItem {
 /// `None`: the request failed (the next share tries again). `Some(None)`: the thread is a single
 /// post.
 async fn thread_position(client: &reqwest::Client, id: &str) -> Option<Option<(u32, u32)>> {
+    let ids = thread_ids(client, id).await?;
+    Some(position_in(ids.iter().map(String::as_str), id))
+}
+
+/// Reuse the position lookup for reader clicks without caching private response state.
+pub(super) async fn thread_ids(
+    client: &reqwest::Client,
+    id: &str,
+) -> Option<std::sync::Arc<Vec<String>>> {
+    type Ids = std::sync::Arc<Vec<String>>;
+    static THREADS: LazyLock<moka::sync::Cache<String, Ids>> = LazyLock::new(|| {
+        moka::sync::Cache::builder()
+            .max_capacity(256)
+            .time_to_live(Duration::from_secs(300))
+            .build()
+    });
+    if !valid_id(id) {
+        return None;
+    }
+    if let Some(ids) = THREADS.get(id) {
+        return Some(ids);
+    }
     let url = format!("{FXTWITTER_URL}/2/thread/{id}");
     let thread: FxThread = tokio::time::timeout(ENRICH_TIMEOUT, super::get_json(client, &url))
         .await
         .ok()?
         .inspect_err(|err| debug!("X thread position could not be fetched ({id}): {err}"))
         .ok()?;
-    Some(position_in(
-        thread.thread.iter().map(|item| item.id.as_str()),
-        id,
-    ))
+    let ids: Ids = std::sync::Arc::new(thread.thread.into_iter().map(|item| item.id).collect());
+    if ids.len() > 1000
+        || !ids.iter().all(|item| valid_id(item))
+        || !ids.iter().any(|item| item == id)
+    {
+        return None;
+    }
+    THREADS.insert(id.to_owned(), ids.clone());
+    Some(ids)
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    (1..=25).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// 1-based position and total; `None` if the list has one item.

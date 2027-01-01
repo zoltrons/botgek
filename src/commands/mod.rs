@@ -697,7 +697,18 @@ async fn edit_card_component(
     };
     let result = async {
         if reading {
-            let payload = pager::text_page(client, config, &engine().await, custom_id).await?;
+            let selected;
+            let target =
+                if let serenity::all::ComponentInteractionDataKind::StringSelect { values } =
+                    &component.data.kind
+                {
+                    selected = pager::thread_selection(custom_id, values)
+                        .ok_or("invalid thread selection")?;
+                    &selected
+                } else {
+                    custom_id
+                };
+            let payload = pager::text_page(client, config, &engine().await, target).await?;
             return raw::edit_interaction_response(
                 client,
                 application_id,

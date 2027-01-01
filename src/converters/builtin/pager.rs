@@ -169,6 +169,70 @@ pub fn text_button(url: &str, hidden: bool, label: &str) -> Option<Value> {
     Some(action_button(label, id, false))
 }
 
+pub(super) fn thread_button(post: &BuiltinPost, hidden: bool, lang: Lang) -> Option<Value> {
+    let (_, total) = post.thread_position.filter(|(_, n)| *n > 1)?;
+    let path = twitter::compact_path(&post.url)?;
+    let id = path.strip_prefix("i/status/")?;
+    let label = lang.pick(
+        format!("Zinciri oku · {total}"),
+        format!("Read thread · {total}"),
+    );
+    let flag = if hidden { 's' } else { 'a' };
+    Some(action_button(
+        &label,
+        format!("rtext:0:{flag}:thread/{id}/{id}"),
+        false,
+    ))
+}
+
+fn thread_controls(
+    ids: &[String],
+    index: usize,
+    anchor: &str,
+    flag: &str,
+    lang: Lang,
+) -> Vec<Value> {
+    let prefix = format!("rtext:0:{flag}:thread/{anchor}/");
+    let mut rows = vec![nav_row(
+        index,
+        ids.len(),
+        |n| {
+            if n == index {
+                "rtext:thread:edge".to_string()
+            } else {
+                format!("{prefix}{}", ids[n])
+            }
+        },
+        "rtext:thread",
+    )];
+    if ids.len() > 2 {
+        let start = index.saturating_sub(12).min(ids.len().saturating_sub(25));
+        let options: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(25)
+            .map(|(n, id)| {
+                let label = lang.pick(format!("{}. gönderi", n + 1), format!("Post {}", n + 1));
+                json!({"label":label,"value":id,"default":n==index})
+            })
+            .collect();
+        rows.push(components::row(vec![
+            json!({"type":components::STRING_SELECT,
+            "custom_id":format!("{prefix}pick"),"options":options,
+            "placeholder":lang.pick("Gönderiye git","Go to post")}),
+        ]));
+    }
+    rows
+}
+
+pub fn thread_selection(id: &str, values: &[String]) -> Option<String> {
+    let [selected] = values else { return None };
+    let prefix = id.strip_suffix("pick")?;
+    (prefix.contains(":thread/") && twitter::valid_id(selected))
+        .then(|| format!("{prefix}{selected}"))
+}
+
 /// Click on a [`text_button`] or a page: fetches the post again and returns the message body of that
 /// page.
 pub async fn text_page(
@@ -185,7 +249,26 @@ pub async fn text_page(
         return Err("invalid text id".into());
     };
     let page: usize = page.parse().map_err(|_| "invalid page")?;
-    let url = text_url(path).ok_or("invalid post path")?;
+    if !matches!(flag, "a" | "s") {
+        return Err("invalid visibility".into());
+    }
+    let mut controls = Vec::new();
+    let url = if let Some(thread) = path.strip_prefix("thread/") {
+        let (anchor, target) = thread.split_once('/').ok_or("invalid thread path")?;
+        let ids = twitter::thread_ids(client, anchor)
+            .await
+            .ok_or("thread unavailable")?;
+        let index = ids
+            .iter()
+            .position(|id| id == target)
+            .ok_or("post missing from thread")?;
+        if ids.len() > 1 {
+            controls = thread_controls(&ids, index, anchor, flag, engine.lang);
+        }
+        format!("https://x.com/i/status/{target}")
+    } else {
+        text_url(path).ok_or("invalid post path")?
+    };
     let parsed = parse_message(&url).ok_or("link could not be parsed")?;
     let mut post = super::fetch(client, &parsed, engine, config).await?;
     // The fast X fallback has no translation, but the card may show one: wait for it here.
@@ -204,7 +287,14 @@ pub async fn text_page(
     let mut pages = paginate(&text, TEXT_PAGE_CHARS);
     close_spoilers(&mut pages);
     let hidden = flag == "s" || post.sensitive || post.source_spoiler;
-    Ok(text_payload(&post, &pages, page, hidden, path))
+    let mut payload = text_payload(&post, &pages, page, hidden, path);
+    if !controls.is_empty() {
+        payload["components"]
+            .as_array_mut()
+            .ok_or("missing reader components")?
+            .extend(controls);
+    }
+    Ok(payload)
 }
 
 fn text_payload(
@@ -223,7 +313,14 @@ fn text_payload(
         .unwrap_or(&post.author.name);
     // An embed title cannot be a spoiler: on a hidden post the title is hidden together with the
     // text.
-    let title = truncate_chars(title, EMBED_TITLE_LIMIT);
+    let title = truncate_chars(
+        title,
+        if post.platform == Platform::Twitter {
+            120
+        } else {
+            EMBED_TITLE_LIMIT
+        },
+    );
     let title = title.as_str();
     let embed = if spoiler {
         let body = format!("**{}**\n{}", escape_markdown(title), pages[page]);
@@ -246,7 +343,7 @@ fn text_payload(
             &format!("{TEXT_CUSTOM_ID_PREFIX}i"),
         ));
     }
-    if post.platform == Platform::Twitter && !post.media.is_empty() {
+    if post.platform == Platform::Twitter {
         let body = if spoiler {
             embed["description"]
                 .as_str()
@@ -438,6 +535,25 @@ mod tests {
         let items = children[1]["items"].as_array().unwrap();
         assert!(items.iter().all(|item| item["spoiler"] == true));
         assert!(items[0].get("description").is_none());
+    }
+
+    #[test]
+    fn thread_reader_keeps_selection_bounded_and_private() {
+        let ids: Vec<_> = (1..=50).map(|n| n.to_string()).collect();
+        let rows = thread_controls(&ids, 49, "12", "s", Lang::Tr);
+        let nav = &rows[0]["components"];
+        assert_eq!(nav[0]["custom_id"], "rtext:0:s:thread/12/49");
+        assert_eq!(nav[2]["disabled"], true);
+        let menu = &rows[1]["components"][0];
+        assert_eq!(menu["options"].as_array().unwrap().len(), 25);
+        let id = menu["custom_id"].as_str().unwrap();
+        assert_eq!(
+            thread_selection(id, &["26".into()]).as_deref(),
+            Some("rtext:0:s:thread/12/26")
+        );
+        assert!(thread_selection(id, &["../1".into()]).is_none());
+        assert!(thread_selection(id, &[]).is_none());
+        assert!(components::fits_message(&json!({"components":rows})));
     }
 
     #[test]
