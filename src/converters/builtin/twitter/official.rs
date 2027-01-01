@@ -279,7 +279,9 @@ fn to_post(tweet: Tweet) -> Option<BuiltinPost> {
     post.text = expand_links(&text, &entities.urls, &quote_link);
     post.language = non_empty(legacy.lang.as_deref());
     post.sensitive = legacy.possibly_sensitive;
+    post.stats.quotes = legacy.quote_count;
     post.stats.views = views.count.and_then(|count| count.parse().ok());
+    post.x.bookmarks = legacy.bookmark_count.filter(|&n| n > 0);
     post.community_note =
         birdwatch_pivot.and_then(|note| non_empty(Some(note.subtitle.text.as_str())));
     post.media = legacy
@@ -443,6 +445,8 @@ struct Legacy {
     full_text: String,
     lang: Option<String>,
     possibly_sensitive: bool,
+    bookmark_count: Option<u64>,
+    quote_count: u64,
     entities: Entities,
     extended_entities: MediaEntities,
     in_reply_to_screen_name: Option<String>,

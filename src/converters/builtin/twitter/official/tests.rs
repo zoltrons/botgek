@@ -23,6 +23,7 @@ fn long_post_keeps_its_late_link_and_the_quote_is_complete() {
         "core": user("Film", true),
         "legacy": {
             "full_text": "Halle &amp; Famke…", "lang": "en", "entities": {},
+            "bookmark_count": 24, "quote_count": 3,
             "quoted_status_permalink": { "url": "https://t.co/quote" }
         },
         "note_tweet": { "note_tweet_results": { "result": {
@@ -47,6 +48,8 @@ fn long_post_keeps_its_late_link_and_the_quote_is_complete() {
     assert_eq!(post.url, "https://x.com/Film/status/1");
     assert!(post.author.verified);
     assert_eq!(post.stats.views, Some(533_047));
+    assert_eq!(post.stats.quotes, 3);
+    assert_eq!(post.x.bookmarks, Some(24));
     assert_eq!(post.community_note.as_deref(), Some("Context"));
     let quote = post.quote.unwrap();
     assert_eq!(
