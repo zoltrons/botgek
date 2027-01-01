@@ -684,6 +684,9 @@ fn generic_children(card: &V2Card<'_>, outside: usize) -> Vec<Value> {
             quote_start
         };
         children.insert(at, gallery);
+        if let Some(caption) = x_media_caption(card) {
+            children.insert(at + 1, text(format!("-# {caption}")));
+        }
         // Only images with a remote URL are paged (not downloaded `attachment://` files).
         if !nested_has_thumbnail
             && card
@@ -1375,6 +1378,39 @@ fn quote_component(
         .collect::<Vec<_>>()
         .join("\n");
     Some(text(content))
+}
+
+fn x_media_caption(card: &V2Card<'_>) -> Option<String> {
+    if card.post.platform != Platform::Twitter || hidden(card) {
+        return None;
+    }
+    let lang = card.options.lang;
+    match card.post.media.as_slice() {
+        [] => None,
+        [item] if item.kind == MediaKind::Gif => Some("GIF".into()),
+        [item] if item.kind == MediaKind::Video => {
+            let mut fields = Vec::new();
+            if let Some(s) = item.duration.filter(|&s| s > 0) {
+                fields.push(format!("{}:{:02}", s / 60, s % 60));
+            }
+            if let (Some(w), Some(h)) = (item.width, item.height)
+                && w > 0
+                && h > 0
+            {
+                fields.push(format!("{w}×{h}"));
+            }
+            (!fields.is_empty()).then(|| fields.join(" · "))
+        }
+        [_] => None,
+        items => {
+            let count = items.len();
+            Some(if items.iter().all(|m| m.kind == MediaKind::Image) {
+                lang.pick(format!("{count} fotoğraf"), format!("{count} photos"))
+            } else {
+                lang.pick(format!("{count} medya"), format!("{count} media items"))
+            })
+        }
+    }
 }
 
 /// Thumbnail of the quote's first media (cover for a video; Thumbnail does not take videos) and its
@@ -3031,6 +3067,7 @@ mod tests {
             "the uploaded file must be listed in the payload"
         );
 
+        assert!(texts(&payload).iter().any(|s| s == "-# 0:12 · 1280×720"));
         let meta = texts(&payload).pop().unwrap();
         assert!(
             !meta.contains("Videoyu aç"),
