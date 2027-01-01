@@ -393,11 +393,61 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         top.extend(custom.buttons.iter().cloned());
     }
 
-    json!({
+    let mut payload = json!({
         "flags": COMPONENTS_V2_FLAG,
         "components": top,
         "attachments": attachments_json(card.resolved),
-    })
+    });
+    if let Some(actions) = x_links(card)
+        && let Some(parts) = payload["components"].as_array_mut()
+    {
+        parts.push(actions);
+        if !components::fits_message(&payload) {
+            payload["components"]
+                .as_array_mut()
+                .expect("component list")
+                .pop();
+        }
+    }
+    payload
+}
+
+fn x_links(card: &V2Card<'_>) -> Option<Value> {
+    let post = card.post;
+    if post.platform != Platform::Twitter || hidden(card) || post.custom_card.is_some() {
+        return None;
+    }
+    let lang = card.options.lang;
+    let mut links = Vec::new();
+    if let Some(profile) = post.author.profile_url.as_deref() {
+        links.push((lang.pick("Profili aç", "Open profile"), profile));
+    }
+    for (item, label) in [
+        (
+            post.reply_to.as_deref(),
+            lang.pick("Önceki gönderi", "Previous post"),
+        ),
+        (
+            post.quote.as_deref().filter(|_| card.options.show_quote),
+            lang.pick("Alıntıyı aç", "Open quote"),
+        ),
+    ] {
+        if let Some(item) = item.filter(|p| !p.sensitive && !p.source_spoiler) {
+            links.push((label, item.url.as_str()));
+        }
+    }
+    let valid = |url: &str| {
+        url.len() <= 512
+            && (url.starts_with("https://x.com/") || url.starts_with("https://twitter.com/"))
+    };
+    links.retain(|(_, url)| valid(url));
+    if links.len() < 2 || !valid(&post.url) {
+        return None;
+    }
+    Some(components::row(vec![
+        components::link_button(lang.pick("X’te aç", "Open on X"), &post.url, None),
+        components::overflow_links(links),
+    ]))
 }
 
 /// Components of a platform-specific card. A video produced for sending (Spotify: cover + 30 s
@@ -2597,6 +2647,29 @@ mod tests {
             "the card must not have a brand line: {meta}"
         );
         assert!(!meta.contains("<https://"), "no link tricks: {meta}");
+    }
+
+    #[test]
+    fn x_menu_only_offers_visible_destinations() {
+        let mut post = sample_post();
+        let mut quote = post.clone();
+        quote.url = "https://x.com/other/status/22".into();
+        post.quote = Some(Box::new(quote));
+        let mut opts = options();
+        opts.show_quote = true;
+        let render = |post: &BuiltinPost| {
+            build_payload(&card(post, &opts, &ResolvedMedia::default(), &emojis()))
+        };
+        let payload = render(&post);
+        assert!(components::fits_message(&payload));
+        let menu = &payload["components"][1]["components"][1];
+        assert_eq!(menu["type"], components::OVERFLOW_MENU);
+        assert_eq!(
+            menu["groups"][0]["components"][1]["url"],
+            "https://x.com/other/status/22"
+        );
+        post.quote.as_mut().unwrap().sensitive = true;
+        assert_eq!(render(&post)["components"].as_array().unwrap().len(), 1);
     }
 
     #[test]
