@@ -331,6 +331,12 @@ const QUOTE: EmojiSpec = EmojiSpec {
         "<:quote:1572251429920309268>",
     ],
 };
+const BOOKMARKS: EmojiSpec = EmojiSpec {
+    custom: "<:bookmark:1588500818674323456>",
+    unicode: "🔖",
+    names: &["bookmark", "bookmarks"],
+    retired: &[],
+};
 
 /// Custom emoji set of the Components V2 card. An empty field falls back to Unicode, so cards do
 /// not break in servers without the emoji.
@@ -347,6 +353,7 @@ pub struct EmojiSettings {
     pub instagram: String,
     pub reddit: String,
     pub quote: String,
+    pub bookmarks: String,
 }
 
 impl Default for EmojiSettings {
@@ -363,6 +370,7 @@ impl Default for EmojiSettings {
             instagram: custom(INSTAGRAM),
             reddit: custom(REDDIT),
             quote: custom(QUOTE),
+            bookmarks: custom(BOOKMARKS),
         }
     }
 }
@@ -382,6 +390,7 @@ impl EmojiSettings {
             (&mut self.instagram, &INSTAGRAM),
             (&mut self.reddit, &REDDIT),
             (&mut self.quote, &QUOTE),
+            (&mut self.bookmarks, &BOOKMARKS),
         ] {
             *value = resolve_emoji(value, spec, "").to_string();
         }
@@ -409,6 +418,10 @@ impl EmojiSettings {
 
     pub fn quote(&self) -> &str {
         resolve_emoji(&self.quote, &QUOTE, QUOTE.unicode)
+    }
+
+    pub fn bookmarks(&self) -> &str {
+        resolve_emoji(&self.bookmarks, &BOOKMARKS, BOOKMARKS.unicode)
     }
 
     /// Platform marks: `None` without an emoji (the platform name is shown instead).

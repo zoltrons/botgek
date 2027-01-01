@@ -1824,7 +1824,7 @@ fn metrics_line(
         parts.push(format!("{} {}", emojis.likes(), format_count(stats.likes)));
     }
     if let Some(count) = post.x.bookmarks {
-        parts.push(format!("🔖 {}", format_count(count)));
+        parts.push(format!("{} {}", emojis.bookmarks(), format_count(count)));
     }
     if let Some(views) = stats.views.filter(|views| *views > 0) {
         parts.push(format!("{} {}", emojis.views(), format_count(views)));
@@ -2865,13 +2865,14 @@ mod tests {
         let mut post = sample_post();
         post.stats = Stats::default();
         post.x.bookmarks = Some(42);
+        let emojis = emojis();
         assert_eq!(
-            metrics_line(&post, &options(), &emojis()).as_deref(),
-            Some("-# 🔖 42")
+            metrics_line(&post, &options(), &emojis).as_deref(),
+            Some(format!("-# {} 42", emojis.bookmarks())).as_deref()
         );
         let mut quiet = options();
         quiet.show_metrics = false;
-        assert!(metrics_line(&post, &quiet, &emojis()).is_none());
+        assert!(metrics_line(&post, &quiet, &emojis).is_none());
     }
 
     #[test]
@@ -3278,6 +3279,7 @@ mod tests {
             instagram: String::new(),
             reddit: String::new(),
             quote: String::new(),
+            bookmarks: String::new(),
         };
         let payload = build_payload(&card(&post, &options, &ResolvedMedia::default(), &emojis));
         let lines = texts(&payload);
