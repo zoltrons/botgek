@@ -447,77 +447,11 @@ fn components_payload(card: &V2Card<'_>) -> Value {
         top.extend(custom.buttons.iter().cloned());
     }
 
-    let mut payload = json!({
+    json!({
         "flags": COMPONENTS_V2_FLAG,
         "components": top,
         "attachments": attachments_json(card.resolved),
-    });
-    // Keep Overflow Menu (type 25) inside the Container: serenity 0.12 deserializes top-level
-    // Action Rows strictly and drops INTERACTION_CREATE events if one contains type 25.
-    if let Some(actions) = x_links(card)
-        && let Some(container) = payload["components"].as_array_mut().and_then(|parts| {
-            parts
-                .iter_mut()
-                .rev()
-                .find(|c| c["type"] == components::CONTAINER)
-        })
-        && let Some(children) = container["components"].as_array_mut()
-        && children.len() < MAX_CONTAINER_CHILDREN
-    {
-        children.push(actions);
-        if !components::fits_message(&payload) {
-            payload["components"]
-                .as_array_mut()
-                .and_then(|parts| {
-                    parts
-                        .iter_mut()
-                        .rev()
-                        .find(|c| c["type"] == components::CONTAINER)
-                })
-                .and_then(|c| c["components"].as_array_mut())
-                .expect("container components")
-                .pop();
-        }
-    }
-    payload
-}
-
-fn x_links(card: &V2Card<'_>) -> Option<Value> {
-    let post = card.post;
-    if post.platform != Platform::Twitter || hidden(card) || post.custom_card.is_some() {
-        return None;
-    }
-    let lang = card.options.lang;
-    let mut links = Vec::new();
-    if let Some(profile) = post.author.profile_url.as_deref() {
-        links.push((lang.pick("Profili aç", "Open profile"), profile));
-    }
-    for (item, label) in [
-        (
-            post.reply_to.as_deref(),
-            lang.pick("Önceki gönderi", "Previous post"),
-        ),
-        (
-            post.quote.as_deref().filter(|_| card.options.show_quote),
-            lang.pick("Alıntıyı aç", "Open quote"),
-        ),
-    ] {
-        if let Some(item) = item.filter(|p| !p.sensitive && !p.source_spoiler) {
-            links.push((label, item.url.as_str()));
-        }
-    }
-    let valid = |url: &str| {
-        url.len() <= 512
-            && (url.starts_with("https://x.com/") || url.starts_with("https://twitter.com/"))
-    };
-    links.retain(|(_, url)| valid(url));
-    if links.len() < 2 || !valid(&post.url) {
-        return None;
-    }
-    Some(components::row(vec![
-        components::link_button(lang.pick("X’te aç", "Open on X"), &post.url, None),
-        components::overflow_links(links),
-    ]))
+    })
 }
 
 /// Components of a platform-specific card. A video produced for sending (Spotify: cover + 30 s
@@ -2739,42 +2673,6 @@ mod tests {
             "the card must not have a brand line: {meta}"
         );
         assert!(!meta.contains("<https://"), "no link tricks: {meta}");
-    }
-
-    #[test]
-    fn x_menu_only_offers_visible_destinations() {
-        let mut post = sample_post();
-        let mut quote = post.clone();
-        quote.url = "https://x.com/other/status/22".into();
-        post.quote = Some(Box::new(quote));
-        let mut opts = options();
-        opts.show_quote = true;
-        let render = |post: &BuiltinPost| {
-            build_payload(&card(post, &opts, &ResolvedMedia::default(), &emojis()))
-        };
-        let payload = render(&post);
-        assert!(components::fits_message(&payload));
-        // Top-level must not hold an Action Row with Overflow Menu (type 25), or serenity 0.12
-        // fails to deserialize INTERACTION_CREATE events for every button on the message.
-        assert!(
-            payload["components"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|c| c["type"] != components::ACTION_ROW)
-        );
-        let menu = &components(&payload).last().unwrap()["components"][1];
-        assert_eq!(menu["type"], components::OVERFLOW_MENU);
-        assert_eq!(
-            menu["groups"][0]["components"][1]["url"],
-            "https://x.com/other/status/22"
-        );
-        post.quote.as_mut().unwrap().sensitive = true;
-        assert!(
-            components(&render(&post))
-                .iter()
-                .all(|c| c["components"][1]["type"] != components::OVERFLOW_MENU)
-        );
     }
 
     #[test]
