@@ -856,10 +856,23 @@ fn quote_more(card: &V2Card<'_>, quote: &BuiltinPost, hidden: bool) -> Option<Va
         + REDDIT_FOOTER_RESERVE;
     let cut_by_limit =
         total > CUMULATIVE_TEXT_LIMIT && posts().all(|post| chars(post) <= chars(quote));
-    if lines.count() <= QUOTE_LINES && !cut_by_limit {
-        return None;
-    }
     let lang = card.options.lang;
+    if lines.count() <= QUOTE_LINES && !cut_by_limit {
+        if quote.platform != Platform::Twitter
+            || quote.media.is_empty()
+            || (card.post.media.is_empty() && !hidden)
+        {
+            return None;
+        }
+        let label = match quote.media.as_slice() {
+            [m] if m.kind == MediaKind::Gif => lang.pick("GIF’i oynat", "Play GIF"),
+            [m] if m.kind == MediaKind::Video => lang.pick("Videoyu oynat", "Play video"),
+            _ => lang.pick("Alıntı medyasını gör", "View quoted media"),
+        };
+        return Some(components::row(vec![pager::text_button(
+            &quote.url, hidden, label,
+        )?]));
+    }
     let label = lang.pick("Tam gönderiyi gör", "See full post");
     let button = pager::text_button(&quote.url, hidden, label)?;
     let note = lang.pick("-# Alıntı kısaltıldı", "-# Quote shortened");
@@ -3502,6 +3515,9 @@ mod tests {
         let emojis = emojis();
         let payload = build_payload(&card(&post, &options, &resolved, &emojis));
         let all = components(&payload);
+        assert!(all.iter().any(|part| part["components"][0]["custom_id"]
+            == "rtext:0:a:i/status/2"
+            && part["components"][0]["label"] == "Videoyu oynat"));
 
         let section = all
             .iter()

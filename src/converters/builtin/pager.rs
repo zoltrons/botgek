@@ -203,7 +203,8 @@ pub async fn text_page(
     };
     let mut pages = paginate(&text, TEXT_PAGE_CHARS);
     close_spoilers(&mut pages);
-    Ok(text_payload(&post, &pages, page, flag == "s", path))
+    let hidden = flag == "s" || post.sensitive || post.source_spoiler;
+    Ok(text_payload(&post, &pages, page, hidden, path))
 }
 
 fn text_payload(
@@ -222,6 +223,8 @@ fn text_payload(
         .unwrap_or(&post.author.name);
     // An embed title cannot be a spoiler: on a hidden post the title is hidden together with the
     // text.
+    let title = truncate_chars(title, EMBED_TITLE_LIMIT);
+    let title = title.as_str();
     let embed = if spoiler {
         let body = format!("**{}**\n{}", escape_markdown(title), pages[page]);
         json!({ "description": format!("||{}||", body.replace("||", "")) })
