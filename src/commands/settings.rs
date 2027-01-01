@@ -1143,6 +1143,29 @@ impl<'a> Screen<'a> {
                 options,
             ),
         ];
+        let mut preview = vec![text(self.lang.pick(
+            "**Deniz** · @deniz\nGünün fotoğrafı",
+            "**Deniz** · @deniz\nPhoto of the day",
+        ))];
+        if engine.show_quote {
+            preview.push(text(
+                self.lang
+                    .pick("> **Ada** · Gün doğumu", "> **Ada** · Sunrise"),
+            ));
+        }
+        if engine.show_metrics {
+            preview.push(text("-# 💬 12  ·  ❤️ 84  ·  👁 950"));
+        }
+        preview.push(text(if engine.show_timestamp {
+            self.lang
+                .pick("-# 𝕏 · 5 dakika önce · Link", "-# 𝕏 · 5 minutes ago · Link")
+        } else {
+            "-# 𝕏 · Link"
+        }));
+        body.push(components::collapsible(
+            self.lang.pick("Örnek kart", "Example card"),
+            preview,
+        ));
         body.extend(self.permission_warning(engine));
         body
     }
@@ -1450,6 +1473,13 @@ mod tests {
                         module: None,
                     };
                     let message = screen.message(view);
+                    if page == Page::Messages {
+                        assert!(
+                            message
+                                .to_string()
+                                .contains(lang.pick("Örnek kart", "Example card"))
+                        );
+                    }
                     let (mut ids, mut count) = (Vec::new(), 0);
                     walk(&message["components"], &mut ids, &mut count);
                     assert!(count <= 40, "{view:?}: {count} components");
