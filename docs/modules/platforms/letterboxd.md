@@ -26,7 +26,7 @@ Data comes from public pages without a key:
 | --- | --- | --- | --- |
 | Film | `/film/{slug}/` | JSON-LD `Movie` (title, poster, director, cast, genre, country, runtime, description, `aggregateRating`). From the HTML: tagline, original title, year, trailer, IMDb and TMDB links. | Green `0x00E054` |
 | Review | `/{user}/film/{slug}/` | JSON-LD `Review` (author, rating, text, date). From the HTML: likes, heart, rewatch, watch date, spoiler warning. | Orange `0xFF8000` |
-| Profile | `/{user}/` | No JSON-LD. From the HTML: display name, avatar, badge (Pro/Patron/HQ), bio, statistics, location, external links, favorite films, collapsible recent activity. | Blue `0x40BCF4` |
+| Profile | `/{user}/` | No JSON-LD. From the HTML: display name, avatar, badge (Pro/Patron/HQ), bio, statistics, location, external links, favorite films, recent activity. | Blue `0x40BCF4` |
 
 - A review with a spoiler warning has its text behind `||...||`, joined into one paragraph and cut at
   `SPOILER_LIMIT` (280) with a "Read more" link.
