@@ -141,6 +141,31 @@ fn text_displays_mut<'a>(top: &'a mut [Value], children: &'a mut [Value]) -> Vec
     out
 }
 
+/// Space left for a replaceable page, excluding any outer spoiler delimiters.
+pub(super) fn page_budget(tree: &mut Value, id: u64) -> Result<(usize, bool), String> {
+    let parts = tree.as_array_mut().ok_or("missing card components")?;
+    let mut available = CUMULATIVE_TEXT_LIMIT;
+    let mut hidden = false;
+    for display in text_displays_mut(parts, &mut []) {
+        if display["id"] == id {
+            hidden = display["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("||"));
+        } else {
+            let used = display["content"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .count();
+            available = available.saturating_sub(used);
+        }
+    }
+    if available < 5 {
+        return Err("no room for a page".into());
+    }
+    Ok((if hidden { available - 4 } else { available }, hidden))
+}
+
 fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
     sum_text_displays(top, children, |s| s.chars().count())
 }

@@ -549,7 +549,18 @@ fn body_components(
     view: View,
     lang: Lang,
 ) -> (Value, Value) {
-    let pages = paginate(&article.text, PAGE_CHARS);
+    body_page(article, host, code, view, lang, PAGE_CHARS)
+}
+
+fn body_page(
+    article: &Article,
+    host: &str,
+    code: &str,
+    view: View,
+    lang: Lang,
+    limit: usize,
+) -> (Value, Value) {
+    let pages = paginate(&article.text, limit);
     // With a very long host name the `custom_id` exceeds 100 characters; the first page is shown
     // without a button.
     let fits = format!("{CUSTOM_ID_PREFIX}p999:{code}:{host}").len() <= CUSTOM_ID_LIMIT;
@@ -565,7 +576,7 @@ fn body_components(
                 host,
                 false,
             ));
-            truncate_chars(&article.text, PREVIEW_CHARS)
+            truncate_chars(&article.text, PREVIEW_CHARS.min(limit))
         }
         View::Page(page) => {
             let page = page.min(pages.len() - 1);
@@ -690,8 +701,12 @@ pub async fn toggle(custom_id: &str, components: &mut Value, lang: Lang) -> Resu
     if split_share_url(&url) != Some((host.to_string(), code.to_string())) {
         return Err("invalid Miniflux address".into());
     }
-    let article = fetch_article(&url).await?;
-    let (body, row) = body_components(&article, host, code, view, lang);
+    let mut article = fetch_article(&url).await?;
+    let (budget, hidden) = super::v2::page_budget(components, BODY_COMPONENT_ID)?;
+    if hidden {
+        article.text = article.text.replace("||", "|\u{200b}|");
+    }
+    let (body, row) = body_page(&article, host, code, view, lang, PAGE_CHARS.min(budget));
     if replace_by_id(components, &body, Some(&row)) {
         Ok(())
     } else {
@@ -875,6 +890,40 @@ mod tests {
             .map(|b| b["label"].clone())
             .collect();
         assert_eq!(labels, ["Daralt", "Makaleyi aç"]);
+    }
+
+    #[test]
+    fn note_and_header_reduce_page_size_without_losing_text() {
+        let article = parse_article(&page(&format!("<p>{}</p>", "a".repeat(5000)))).unwrap();
+        let mut tree = json!([
+            text("n".repeat(800)),
+            super::super::components::container(
+                None,
+                vec![
+                    text("h".repeat(150)),
+                    with_id(text("old"), BODY_COMPONENT_ID)
+                ]
+            )
+        ]);
+        let (budget, hidden) = super::super::v2::page_budget(&mut tree, BODY_COMPONENT_ID).unwrap();
+        assert_eq!(budget, 3050);
+        assert!(!hidden);
+        let part = |n| {
+            body_page(
+                &article,
+                "example.org",
+                CODE,
+                View::Page(n),
+                Lang::Tr,
+                budget,
+            )
+            .0["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(part(0).len(), 3050);
+        assert_eq!(part(0) + &part(1), article.text);
     }
 
     #[test]

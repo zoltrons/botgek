@@ -565,6 +565,16 @@ pub async fn turn_page(
     let entity = fetch_entity(client, &target).await?;
     let view = EntityView::from(&entity, kind, lang);
     let (list, pager) = track_page(&view, kind, id, page).ok_or("no such page")?;
+    let (budget, hidden) = super::v2::page_budget(components, TRACK_LIST_COMPONENT_ID)?;
+    let mut list = list;
+    if let Some(content) = list["content"].as_str() {
+        let escaped = if hidden {
+            content.replace("||", "|\u{200b}|")
+        } else {
+            content.to_owned()
+        };
+        list["content"] = json!(truncate_chars(&escaped, budget));
+    }
     if replace_page_components(components, &list, pager.as_ref()) {
         Ok(())
     } else {
