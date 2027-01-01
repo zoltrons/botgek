@@ -106,3 +106,5 @@ If a `custom_card` is present its components replace the generic layout. Custom 
 ## Tests
 
 `cargo test --locked render`, `cargo test --locked v2`, `cargo test --locked media`.
+
+Non-X, non-Reddit posts can show a small HTTPS avatar and fold long captions. Hidden posts keep one spoiler block and omit the avatar thumbnail.

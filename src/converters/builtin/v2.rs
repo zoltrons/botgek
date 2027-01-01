@@ -496,11 +496,7 @@ fn link_preview_component(card: &V2Card<'_>) -> Option<Value> {
     Some(text(lines.join("\n")))
 }
 
-/// Generic card layout: author line, title (Reddit), body text, community note, quotes, media
-/// gallery, metrics and footer. Used by every post without a platform-specific card.
-fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
-    let mut children: Vec<Value> = Vec::new();
-    let hidden = hidden(card);
+fn author_header(card: &V2Card<'_>) -> Option<Value> {
     let mut header = header_line(card.post, card.emojis);
     if let Some(created_at) = time_beside_author(card) {
         header.push_str(&format!(" · <t:{created_at}:R>"));
@@ -511,9 +507,32 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         }
         header.push_str(&sig);
     }
-    if !header.is_empty() {
-        children.push(text(header));
+    if header.is_empty() {
+        return None;
     }
+    let author = &card.post.author;
+    let avatar = author.avatar.as_deref().filter(|url| {
+        !hidden(card)
+            && card.post.platform != Platform::Reddit
+            && card.post.platform != Platform::Twitter
+            && url.starts_with("https://")
+            && avatar_prefix(card.post).is_empty()
+    });
+    Some(match avatar {
+        Some(url) => section(
+            vec![text(header)],
+            components::small_thumbnail(url, &author.name),
+        ),
+        None => text(header),
+    })
+}
+
+/// Generic card layout: author line, title (Reddit), body text, community note, quotes, media
+/// gallery, metrics and footer. Used by every post without a platform-specific card.
+fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
+    let mut children: Vec<Value> = Vec::new();
+    let hidden = hidden(card);
+    children.extend(author_header(card));
 
     // Title, body and (when hidden) quote text share one text component and one spoiler.
     let mut body: Vec<String> = Vec::new();
@@ -595,8 +614,14 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
         };
         let wrapped = spoiler_wrap(&joined, hidden);
         if !wrapped.is_empty() {
-            children.insert(body_pos, text(wrapped));
-            quote_start += 1;
+            let parts =
+                if !hidden && !matches!(card.post.platform, Platform::Twitter | Platform::Reddit) {
+                    components::expandable(wrapped, 500, card.options.lang)
+                } else {
+                    vec![text(wrapped)]
+                };
+            quote_start += parts.len();
+            children.splice(body_pos..body_pos, parts);
             if let Some(row) = after_body {
                 children.insert(body_pos + 1, row);
                 quote_start += 1;
@@ -2602,6 +2627,33 @@ mod tests {
                 .iter()
                 .any(|component| component["type"] == MEDIA_GALLERY),
             "the link line must not create an image slot/gallery"
+        );
+    }
+
+    #[test]
+    fn long_caption_folds_without_hiding_media_or_exposing_private_avatars() {
+        let mut post = sample_post();
+        post.platform = Platform::Instagram;
+        post.author.avatar = Some("https://example.org/avatar.jpg".into());
+        post.text = "caption ".repeat(130);
+        let (options, emojis) = (options(), emojis());
+        let resolved = ResolvedMedia {
+            images: vec!["https://example.org/photo.jpg".into()],
+            ..Default::default()
+        };
+        let mut c = card(&post, &options, &resolved, &emojis);
+        let visible = build_payload(&c);
+        let parts = components(&visible);
+        assert_eq!(parts[0]["accessory"]["size"], 4);
+        assert_eq!(parts[2]["type"], components::COLLAPSIBLE);
+        assert_eq!(parts[3]["type"], MEDIA_GALLERY);
+        c.spoiler = true;
+        let hidden = build_payload(&c);
+        assert!(!hidden.to_string().contains("avatar.jpg"));
+        assert!(
+            components(&hidden)
+                .iter()
+                .all(|c| c["type"] != components::COLLAPSIBLE)
         );
     }
 
