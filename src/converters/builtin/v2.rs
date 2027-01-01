@@ -912,6 +912,7 @@ fn reply_parent_card(post: &BuiltinPost, hidden: bool, lang: Lang) -> Option<Val
         format!("-# {who} · [{} ↗]({url})", lang.pick("gönderi", "post"))
     }];
 
+    let mut more = None;
     let mut thumb: Option<&str> = None;
     if !hidden && !parent.sensitive {
         let source: Vec<&str> = parent
@@ -938,6 +939,13 @@ fn reply_parent_card(post: &BuiltinPost, hidden: bool, lang: Lang) -> Option<Val
         {
             last.push_str(" …");
         }
+        if parent.platform == Platform::Twitter && (truncated || !parent.media.is_empty()) {
+            more = pager::text_button(
+                url,
+                false,
+                lang.pick("Önceki gönderiyi oku", "Read previous post"),
+            );
+        }
         thumb = reply_thumb_url(parent);
         if thumb.is_none() && !parent.media.is_empty() {
             match shown.last_mut() {
@@ -958,7 +966,11 @@ fn reply_parent_card(post: &BuiltinPost, hidden: bool, lang: Lang) -> Option<Val
         ),
         None => text(lines.join("\n")),
     };
-    Some(components::container(None, vec![block]))
+    let mut parts = vec![block];
+    if let Some(button) = more {
+        parts.push(components::row(vec![button]));
+    }
+    Some(components::container(None, parts))
 }
 
 /// X-style `Replying to @user` subtext placed right below the reply author's line inside the main
@@ -2997,6 +3009,27 @@ mod tests {
         assert!(
             !meta.contains("🎬"),
             "the open-video mark must not be used: {meta}"
+        );
+    }
+
+    #[test]
+    fn shortened_x_parent_has_a_private_reader() {
+        let mut post = sample_post();
+        let mut parent = sample_post();
+        parent.url = "https://x.com/parent/status/22".into();
+        parent.text = "a".repeat(1159);
+        post.reply_to = Some(Box::new(parent));
+        let open = reply_parent_card(&post, false, Lang::Tr).unwrap();
+        assert_eq!(
+            open["components"][1]["components"][0]["custom_id"],
+            "rtext:0:a:i/status/22"
+        );
+        assert_eq!(
+            reply_parent_card(&post, true, Lang::Tr).unwrap()["components"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
         );
     }
 
