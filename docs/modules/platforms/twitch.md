@@ -20,7 +20,7 @@ plays the video on it.
   (`sig` and `token`, valid for about 20 h).
 - The quality is limited to 720p (`MAX_QUALITY`).
 - The card is a `CustomCard` with a Twitch purple accent (`0x9146FF`): section, smallest avatar (`size: 4`),
-  divider and link buttons (clip, channel, VOD moment if any).
+  divider and clip button. When both exist, channel and VOD links share an overflow menu.
 - The card goes out right away with the signed address. Because it expires the video is downloaded in the
   background and the card edited with the file (`keep_video`). If it does not fit or fails twice the player
   breaks when the address expires.

@@ -322,15 +322,16 @@ pub(super) fn clip_card(
     };
 
     let mut buttons = vec![link_button(lang.pick("Klibi aç", "Open clip"), url, None)];
-    if let Some(channel) = &post.author.profile_url {
-        buttons.push(link_button(lang.pick("Kanal", "Channel"), channel, None));
-    }
-    if let Some(vod) = vod {
-        buttons.push(link_button(
-            lang.pick("Yayında izle", "Watch in stream"),
-            vod,
-            None,
-        ));
+    let channel_label = lang.pick("Kanal", "Channel");
+    let vod_label = lang.pick("Yayında izle", "Watch in stream");
+    match (post.author.profile_url.as_deref(), vod) {
+        (Some(channel), Some(video)) => buttons.push(super::components::overflow_links(vec![
+            (channel_label, channel),
+            (vod_label, video),
+        ])),
+        (Some(channel), None) => buttons.push(link_button(channel_label, channel, None)),
+        (None, Some(video)) => buttons.push(link_button(vod_label, video, None)),
+        (None, None) => {}
     }
 
     CustomCard {
@@ -435,6 +436,10 @@ mod tests {
 
         let card = post.custom_card.unwrap();
         assert_eq!(card.accent_color, Some(TWITCH_PURPLE));
+        assert_eq!(
+            card.components[2]["components"][1]["groups"][0]["components"][1]["label"],
+            "Yayında izle"
+        );
         let text = contents(&card);
         assert!(
             text.contains("### [F Shroud](https://clips.twitch.tv/"),
