@@ -166,7 +166,7 @@ pub(super) fn page_budget(tree: &mut Value, id: u64) -> Result<(usize, bool), St
     Ok((if hidden { available - 4 } else { available }, hidden))
 }
 
-fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
+pub(super) fn total_text_chars(top: &[Value], children: &[Value]) -> usize {
     sum_text_displays(top, children, |s| s.chars().count())
 }
 

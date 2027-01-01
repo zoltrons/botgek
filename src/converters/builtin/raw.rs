@@ -37,6 +37,9 @@ fn message_request_with(
     payload: &serde_json::Value,
     files: &[CreateAttachment],
 ) -> Result<reqwest::RequestBuilder, DiscordError> {
+    if !super::components::fits_message(payload) {
+        return Err(DiscordError::InvalidPayload);
+    }
     let json = serde_json::to_string(payload).map_err(|_| DiscordError::InvalidPayload)?;
     let request = client
         .request(method, url)

@@ -17,6 +17,74 @@ pub const COLLAPSIBLE: u64 = 24;
 pub const OVERFLOW_MENU: u64 = 25;
 pub const MENU_ITEM: u64 = 26;
 
+/// Discord counts accessories and menu actions, but not gallery items or layout groups.
+pub(super) fn fits_message(payload: &Value) -> bool {
+    fn walk(value: &Value, count: &mut usize, ids: &mut std::collections::HashSet<String>) -> bool {
+        if value.get("type").is_some() {
+            *count += 1;
+            if *count > 40 {
+                return false;
+            }
+        }
+        if let Some(id) = value.get("custom_id").and_then(Value::as_str)
+            && (!(1..=100).contains(&id.chars().count()) || !ids.insert(id.to_owned()))
+        {
+            return false;
+        }
+        if matches!(value["type"].as_u64(), Some(BUTTON | MENU_ITEM))
+            && value["url"]
+                .as_str()
+                .is_some_and(|s| s.chars().count() > 512)
+        {
+            return false;
+        }
+        if let Some(accessory) = value.get("accessory")
+            && !walk(accessory, count, ids)
+        {
+            return false;
+        }
+        ["components", "items", "groups"].iter().all(|key| {
+            value[*key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|child| walk(child, count, ids))
+        })
+    }
+    if !walk(payload, &mut 0, &mut std::collections::HashSet::new()) {
+        return false;
+    }
+    if let Some(parts) = payload["components"].as_array()
+        && super::v2::total_text_chars(parts, &[]) > super::v2::CUMULATIVE_TEXT_LIMIT
+    {
+        return false;
+    }
+    let mut total = 0;
+    for embed in payload["embeds"].as_array().into_iter().flatten() {
+        let mut fits = |v: &Value, max| {
+            let len = v.as_str().map_or(0, |s| s.chars().count());
+            total += len;
+            len <= max
+        };
+        if !fits(&embed["title"], 256)
+            || !fits(&embed["description"], 4096)
+            || !fits(&embed["author"]["name"], 256)
+            || !fits(&embed["footer"]["text"], 2048)
+        {
+            return false;
+        }
+        if let Some(fields) = embed["fields"].as_array()
+            && (fields.len() > 25
+                || fields
+                    .iter()
+                    .any(|f| !fits(&f["name"], 256) || !fits(&f["value"], 1024)))
+        {
+            return false;
+        }
+    }
+    total <= 6000
+}
+
 /// Link button style.
 pub const STYLE_LINK: u64 = 5;
 
@@ -157,6 +225,30 @@ fn with(mut object: Value, key: &str, value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_limits_include_accessories_actions_and_all_embeds() {
+        let section = section(
+            vec![text("x")],
+            overflow_links(vec![("site", "https://example.org")]),
+        );
+        let mut payload = json!({"components":vec![section;10]});
+        assert!(fits_message(&payload));
+        payload["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(text("extra"));
+        assert!(!fits_message(&payload));
+        assert!(!fits_message(
+            &json!({"components":[row(vec![action_button("a","same",false),action_button("b","same",true)])]})
+        ));
+        assert!(!fits_message(
+            &json!({"components":[text("x".repeat(4000)),collapsible("more",vec![text("x")])]})
+        ));
+        assert!(!fits_message(
+            &json!({"embeds":[{"description":"x".repeat(4000)},{"fields":[{"name":"a","value":"b".repeat(1000)}],"description":"x".repeat(1000)}]})
+        ));
+    }
 
     #[test]
     fn preview_never_splits_inside_a_spoiler() {
