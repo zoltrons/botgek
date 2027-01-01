@@ -12,7 +12,7 @@ Amazon's promo strip as the thumbnail.
 
 ## Input and output
 
-`amazon::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), no media.
+`amazon::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (V2 with classic fallback), no media.
 
 ## How it works
 

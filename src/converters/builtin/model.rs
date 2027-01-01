@@ -115,8 +115,8 @@ pub struct CustomCard {
     pub video_components: Option<Vec<serde_json::Value>>,
     /// Components outside the card (container), below it: link button rows.
     pub buttons: Vec<serde_json::Value>,
-    /// Classic (v1) embed: if set, the message carries this embed + `buttons` instead of Components
-    /// V2 and `components` is unused (e.g. the shop product card with its real columns of details).
+    /// Classic embed and external buttons for legacy updates, hidden products and long notes.
+    /// A non-empty V2 alternative contains its own buttons.
     pub embed: Option<serde_json::Value>,
 }
 

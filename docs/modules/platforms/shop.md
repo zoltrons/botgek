@@ -12,10 +12,9 @@ shop modules only turn a page into a `Product`.
 
 ## Card
 
-A classic (v1) embed with a single link button below, not Components V2: if `CustomCard.embed` is set,
-`v2::build_payload` builds the message from `embeds` + `components` (button row) without the V2 flag, and the
-user's note becomes the message text (`content`). The owner chose the embed because its inline fields are real
-columns and the timestamp shows in the viewer's local time.
+New product cards use a V2 thumbnail, price and delivery, optional expandable specifications and
+seller information, a relative price timestamp and one clean link. The classic layout below remains
+for hidden cards, comments over 3000 characters and refreshes of existing embeds.
 
 - Author line (small): shop · brand.
 - Title: product name (not a link; the button has the link, without tracking parameters).

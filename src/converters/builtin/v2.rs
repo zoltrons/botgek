@@ -223,6 +223,15 @@ fn shrink_longest(displays: &mut [(usize, &mut Value)], mut total: usize) -> usi
 pub fn build_payload(card: &V2Card<'_>) -> Value {
     let custom = card.post.custom_card.as_ref();
     let mut payload = match custom.and_then(|custom| custom.embed.as_ref().map(|e| (custom, e))) {
+        Some((custom, _))
+            if !custom.components.is_empty()
+                && !hidden(card)
+                && card
+                    .user_comment
+                    .is_none_or(|s| s.chars().count() <= NOTE_SAFE_LIMIT) =>
+        {
+            components_payload(card)
+        }
         Some((custom, embed)) => embed_payload(card, custom, embed),
         None => components_payload(card),
     };
@@ -378,7 +387,9 @@ fn components_payload(card: &V2Card<'_>) -> Value {
     // The main card is the last container; the user's text and any parent context sit above it.
     top.push(components::container(accent, card_parts));
     // The platform's link buttons sit right below the card.
-    if let Some(custom) = &card.post.custom_card {
+    if let Some(custom) = &card.post.custom_card
+        && custom.embed.is_none()
+    {
         top.extend(custom.buttons.iter().cloned());
     }
 
@@ -1938,6 +1949,32 @@ mod tests {
         let top = payload["components"].as_array().unwrap();
         assert_eq!(top[top.len() - 2]["type"], CONTAINER);
         assert_eq!(top[top.len() - 1], row);
+    }
+
+    #[test]
+    fn product_layout_keeps_private_and_long_notes_in_classic_embeds() {
+        let mut post = sample_post();
+        post.custom_card = Some(super::super::CustomCard {
+            components: vec![text("item")],
+            embed: Some(json!({"title":"item"})),
+            accent_color: None,
+            video_components: None,
+            buttons: vec![],
+        });
+        let (options, emojis, resolved) = (options(), emojis(), ResolvedMedia::default());
+        let mut c = card(&post, &options, &resolved, &emojis);
+        assert_eq!(build_payload(&c)["flags"], COMPONENTS_V2_FLAG);
+        c.spoiler = true;
+        assert!(
+            build_payload(&c)["embeds"][0]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("||")
+        );
+        c.spoiler = false;
+        let note = "n".repeat(3500);
+        c.user_comment = Some(&note);
+        assert_eq!(build_payload(&c)["embeds"][0]["description"], note);
     }
 
     #[test]

@@ -1733,12 +1733,19 @@ pub async fn regenerate(
             Ok(Some(enriched)) => std::sync::Arc::new(enriched),
             _ => post,
         };
-    let post = render::apply_visibility(
+    let mut post = render::apply_visibility(
         &post,
         parsed.is_spoiler,
         engine.sensitive_mode,
         channel_nsfw,
     );
+    // A refresh must keep the original message format and its user comment.
+    if card["embeds"].as_array().is_some_and(|e| !e.is_empty())
+        && let Some(custom) = &mut post.custom_card
+        && custom.embed.is_some()
+    {
+        custom.components.clear();
+    }
     let mut options = render::RenderOptions::from_engine(engine, platform_key(parsed.platform));
     options.file_limit = upload_limit(ctx, &msg, None);
     if render::keeps_video(parsed.platform) {

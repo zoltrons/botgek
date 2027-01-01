@@ -3,7 +3,7 @@
 ## Purpose
 
 Turns a `BuiltinPost` into the Components V2 body and the attachments for Discord. The only exception is the
-shop product card: if `CustomCard.embed` is set the body is a classic embed + button row
+shop product card fallback for spoilers, long notes and existing classic embeds
 ([shop.md](platforms/shop.md)).
 
 ## Files

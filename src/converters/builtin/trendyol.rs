@@ -2,7 +2,7 @@
 //!
 //! Trendyol answers the bot with 403; the page is read as Markdown from the datacat proxy
 //! (`read_markdown`). Price, rating, stock, delivery, seller and details come from that text and
-//! use the same product card as Amazon (`shop::build_card`, v1 embed); only the color and button
+//! use the same product card as Amazon (`shop::product_card`); only the color and button
 //! differ.
 //!
 //! The line layout depends on datacat's Markdown output and the shop's page: without a title there

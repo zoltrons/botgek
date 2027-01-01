@@ -11,7 +11,7 @@ card ([shop.md](shop.md)).
 
 ## Input and output
 
-`trendyol::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), no media.
+`trendyol::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (V2 with classic fallback), no media.
 
 ## How it works
 

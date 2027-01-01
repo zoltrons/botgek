@@ -1,5 +1,5 @@
 //! Shop product card (shared by Amazon, Trendyol, Hepsiburada). The shop modules turn a page into a
-//! [`Product`]; the card is built here as a classic (v1) embed, whose fields are real columns
+//! [`Product`]; new cards use Components V2. The classic fallback keeps real columns
 //! (aligned details) and whose timestamp is shown in the viewer's local time.
 //!
 //! ```text
@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::json;
 
-use super::components::{link_button, row};
+use super::components::{collapsible, link_button, row, section, text, thumbnail};
 use super::render::escape_markdown as escape;
 use super::{Author, BuiltinPost, CustomCard};
 use crate::converters::parser::Platform;
@@ -141,8 +141,51 @@ pub(super) fn product_post(platform: Platform, label: &str, product: &Product) -
     let mut post = BuiltinPost::new(platform, product.clean_url.clone(), Author::new(label, ""));
     post.title = Some(product.title.clone());
     post.extra_label = Some(label.to_string());
-    post.custom_card = Some(build_card(product, crate::utils::unix_secs()));
+    post.custom_card = Some(product_card(product, crate::utils::unix_secs()));
     post
+}
+
+/// Keep the classic embed available for sensitive posts, long comments and legacy edits.
+fn product_card(p: &Product, at: u64) -> CustomCard {
+    let mut card = build_card(p, at);
+    let Some(embed) = &card.embed else {
+        return card;
+    };
+    let store = embed["author"]["name"].as_str().unwrap_or(&p.store);
+    let heading = text(format!("-# {}\n### {}", escape(store), escape(&p.title)));
+    card.components.push(match &p.image {
+        Some(image) => section(vec![heading], thumbnail(image, &p.title)),
+        None => heading,
+    });
+    if let Some(desc) = embed["description"].as_str() {
+        card.components.push(text(desc));
+    }
+    if !p.specs.is_empty() {
+        let specs = p
+            .specs
+            .iter()
+            .map(|(name, value)| format!("{} · {}", escape(name), escape(value)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        card.components.push(collapsible(
+            p.lang.pick("Teknik özellikler", "Specifications"),
+            vec![text(specs)],
+        ));
+    }
+    if let Some(footer) = embed["footer"]["text"].as_str() {
+        card.components.push(collapsible(
+            p.lang.pick("Satıcı ve iade", "Seller and returns"),
+            vec![text(escape(footer))],
+        ));
+    }
+    if p.price_now.is_some() {
+        card.components.push(text(p.lang.pick(
+            format!("-# Fiyat <t:{at}:R> kontrol edildi"),
+            format!("-# Price checked <t:{at}:R>"),
+        )));
+    }
+    card.components.extend(card.buttons.iter().cloned());
+    card
 }
 
 pub(super) fn build_card(p: &Product, fetched_at: u64) -> CustomCard {
@@ -279,6 +322,20 @@ mod tests {
             accent: 0xFF9900,
             button_label: "Amazon'da aç",
         }
+    }
+
+    #[test]
+    fn product_details_open_separately_and_keep_the_clean_link() {
+        let card = product_card(&sample(), 1_700_000_000);
+        assert_eq!(card.components[2]["items"][0]["label"], "Teknik özellikler");
+        assert_eq!(card.components[3]["items"][0]["label"], "Satıcı ve iade");
+        assert_eq!(card.components[5], card.buttons[0]);
+        assert!(
+            card.components[4]["content"]
+                .as_str()
+                .unwrap()
+                .contains("<t:1700000000:R>")
+        );
     }
 
     #[test]

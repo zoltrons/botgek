@@ -11,7 +11,7 @@ Turns Hepsiburada product links (`hepsiburada.com` / `m.hepsiburada.com` `/{name
 
 ## Input and output
 
-`hepsiburada::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (v1 embed), no media.
+`hepsiburada::fetch(client, &ParsedPost) -> Result<BuiltinPost, String>`: `CustomCard` (V2 with classic fallback), no media.
 
 ## How it works
 

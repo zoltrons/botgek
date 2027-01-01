@@ -3,7 +3,7 @@
 //! Amazon blocks the bot's requests (503 / captcha); the product page comes as Markdown from the
 //! datacat proxy (`read_markdown`). Price, rating, stock, delivery and technical details are read
 //! from that text (there is no API). Discord's own preview cuts the title, shows no price and uses
-//! Amazon's ad strip as the thumbnail; the shared shop card (`shop::build_card`, v1 embed) replaces
+//! Amazon's ad strip as the thumbnail; the shared shop card (`shop::product_card`) replaces
 //! it.
 //!
 //! The line patterns depend on datacat's Markdown output and Amazon's page layout: if the price or
